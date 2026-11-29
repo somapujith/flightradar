@@ -391,14 +391,10 @@ export class LogbookUI {
 
   // ------------------------------------------------------------------ toasts
   onEvent(type, data) {
-    if (type === "achievement") { if (!data.silent) this.big({ kind: "ach", icon: data.icon, kicker: "Achievement unlocked", title: data.name, sub: data.reveal || data.desc, xp: data.xp }); }
-    else if (type === "egg") this.big({ kind: "egg", icon: data.icon, kicker: "Secret found", title: data.name, sub: data.how, xp: 150 });
-    else if (type === "level") this.big({ kind: "lvl", icon: `<b>${data.lvl}</b>`, kicker: "Level up", title: data.title, sub: `You reached level ${data.lvl}`, xp: 0 });
-    else if (type === "golden") {
-      const m = data.meta;
-      this.big({ kind: "gold", icon: "✨", kicker: "Special livery!", title: `${m.cs || m.fl || "A mystery jet"} in gold`, sub: `${AIRLINE_NAMES[m.al] || m.al || ""} ${TYPE_NAMES[m.type] || m.type || ""} — a one-in-a-hundred paint job`.trim(), xp: 120 });
-    }
-    else if (type === "new") this.queuePills(data);
+    // Automatic pop-ups (achievements, level-ups, gold livery, new livery/type pills) are disabled
+    // at the user's request: progress is still recorded silently and shown in the logbook drawer.
+    // Only feedback for things the user does themselves (easter eggs, import/reset) still pops up.
+    if (type === "egg") this.big({ kind: "egg", icon: data.icon, kicker: "Secret found", title: data.name, sub: data.how, xp: 150 });
     else if (type === "reset") { this.renderedV = -1; if (this.open) this.renderAll(); }
     if (this.open && (type === "achievement" || type === "egg" || type === "new")) this.renderedV = -1;
   }
