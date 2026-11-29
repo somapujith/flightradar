@@ -1,4 +1,5 @@
 import "./core/apiBase.js"; // must be first: routes /api + /ws to VITE_API_URL on split deploys
+import "./core/quality.js"; // shared graphics-quality tier (window.__quality) used by every visual feature
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import "./style.css";
