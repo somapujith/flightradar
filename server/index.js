@@ -18,55 +18,72 @@ const focus = () => [...clients].filter(c => c.view && Date.now() - c.view.at < 
   .sort((a, b) => b.view.at - a.view.at).map(c => c.view);
 
 const fr24 = config.fr24.enabled ? new FR24Provider(store, focus) : null;
-const fr24Down = () => !fr24 || Date.now() - fr24.status.lastOk > 90000;
-const adsb = config.adsb.enabled ? new AdsbLolProvider(store, focus, fr24Down) : null;
+// adsb.lol sweeps wherever FR24 data is stale (everywhere, when FR24 is off or down)
+const fr24CoverAge = (lat, lon) => (fr24 ? fr24.coverAge(lat, lon) : Infinity);
+const adsb = config.adsb.enabled ? new AdsbLolProvider(store, focus, fr24CoverAge) : null;
 
-// ------------------------------------------------------------------ http
+// ------------------------------------------------------------------ helpers
 const DIST = path.resolve(process.env.DIST_DIR || "dist");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".glb": "model/gltf-binary", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".xml": "text/xml", ".ktx2": "image/ktx2" };
 const cache = new Map();
-async function cached(key, ttlMs, fn) {
+/** memoised async call; failures are remembered for errTtlMs so a broken upstream isn't hammered */
+async function cached(key, ttlMs, fn, errTtlMs = 0) {
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.t < ttlMs) return hit.v;
-  const v = await fn();
-  cache.set(key, { t: Date.now(), v });
-  if (cache.size > 2000) cache.delete(cache.keys().next().value);
-  return v;
+  if (hit && Date.now() - hit.t < (hit.err ? errTtlMs : ttlMs)) { if (hit.err) throw hit.err; return hit.v; }
+  try {
+    const v = await fn();
+    cache.set(key, { t: Date.now(), v });
+    return v;
+  } catch (e) {
+    if (errTtlMs) cache.set(key, { t: Date.now(), err: e });
+    throw e;
+  } finally {
+    if (cache.size > 2000) cache.delete(cache.keys().next().value);
+  }
 }
-const send = (res, code, body, type = "application/json") => {
-  res.writeHead(code, { "content-type": type, "access-control-allow-origin": "*", "cache-control": "no-store" });
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(`${what} timed out`), { code: 504 })), ms))]);
+const httpError = (code, msg) => Object.assign(new Error(msg), { code });
+const send = (res, code, body, type = "application/json", extra = {}) => {
+  res.writeHead(code, { "content-type": type, "access-control-allow-origin": "*", "cache-control": "no-store", ...extra });
   res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 };
 
+// ------------------------------------------------------------------ routes
 function statusPayload() {
   return {
-    type: "status", now: Date.now(), counts: store.counts(), clients: clients.size,
-    sources: { fr24: fr24?.status || { name: "FlightRadar24", ok: false, lastErr: "disabled" }, adsb: adsb?.status || { name: "adsb.lol", ok: false, lastErr: "disabled" } },
+    type: "status", now: Date.now(), counts: store.counts(), clients: clients.size, store: store.stats,
+    sources: {
+      fr24: fr24?.status || { name: "FlightRadar24", ok: false, lastErr: "disabled" },
+      adsb: adsb?.status || { name: "adsb.lol", ok: false, lastErr: "disabled" },
+    },
   };
 }
 
 const routes = [
   [/^\/api\/health$/, async () => statusPayload()],
   [/^\/api\/flights$/, async () => ({ now: Date.now(), ...store.snapshot() })],
-  [/^\/api\/flight\/([\w-]+)$/, async ([, id]) => {
+  [/^\/api\/flight\/([\w-]{1,24})$/, async ([, id]) => {
     const a = store.get(id);
+    const fr24Id = a?.fr24Id || (/^[0-9a-f]{8}$/.test(id) ? id : id.startsWith("fr") ? id.slice(2) : "");
+    if (!a && !fr24Id) throw httpError(404, "unknown aircraft");
     let details = null;
-    if (fr24 && (a?.fr24Id || /^[0-9a-f]{8}$/.test(id))) {
-      details = await cached(`fd:${a?.fr24Id || id}`, 30000, () => fr24.details(a?.fr24Id || id)).catch(e => ({ error: e.message }));
+    if (fr24 && fr24Id) {
+      details = await cached(`fd:${fr24Id}`, 30000, () => withTimeout(fr24.details(fr24Id), 15000, "FlightRadar24 details"), 15000)
+        .catch(e => ({ error: e.message }));
     }
     if ((!details || details.error || !details.origin) && adsb && a?.cs) {
-      const r = await adsb.route(a.cs, a.lat, a.lon).catch(() => null);
-      if (r) details = { ...(details && !details.error ? details : {}), routeOnly: true, origin: { iata: r.from }, destination: { iata: r.to } };
+      const r = await withTimeout(adsb.route(a.cs, a.lat, a.lon), 8000, "route lookup").catch(() => null);
+      if (r) details = { ...(details && !details.error ? details : {}), routeOnly: !(details && !details.error), origin: details?.origin || { iata: r.from }, destination: details?.destination || { iata: r.to } };
     }
     return { id, live: a ? AircraftStore.meta(a) : null, details };
   }],
-  [/^\/api\/airport\/(\w{3,4})\/board$/, async ([, code]) => {
-    if (!fr24) return { arrivals: [], departures: [] };
-    return cached(`board:${code}`, 90000, () => fr24.airportBoard(code));
+  [/^\/api\/airport\/([A-Za-z0-9]{3,4})\/board$/, async ([, code]) => {
+    if (!fr24) return { arrivals: [], departures: [], error: "FlightRadar24 disabled" };
+    return cached(`board:${code.toUpperCase()}`, 90000, () => withTimeout(fr24.airportBoard(code), 20000, "airport board"), 30000);
   }],
   [/^\/api\/airport\/(\w{3,4})\/layout$/, async ([, code], url) => {
     const bbox = (url.searchParams.get("bbox") || "").split(",").map(Number);
-    if (bbox.length !== 4 || bbox.some(v => !Number.isFinite(v))) throw Object.assign(new Error("bbox=s,w,n,e required"), { code: 400 });
+    if (bbox.length !== 4 || bbox.some(v => !Number.isFinite(v))) throw httpError(400, "bbox=s,w,n,e required");
     return getLayout(code, bbox);
   }],
   [/^\/api\/metar\/(\w{4})$/, async ([, icao]) => cached(`metar:${icao}`, 300000, async () => {
@@ -75,7 +92,7 @@ const routes = [
     const j = await r.json().catch(() => []);
     const m = j[0];
     return m ? { icao: m.icaoId, raw: m.rawOb, wdir: m.wdir, wspd: m.wspd, wgst: m.wgst, visib: m.visib, temp: m.temp, dewp: m.dewp, altim: m.altim, cat: m.fltCat, clouds: m.clouds, time: m.reportTime } : null;
-  })],
+  }, 60000)],
 ];
 
 const server = http.createServer(async (req, res) => {
@@ -84,8 +101,13 @@ const server = http.createServer(async (req, res) => {
     for (const [re, fn] of routes) {
       const m = url.pathname.match(re);
       if (!m) continue;
-      try { return send(res, 200, await fn(m, url)); }
-      catch (e) { return send(res, e.code || 502, { error: e.message }); }
+      try {
+        const v = await fn(m, url);
+        return send(res, 200, v);
+      } catch (e) {
+        const code = Number.isInteger(e.code) && e.code >= 400 && e.code < 600 ? e.code : 502;
+        return send(res, code, { error: e.message });
+      }
     }
     return send(res, 404, { error: "not found" });
   }
@@ -109,7 +131,7 @@ wss.on("connection", ws => {
     try {
       const msg = JSON.parse(raw);
       if (msg.type === "view" && Number.isFinite(msg.lat) && Number.isFinite(msg.lon)) {
-        ws.view = { lat: msg.lat, lon: msg.lon, r: Math.min(2000, Math.max(5, msg.r || 200)), at: Date.now() };
+        ws.view = { lat: msg.lat, lon: msg.lon, r: Math.min(2000, Math.max(5, Number(msg.r) || 200)), at: Date.now() };
       }
     } catch { /* ignore */ }
   });
@@ -117,9 +139,9 @@ wss.on("connection", ws => {
   ws.on("error", () => clients.delete(ws));
 });
 
-let lastVersion = 0;
+let lastVersion = 0, lastPrune = 0;
 setInterval(() => {
-  store.prune();
+  if (Date.now() - lastPrune > 3000) { lastPrune = Date.now(); store.prune(); }
   const d = store.delta(lastVersion);
   lastVersion = store.version;
   if (!d.p.length && !d.m.length && !d.r.length) return;
@@ -137,6 +159,6 @@ server.listen(config.port, config.host, () => {
   adsb?.start();
 });
 setInterval(() => {
-  const c = store.counts();
-  console.log(`[store] ${c.total} aircraft (fr24 ${c.fr24}, adsb ${c.adsb}, ground ${c.ground})  fr24 tiles=${fr24?.status.tiles ?? 0} sweep=${fr24?.status.sweepMs ?? 0}ms  clients=${clients.size}`);
+  const c = store.counts(), f = fr24?.status, r = f?.requests || {};
+  console.log(`[store] ${c.total} aircraft (fr24 ${c.fr24}, adsb ${c.adsb}, ground ${c.ground}, stale ${c.stale})  fr24 tiles=${f?.tiles ?? 0} cov=${f?.coverage ?? 0} gap=${r.gapMs ?? 0}ms ok/429=${r.okPerMin ?? 0}/${r.limitedPerMin ?? 0}/min  adsb: ${adsb?.status.mode ?? "off"}  clients=${clients.size}`);
 }, 30000);

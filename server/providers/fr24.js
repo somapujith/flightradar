@@ -1,55 +1,124 @@
 // FlightRadar24 provider (unofficial feed via the `flightradarapi` SDK).
-// The live feed caps every request at ~1500 aircraft, so the world is covered by an
-// adaptive quadtree of bounding boxes: saturated tiles split, quiet siblings merge.
+//
+// Measured behaviour of the public feed (data-cloud.flightradar24.com, Cloudflare):
+//  - every request is capped at 1500 aircraft (the `limit` parameter can't raise it)
+//  - per-IP request budget is small: bursts at 1 req/s get HTTP 429 after ~3-5
+//    requests; ~1 request / 6-10 s is sustainable. 429s carry `retry-after: 0` and
+//    Cloudflare lets requests through again at roughly the allowed rate.
+//  - the SDK's getFlights() silently re-requests up to 4x when a box is empty (it
+//    compares against the *global* full_count), so open-ocean tiles cost 5 requests.
+//    We therefore call the feed endpoint directly: exactly one request per tile.
+//
+// Strategy: the world is cut into ~20-30 boxes by a k-d partition over all aircraft
+// we know about (balanced to ~TILE_CAP aircraft each, so each box fits under the
+// cap with headroom and no request is wasted on empty ocean). Boxes are fetched
+// stalest-first through one adaptive pacer; boxes that come back saturated are split
+// immediately; the whole partition is re-planned every 15 min and cached on disk so
+// restarts don't need a discovery burst. Focus boxes (what users look at) jump the
+// queue but are budgeted so they can't starve the global sweep.
+import fs from "node:fs";
+import path from "node:path";
 import frPkg from "flightradarapi";
+import Core from "flightradarapi/FlightRadarAPI/core.js";
 import { config } from "../config.js";
+import { Pacer } from "../pacer.js";
 
 const { FlightRadar24API } = frPkg;
-const SATURATED = 1400;
+const SAT = 1480; // a response this large is (probably) truncated at the 1500 cap
+const TILE_FILE = path.resolve("data/cache/fr24-tiles.json");
+const REPLAN_MS = 15 * 60000;
+const D2R = Math.PI / 180;
+
+// Bootstrap partition (n, s, w, e), derived from a real ~8k aircraft snapshot (15 UTC).
+// Only used on first start; afterwards tiles are re-planned from live data.
+const SEED = [
+  [10.1, -90, -180, -79.2], [27.8, 10.1, -180, -94.3], [25.1, 10.1, -94.3, -79.2], [27.8, 25.1, -94.3, -81.5], [27.8, 25.1, -81.5, -79.2],
+  [37.1, 27.8, -180, -94.3], [37.1, 27.8, -94.3, -79.2], [47.4, 37.1, -180, -79.2], [90, 47.4, -180, -79.2], [-23.4, -90, -79.2, 25],
+  [-11.7, -23.4, -79.2, 25], [25.3, -11.7, -79.2, -63.6], [25.3, -11.7, -63.6, 25], [51.5, 25.3, -79.2, -0.7], [51.5, 25.3, -0.7, 25],
+  [57.3, 51.5, -79.2, 25], [90, 57.3, -79.2, 25], [8.8, -90, 25, 101.2], [26.2, 8.8, 25, 75.5], [26.2, 8.8, 75.5, 101.2],
+  [8.8, -90, 101.2, 180], [26.2, 8.8, 101.2, 113.3], [26.2, 8.8, 113.3, 180], [40, 26.2, 25, 49.5], [40, 26.2, 49.5, 104.5],
+  [47.5, 40, 25, 104.5], [90, 47.5, 25, 104.5], [35.8, 26.2, 104.5, 117], [35.8, 26.2, 117, 180], [90, 35.8, 104.5, 180],
+].map(([n, s, w, e]) => ({ n, s, w, e }));
+
+const inBox = (t, la, lo) => la <= t.n && la >= t.s && lo >= t.w && lo <= t.e;
+const widthKm = t => (t.e - t.w) * 111.2 * Math.cos(((t.n + t.s) / 2) * D2R);
+const heightKm = t => (t.n - t.s) * 111.2;
+
+/** k-d partition of weighted points into boxes holding <= cap each */
+export function partition(points, cap, box = { n: 90, s: -90, w: -180, e: 180 }, depth = 0) {
+  const total = points.reduce((s, p) => s + p[2], 0);
+  if (total <= cap || depth > 14 || (box.n - box.s < 0.6 && box.e - box.w < 0.6)) return [box];
+  const byLon = widthKm(box) >= heightKm(box) && box.e - box.w >= 0.6 || box.n - box.s < 0.6;
+  const ax = byLon ? 1 : 0;
+  points.sort((a, b) => a[ax] - b[ax]);
+  let acc = 0, i = 0;
+  while (i < points.length && acc + points[i][2] <= total / 2) acc += points[i++][2];
+  const lo = byLon ? box.w : box.s, hi = byLon ? box.e : box.n;
+  // cut between neighbours, rounded, and never closer than 15% to an edge
+  let cut = i > 0 && i < points.length ? (points[i - 1][ax] + points[i][ax]) / 2 : (lo + hi) / 2;
+  cut = Math.round(Math.min(hi - (hi - lo) * 0.15, Math.max(lo + (hi - lo) * 0.15, cut)) * 10) / 10;
+  const a = points.filter(p => p[ax] < cut), b = points.filter(p => p[ax] >= cut);
+  const boxA = byLon ? { ...box, e: cut } : { ...box, n: cut };
+  const boxB = byLon ? { ...box, w: cut } : { ...box, s: cut };
+  return [...partition(a, cap, boxA, depth + 1), ...partition(b, cap, boxB, depth + 1)];
+}
+
+const na = v => (v === undefined || v === null || v === "N/A" ? "" : String(v));
 
 export class FR24Provider {
   constructor(store, focus) {
     this.store = store;
     this.focus = focus; // () => [{lat, lon, r}]
     this.api = new FlightRadar24API({ timeout: 15000 });
-    this.api.setFlightTrackerConfig(null, { vehicles: 0, maxage: 900, limit: 1500 });
-    this.status = { name: "FlightRadar24", ok: false, lastOk: 0, lastErr: "", count: 0, tiles: 0, sweepMs: 0, gapMs: 0 };
-    this.tiles = [];
-    for (let la = 90; la > -90; la -= 60) for (let lo = -180; lo < 180; lo += 60) {
-      this.tiles.push({ key: `r${this.tiles.length}`, n: la, s: la - 60, w: lo, e: lo + 60, count: 0 });
-    }
-    this.sweeps = 0;
-    this.detailsCache = new Map();
-    this.nextSlot = 0;      // shared request throttle (sweep + focus)
-    this.cooldownUntil = 0; // set after HTTP 429
-    this.backoff = 0;
-    this.gap = config.fr24.minGapMs; // adaptive spacing (AIMD on HTTP 429)
+    this.params = { faa: 1, satellite: 1, mlat: 1, flarm: 1, adsb: 1, gnd: 1, air: 1, vehicles: 0, estimated: 1, maxage: 900, gliders: 1, stats: 0, limit: 1500 };
+    this.pacer = new Pacer("fr24", { minGap: config.fr24.minGapMs, maxGap: config.fr24.maxGapMs, startGap: config.fr24.startGapMs, maxCooldown: 180000 });
+    this.detailPacer = new Pacer("fr24-details", { minGap: 700, maxGap: 15000, maxCooldown: 120000 });
+    this.status = { name: "FlightRadar24", ok: false, lastOk: 0, lastErr: "", count: 0, tiles: 0, coverage: 0, oldestTileS: 0, sweepMs: 0, gapMs: 0, requests: {} };
+    this.tiles = this.loadTiles() || SEED.map(t => this.mkTile(t));
+    this.plannedAt = 0;
+    this.lastFocus = 0;
+    this.fullCount = 0;
   }
 
-  /** Waits for a request slot; keeps the feed polite and avoids HTTP 429. */
-  async slot() {
-    for (;;) {
-      const now = Date.now();
-      const at = Math.max(this.nextSlot, this.cooldownUntil);
-      if (at <= now) { this.nextSlot = now + this.gap; return; }
-      await new Promise(r => setTimeout(r, at - now));
-    }
+  mkTile(b, from) {
+    return { n: b.n, s: b.s, w: b.w, e: b.e, count: from?.count ?? 0, last: from?.last ?? 0, sat: false, suspect: 0 };
   }
 
-  async feed(bounds) {
-    await this.slot();
+  loadTiles() {
     try {
-      const flights = await this.api.getFlights(null, bounds);
-      this.backoff = 0;
-      this.gap = Math.max(config.fr24.minGapMs, this.gap * 0.97);
-      return flights;
+      const j = JSON.parse(fs.readFileSync(TILE_FILE, "utf8"));
+      if (Array.isArray(j) && j.length >= 4) { console.log(`[fr24] ${j.length} tiles from cache`); return j.map(t => this.mkTile(t, { count: t.count })); }
+    } catch { /* first start */ }
+    return null;
+  }
+
+  saveTiles() {
+    try {
+      fs.mkdirSync(path.dirname(TILE_FILE), { recursive: true });
+      fs.writeFileSync(TILE_FILE, JSON.stringify(this.tiles.map(({ n, s, w, e, count }) => ({ n, s, w, e, count }))));
+    } catch { /* cache is optional */ }
+  }
+
+  static isLimit(e) { return /\b429\b|Cloudflare|\b403\b/i.test(e?.message || ""); }
+
+  /** one raw feed request (no SDK retry fan-out) */
+  async feed(b, prio) {
+    await this.pacer.take(prio);
+    const params = { ...this.params, bounds: `${b.n.toFixed(3)},${b.s.toFixed(3)},${b.w.toFixed(3)},${b.e.toFixed(3)}` };
+    if (this.api.isLoggedIn()) params.enc = this.api.__client.getCookie("_frPl");
+    try {
+      const { content } = await this.api.__client.request(Core.realTimeFlightTrackerDataUrl, { params, headers: Core.jsonHeaders, timeout: 15000 });
+      this.pacer.ok();
+      if (content?.full_count) this.fullCount = content.full_count;
+      const out = [];
+      for (const k in content || {}) if (k[0] >= "0" && k[0] <= "9" && Array.isArray(content[k])) out.push([k, content[k]]);
+      return out;
     } catch (e) {
-      if (/429|403|Cloudflare/i.test(e.message)) {
-        this.backoff = Math.min(300000, this.backoff ? this.backoff * 2 : 20000);
-        this.gap = Math.min(6000, this.gap * 1.5);
-        this.cooldownUntil = Date.now() + this.backoff;
-        console.warn(`[fr24] rate limited, cooling down ${this.backoff / 1000}s (request spacing now ${Math.round(this.gap)} ms)`);
-      }
+      if (FR24Provider.isLimit(e)) {
+        const cool = this.pacer.limited(0);
+        if (this.pacer.streak === 1 || this.pacer.streak % 5 === 0) console.warn(`[fr24] rate limited (x${this.pacer.streak}), pausing ${Math.round(cool / 1000)}s, spacing now ${Math.round(this.pacer.gap)} ms`);
+        e.message = "rate limited (HTTP 429)";
+      } else this.pacer.error();
       throw e;
     }
   }
@@ -63,144 +132,219 @@ export class FR24Provider {
     this.loopFocus();
   }
 
-  bounds(t) { return `${t.n.toFixed(3)},${t.s.toFixed(3)},${t.w.toFixed(3)},${t.e.toFixed(3)}`; }
-
-  ingest(flights) {
+  ingest(rows) {
     const now = Date.now();
     let n = 0;
-    for (const f of flights) {
-      const t = (f.time || 0) * 1000;
-      if (!t || now - t > 600000) continue;
+    for (const [id, f] of rows) {
+      const t = (f[10] || 0) * 1000;
+      if (!t || now - t > config.staleAirSeconds * 1000) continue;
       this.store.upsert({
-        src: "fr24", fr24Id: f.id, hex: f.icao24bit || "",
-        lat: f.latitude, lon: f.longitude, alt: f.altitude, gs: f.groundSpeed, trk: f.heading,
-        vs: f.verticalSpeed, gnd: f.onGround === 1 || f.onGround === true, t: Math.min(t, now),
-        cs: f.callsign && f.callsign !== "N/A" ? f.callsign : "", fl: f.number && f.number !== "N/A" ? f.number : "",
-        type: f.aircraftCode && f.aircraftCode !== "N/A" ? f.aircraftCode : "",
-        reg: f.registration && f.registration !== "N/A" ? f.registration : "",
-        from: f.originAirportIata && f.originAirportIata !== "N/A" ? f.originAirportIata : "",
-        to: f.destinationAirportIata && f.destinationAirportIata !== "N/A" ? f.destinationAirportIata : "",
-        al: f.airlineIcao && f.airlineIcao !== "N/A" ? f.airlineIcao : "",
-        sq: f.squawk && f.squawk !== "N/A" ? f.squawk : "",
+        src: "fr24", fr24Id: id, hex: na(f[0]),
+        lat: f[1], lon: f[2], trk: f[3], alt: f[4], gs: f[5], sq: na(f[6]),
+        type: na(f[8]), reg: na(f[9]), t: Math.min(t, now),
+        from: na(f[11]), to: na(f[12]), fl: na(f[13]), gnd: f[14] === 1 || f[14] === true,
+        vs: f[15], cs: na(f[16]), al: na(f[18]),
       });
       n++;
     }
     return n;
   }
 
+  /** split a saturated tile in two at the median of what it returned */
+  split(t, rows) {
+    const pts = rows.map(([, f]) => [f[1], f[2], 1]).filter(p => inBox(t, p[0], p[1]));
+    const kids = partition(pts, Math.max(1, Math.floor(pts.length / 2)), { n: t.n, s: t.s, w: t.w, e: t.e }, 13);
+    if (kids.length < 2) return;
+    this.tiles.splice(this.tiles.indexOf(t), 1, ...kids.map(k => this.mkTile(k, { count: SAT / 2, last: 0 })));
+    this.saveTiles();
+  }
+
+  /** re-plan the partition from everything we currently know */
+  replan() {
+    const pts = this.store.positions();
+    if (pts.length < 2000) return;
+    const satTiles = this.tiles.filter(t => t.sat);
+    const w = pts.map(([la, lo]) => [la, lo, satTiles.some(t => inBox(t, la, lo)) ? 1.6 : 1]);
+    const boxes = partition(w, config.fr24.tileCap);
+    const old = this.tiles;
+    this.tiles = boxes.map(b => {
+      const c = [(b.n + b.s) / 2, (b.w + b.e) / 2];
+      const o = old.find(t => inBox(t, c[0], c[1]));
+      return this.mkTile(b, { count: 0, last: o?.last ?? 0 });
+    });
+    for (const t of this.tiles) t.count = w.reduce((s, p) => s + (inBox(t, p[0], p[1]) ? p[2] : 0), 0) | 0;
+    this.plannedAt = Date.now();
+    console.log(`[fr24] re-planned ${old.length} -> ${this.tiles.length} tiles from ${pts.length} known aircraft`);
+    this.saveTiles();
+  }
+
   async fetchTile(t) {
-    const flights = await this.feed(this.bounds(t));
-    t.count = flights.length;
-    t.empty = flights.length === 0 ? (t.empty || 0) + 1 : 0;
-    this.ingest(flights);
-    return flights.length;
+    const t0 = Date.now();
+    const rows = await this.feed(t, 1);
+    const n = rows.length;
+    if (n === 0 && t.count > 40 && t.suspect < 2) {
+      // FR24 occasionally answers an empty box from a stale backend; reset the sticky cookie
+      t.suspect++;
+      for (const c of ["AWSALB", "AWSALBCORS"]) this.api.__client.deleteCookie(c);
+      return 0;
+    }
+    t.suspect = 0;
+    t.count = n;
+    t.last = Date.now();
+    t.sat = n >= SAT;
+    this.ingest(rows);
+    if (!t.sat) this.store.coverEvent({ src: "fr24", t: Date.now(), box: [t.n, t.s, t.w, t.e] });
+    else this.split(t, rows);
+    this.status.lastFetchMs = Date.now() - t0;
+    return n;
   }
 
   async loopSweep() {
+    let cycleStart = Date.now(), done = 0;
     for (;;) {
-      const start = Date.now();
-      let ok = 0, fail = 0, lastErr = "";
-      // empty tiles (open ocean, poles) are only re-checked every 5th sweep
-      const queue = this.tiles.filter(t => !t.empty || (this.sweeps + t.key.length) % 5 === 0);
-      const worker = async () => {
-        while (queue.length) {
-          const t = queue.shift();
-          try { await this.fetchTile(t); ok++; } catch (e) { fail++; lastErr = e.message; }
-        }
-      };
-      await Promise.all(Array.from({ length: config.fr24.concurrency }, worker));
-      this.adaptTiles();
-      this.sweeps++;
-      this.status.ok = ok > 0 && fail < ok;
-      if (ok) this.status.lastOk = Date.now();
-      this.status.lastErr = fail ? lastErr : "";
-      this.status.tiles = this.tiles.length;
-      this.status.sweepMs = Date.now() - start;
-      this.status.gapMs = Math.round(this.gap);
-      this.status.count = this.tiles.reduce((s, t) => s + t.count, 0);
-      if (fail) console.warn(`[fr24] sweep: ${ok} ok / ${fail} failed (${lastErr})`);
-      const wait = Math.max(2000, config.fr24.sweepSeconds * 1000 - (Date.now() - start));
-      await new Promise(r => setTimeout(r, wait));
+      // wait until the stalest tile is due (min revisit interval keeps us polite when unthrottled)
+      const now = Date.now();
+      const t = this.pickTile(now);
+      if (!t) { await new Promise(r => setTimeout(r, 2000)); continue; }
+      try {
+        await this.fetchTile(t);
+        this.status.lastOk = Date.now();
+        this.status.lastErr = "";
+      } catch (e) {
+        this.status.lastErr = e.message;
+        t.retryAt = Date.now() + 20000; // let other boxes go first
+      }
+      if (++done >= this.tiles.length) { this.status.sweepMs = Date.now() - cycleStart; cycleStart = Date.now(); done = 0; }
+      if (Date.now() - this.plannedAt > REPLAN_MS && this.tiles.every(x => x.last)) this.replan();
+      else if (!this.plannedAt && this.store.map.size > 8000 && this.tiles.every(x => x.last)) this.replan();
+      this.updateStatus();
     }
   }
 
-  adaptTiles() {
-    const next = [];
-    for (const t of this.tiles) {
-      if (t.count >= SATURATED && t.n - t.s > 1.5) {
-        const mLa = (t.n + t.s) / 2, mLo = (t.w + t.e) / 2;
-        next.push(
-          { key: t.key + "0", n: t.n, s: mLa, w: t.w, e: mLo, count: SATURATED / 4 },
-          { key: t.key + "1", n: t.n, s: mLa, w: mLo, e: t.e, count: SATURATED / 4 },
-          { key: t.key + "2", n: mLa, s: t.s, w: t.w, e: mLo, count: SATURATED / 4 },
-          { key: t.key + "3", n: mLa, s: t.s, w: mLo, e: t.e, count: SATURATED / 4 },
-        );
-      } else next.push(t);
+  /**
+   * Stalest tile first. Tiles where adsb.lol currently streams most of the traffic
+   * age 3x slower: the scarce FR24 budget goes where nobody else has fresh data
+   * (adsb.lol is strong over the US/Europe, FR24 everywhere).
+   */
+  pickTile(now) {
+    const share = this.adsbShares();
+    let best = null, bestAge = config.fr24.sweepSeconds * 1000;
+    this.tiles.forEach((t, i) => {
+      t.adsbShare = share[i];
+      if (t.retryAt > now) return;
+      const age = (now - t.last) * (t.last && share[i] > 0.7 ? 0.35 : 1);
+      if (age >= bestAge) { bestAge = age; best = t; }
+    });
+    return best;
+  }
+
+  adsbShares() {
+    const now = Date.now(), all = new Array(this.tiles.length).fill(0), ad = all.slice();
+    for (const a of this.store.map.values()) {
+      const i = this.tiles.findIndex(t => inBox(t, a.lat, a.lon));
+      if (i < 0) continue;
+      all[i]++;
+      if (now - (a.srcT.adsb || 0) < 60000) ad[i]++;
     }
-    // merge 4 quiet siblings back into their parent every few sweeps
-    if (this.sweeps % 6 === 5) {
-      const groups = new Map();
-      for (const t of next) if (t.key.length > 2) {
-        const p = t.key.slice(0, -1);
-        if (!groups.has(p)) groups.set(p, []);
-        groups.get(p).push(t);
-      }
-      for (const [p, kids] of groups) {
-        if (kids.length !== 4 || kids.reduce((s, k) => s + k.count, 0) > 700) continue;
-        for (const k of kids) next.splice(next.indexOf(k), 1);
-        next.push({ key: p, n: Math.max(...kids.map(k => k.n)), s: Math.min(...kids.map(k => k.s)), w: Math.min(...kids.map(k => k.w)), e: Math.max(...kids.map(k => k.e)), count: 700 });
-      }
-    }
-    this.tiles = next;
+    return all.map((n, i) => (n > 20 ? ad[i] / n : 0));
+  }
+
+  updateStatus() {
+    const now = Date.now();
+    const fresh = this.tiles.filter(t => now - t.last < 240000).length;
+    const s = this.status;
+    s.tiles = this.tiles.length;
+    s.coverage = Math.round((fresh / this.tiles.length) * 100) / 100;
+    s.oldestTileS = Math.round((now - Math.min(...this.tiles.map(t => t.last || now - 3600e3))) / 1000);
+    s.count = this.tiles.reduce((a, t) => a + t.count, 0);
+    s.worldCount = this.fullCount;
+    Object.assign(s.requests = {}, this.pacer.stats());
+    s.gapMs = s.requests.gapMs;
+    s.ok = now - s.lastOk < 60000 && s.coverage > 0.5;
+  }
+
+  /** seconds since the FR24 box containing this point was refreshed (Infinity if never) */
+  coverAge(lat, lon) {
+    const t = this.tiles.find(x => inBox(x, lat, lon));
+    return t && t.last ? (Date.now() - t.last) / 1000 : Infinity;
   }
 
   async loopFocus() {
     for (;;) {
-      await new Promise(r => setTimeout(r, config.fr24.focusSeconds * 1000));
-      for (const f of this.focus().slice(0, 2)) {
-        const rDeg = Math.min(6, Math.max(0.3, f.r / 111));
-        const t = { n: Math.min(89, f.lat + rDeg), s: Math.max(-89, f.lat - rDeg), w: Math.max(-180, f.lon - rDeg * 1.6), e: Math.min(180, f.lon + rDeg * 1.6) };
-        try { this.ingest(await this.feed(this.bounds(t))); } catch { /* sweep reports errors */ }
-      }
+      await new Promise(r => setTimeout(r, 1000));
+      const f = this.focus()[0];
+      if (!f || f.r > 1500) continue;
+      // focus may use at most ~1/3 of the request budget
+      let interval = Math.max(config.fr24.focusSeconds * 1000, this.pacer.gap * 3);
+      const rDeg = Math.min(8, Math.max(0.4, f.r / 111));
+      const box = { n: Math.min(89, f.lat + rDeg), s: Math.max(-89, f.lat - rDeg), w: Math.max(-180, f.lon - rDeg / Math.max(0.2, Math.cos(f.lat * D2R))), e: Math.min(180, f.lon + rDeg / Math.max(0.2, Math.cos(f.lat * D2R))) };
+      // where adsb.lol already streams most of the traffic, FR24 focus is only for metadata
+      if (this.adsbShare(box) > 0.8) interval = Math.max(interval, 30000);
+      if (Date.now() - this.lastFocus < interval || this.pacer.queued(2)) continue;
+      this.lastFocus = Date.now();
+      try {
+        const rows = await this.feed(box, 2);
+        this.ingest(rows);
+        if (rows.length < SAT) this.store.coverEvent({ src: "fr24", t: Date.now(), box: [box.n, box.s, box.w, box.e] });
+      } catch { /* sweep reports errors */ }
+    }
+  }
+
+  adsbShare(b) {
+    const now = Date.now();
+    let all = 0, ad = 0;
+    for (const a of this.store.map.values()) {
+      if (!inBox(b, a.lat, a.lon)) continue;
+      all++;
+      if (now - (a.srcT.adsb || 0) < 20000) ad++;
+    }
+    return all > 10 ? ad / all : 0;
+  }
+
+  async detailCall(fn) {
+    if (this.detailPacer.coolingDown) throw Object.assign(new Error("FlightRadar24 details rate limited, try again shortly"), { code: 503 });
+    await this.detailPacer.take(1);
+    try { const v = await fn(); this.detailPacer.ok(); return v; }
+    catch (e) {
+      if (FR24Provider.isLimit(e)) { this.detailPacer.limited(0); throw Object.assign(new Error("FlightRadar24 rate limited"), { code: 503 }); }
+      this.detailPacer.error();
+      if (/AirportNotFound|Could not find/i.test(e.name + e.message)) throw Object.assign(new Error(e.message), { code: 404 });
+      throw Object.assign(new Error(/timed out/i.test(e.message) ? "FlightRadar24 timeout" : e.message), { code: 502 });
     }
   }
 
   async details(fr24Id) {
-    const hit = this.detailsCache.get(fr24Id);
-    if (hit && Date.now() - hit.t < 30000) return hit.v;
-    const d = await this.api.getFlightDetails({ id: fr24Id });
+    const d = await this.detailCall(() => this.api.getFlightDetails({ id: fr24Id }));
+    if (!d || typeof d !== "object" || !d.identification) throw Object.assign(new Error("flight not found on FlightRadar24"), { code: 404 });
     const ap = x => x && {
       iata: x.code?.iata || "", icao: x.code?.icao || "", name: x.name || "",
       city: x.position?.region?.city || "", country: x.position?.country?.name || "",
       lat: x.position?.latitude, lon: x.position?.longitude, tz: x.timezone?.abbr || "",
     };
-    const img = d?.aircraft?.images;
-    const v = {
-      flight: d?.identification?.number?.default || "",
-      callsign: d?.identification?.callsign || "",
-      status: d?.status?.text || "",
-      live: !!d?.status?.live,
-      airline: d?.airline?.name || "",
-      airlineIata: d?.airline?.code?.iata || "", airlineIcao: d?.airline?.code?.icao || "",
-      model: d?.aircraft?.model?.text || "", modelCode: d?.aircraft?.model?.code || "",
-      reg: d?.aircraft?.registration || "",
+    const img = d.aircraft?.images;
+    return {
+      flight: d.identification?.number?.default || "",
+      callsign: d.identification?.callsign || "",
+      status: d.status?.text || "",
+      live: !!d.status?.live,
+      airline: d.airline?.name || "",
+      airlineIata: d.airline?.code?.iata || "", airlineIcao: d.airline?.code?.icao || "",
+      model: d.aircraft?.model?.text || "", modelCode: d.aircraft?.model?.code || "",
+      reg: d.aircraft?.registration || "",
       image: img?.medium?.[0]?.src || img?.large?.[0]?.src || img?.thumbnails?.[0]?.src || "",
       imageCredit: img?.medium?.[0]?.copyright || "",
-      origin: ap(d?.airport?.origin), destination: ap(d?.airport?.destination),
+      origin: ap(d.airport?.origin), destination: ap(d.airport?.destination),
       time: {
-        schedDep: d?.time?.scheduled?.departure, schedArr: d?.time?.scheduled?.arrival,
-        realDep: d?.time?.real?.departure, realArr: d?.time?.real?.arrival,
-        estDep: d?.time?.estimated?.departure, estArr: d?.time?.estimated?.arrival,
+        schedDep: d.time?.scheduled?.departure, schedArr: d.time?.scheduled?.arrival,
+        realDep: d.time?.real?.departure, realArr: d.time?.real?.arrival,
+        estDep: d.time?.estimated?.departure, estArr: d.time?.estimated?.arrival,
       },
-      trail: (d?.trail || []).map(p => [p.lat, p.lng, p.alt, p.ts, p.spd, p.hd]).reverse(),
+      trail: (d.trail || []).map(p => [p.lat, p.lng, p.alt, p.ts, p.spd, p.hd]).reverse(),
     };
-    this.detailsCache.set(fr24Id, { t: Date.now(), v });
-    if (this.detailsCache.size > 500) this.detailsCache.delete(this.detailsCache.keys().next().value);
-    return v;
   }
 
   async airportBoard(code) {
-    const d = await this.api.getAirportDetails(code, 60);
+    const d = await this.detailCall(() => this.api.getAirportDetails(code.toUpperCase(), 60));
     const sch = d?.airport?.pluginData?.schedule || {};
     const row = (x, dir) => {
       const f = x.flight || {};
