@@ -4,17 +4,43 @@
 import * as Cesium from "cesium";
 import { fromLocal, toLocal, clamp, D2R } from "../core/geo.js";
 import { glowTexture, flareTexture, poolTexture } from "../render/textures.js";
+import { SignAtlas, signGeometry, decalGeometry, signMaterial, arrowAngle } from "./signs.js";
 
 const { Cartesian3, Color, GeometryInstance, ColorGeometryInstanceAttribute, NearFarScalar } = Cesium;
 const GRAN = 4e-5;
-const H = { apron: 0.05, twyShoulder: 0.08, twy: 0.12, twyMark: 0.2, pool: 0.24, rwyShoulder: 0.15, rwy: 0.28, rwyMark: 0.36, light: 0.55 };
+// Layer heights (m above the ellipsoid). Separations of >=0.15 m keep the log-depth buffer from
+// z-fighting between stacked pavement layers out to ~20 km while staying invisible up close.
+const H = { apron: 0.1, twyShoulder: 0.25, twy: 0.4, rwyShoulder: 0.55, twyMark: 0.7, pool: 0.85, rwy: 1.0, rwyMark: 1.2, light: 1.45 };
 
-const C = {
-  asphalt: Color.fromBytes(46, 49, 54), asphaltLight: Color.fromBytes(62, 65, 70), shoulder: Color.fromBytes(78, 80, 78),
+const DEFAULT_PALETTE = {
+  asphalt: Color.fromBytes(46, 49, 54), asphaltLight: Color.fromBytes(62, 65, 70), shoulder: Color.fromBytes(70, 72, 72),
   twy: Color.fromBytes(58, 61, 66), apron: Color.fromBytes(118, 120, 122), white: Color.fromBytes(236, 238, 240),
   yellow: Color.fromBytes(240, 196, 40), roof: Color.fromBytes(150, 155, 162), hangarRoof: Color.fromBytes(170, 174, 178),
-  tower: Color.fromBytes(205, 208, 212),
+  tower: Color.fromBytes(205, 208, 212), unpaved: Color.fromBytes(96, 92, 70),
+  wall: Color.fromBytes(168, 172, 178), glass: Color.fromBytes(40, 62, 84), hangarWall: Color.fromBytes(186, 190, 194),
+  hangarGlass: Color.fromBytes(52, 70, 88), mast: Color.fromBytes(150, 154, 158), towerRoof: Color.fromBytes(120, 124, 130),
+  towerMast: Color.fromBytes(200, 60, 50), cabWall: Color.fromBytes(60, 70, 78), cabGlass: Color.fromBytes(30, 60, 70),
 };
+/** live palette (mutated by setAirportPalette); read at build time by every AirportScene */
+const C = Object.fromEntries(Object.entries(DEFAULT_PALETTE).map(([k, v]) => [k, v.clone()]));
+const SCENES = new Set();
+
+/**
+ * Re-colour every airport (pavement, markings, buildings, tower, masts). `overrides` maps palette
+ * keys (see getAirportPalette()) to Cesium.Color or CSS colour strings; pass null to restore the
+ * defaults. Existing scenes are rebuilt in place (async, ~1 s for a large airport); new ones use it.
+ */
+export function setAirportPalette(overrides) {
+  const next = overrides ? { ...DEFAULT_PALETTE, ...overrides } : DEFAULT_PALETTE;
+  let changed = false;
+  for (const k of Object.keys(DEFAULT_PALETTE)) {
+    const v = next[k];
+    const col = v instanceof Color ? v : typeof v === "string" ? Color.fromCssColorString(v) : Array.isArray(v) ? new Color(...v) : DEFAULT_PALETTE[k];
+    if (!Color.equals(col, C[k])) { C[k] = col.clone(); changed = true; }
+  }
+  if (changed) for (const sc of SCENES) sc.rebuild();
+}
+export function getAirportPalette() { return Object.fromEntries(Object.entries(C).map(([k, v]) => [k, v.toCssHexString()])); }
 const L = {
   white: [1, 0.97, 0.88], yellow: [1, 0.78, 0.18], green: [0.18, 1, 0.42], red: [1, 0.12, 0.08], blue: [0.22, 0.45, 1],
   taxiGreen: [0.2, 1, 0.45], flood: [1, 0.86, 0.66], floodLed: [0.92, 0.95, 1], none: null,
@@ -27,19 +53,19 @@ const FONT = {
   4: [[0, 2, 1, 5], [0, 2, 3, 3], [2, 0, 3, 5]], 5: [[0, 4, 3, 5], [0, 2, 1, 5], [0, 2, 3, 3], [2, 0, 3, 3], [0, 0, 3, 1]],
   6: [[0, 0, 1, 5], [0, 4, 3, 5], [0, 2, 3, 3], [2, 0, 3, 3], [0, 0, 3, 1]], 7: [[0, 4, 3, 5], [2, 0, 3, 5]],
   8: [[0, 0, 1, 5], [2, 0, 3, 5], [0, 0, 3, 1], [0, 2, 3, 3], [0, 4, 3, 5]], 9: [[0, 2, 1, 5], [2, 0, 3, 5], [0, 4, 3, 5], [0, 2, 3, 3], [0, 0, 3, 1]],
-  L: [[0, 0, 1, 5], [0, 0, 3, 1]], R: [[0, 0, 1, 5], [0, 4, 3, 5], [2, 2.6, 3, 5], [0, 2, 3, 3], [1.7, 0, 2.7, 2.2]], C: [[0, 0, 1, 5], [0, 4, 3, 5], [0, 0, 3, 1]],
+  L: [[0, 0, 1, 5], [0, 0, 3, 1]], R: [[0, 0, 1, 5], [0, 4, 2.4, 5], [2, 2.6, 3, 4.5], [0, 2, 2.4, 3], [1.3, 1.1, 2.3, 2.2], [2, 0, 3, 1.3]], C: [[0, 0, 1, 5], [0, 4, 3, 5], [0, 0, 3, 1]],
 };
 
-function facadeMaterial(bands, wall, glass) {
+function facadeMaterial(bands, wall, glass, lo = 0.28, hi = 0.8) {
   return new Cesium.Material({
     fabric: {
-      uniforms: { wall, glass, warm: new Color(1, 0.84, 0.58, 1), night: 0, bands },
+      uniforms: { wall, glass, warm: new Color(1, 0.84, 0.58, 1), night: 0, bands, lo, hi },
       source: `czm_material czm_getMaterial(czm_materialInput materialInput) {
         czm_material m = czm_getDefaultMaterial(materialInput);
         float t = materialInput.st.t;
         float s = materialInput.st.s;
         float b = fract(t * bands);
-        float win = step(0.28, b) * step(b, 0.8) * step(0.05, t) * step(t, 0.95);
+        float win = step(lo, b) * step(b, hi) * step(0.04, t) * step(t, 0.97);
         m.diffuse = mix(wall.rgb, glass.rgb, win);
         m.specular = win * 0.45;
         m.shininess = 24.0;
@@ -55,11 +81,20 @@ export class AirportScene {
   constructor(viewer, ap) {
     this.viewer = viewer;
     this.ap = ap;
+    this.init();
+    SCENES.add(this);
+  }
+
+  init() {
+    const viewer = this.viewer;
     this.root = viewer.scene.primitives.add(new Cesium.PrimitiveCollection());
-    this.lightsBB = this.root.add(new Cesium.BillboardCollection({ blendOption: Cesium.BlendOption.TRANSLUCENT }));
+    // NB: BlendOption.TRANSLUCENT draws in the *opaque* pass with alpha blending + depth writes, so a
+    // glow drawn before the pavement punches see-through holes in it. The default two-pass mode is correct.
+    this.lightsBB = this.root.add(new Cesium.BillboardCollection());
     this.layoutRoot = null;
     this.lights = []; // all lights {bb, cA, cB, along, rw, state, size}
     this.bidi = [];
+    this.faced = []; // unidirectional layout lights {face:[nx,ny]}: lit only for viewers in front
     this.flashers = [];
     this.papis = [];
     this.wigwags = [];
@@ -73,22 +108,33 @@ export class AirportScene {
     this.buildRunways();
   }
 
-  destroy() { this.viewer.scene.primitives.remove(this.root); }
+  destroy() { SCENES.delete(this); this.viewer.scene.primitives.remove(this.root); }
+
+  /** rebuild all geometry + lights (e.g. after a palette change), keeping the current layout */
+  rebuild() {
+    const layout = this.layout;
+    this.viewer.scene.primitives.remove(this.root);
+    this.init();
+    if (layout) this.setLayout(layout);
+  }
 
   // --------------------------------------------------------------- helpers
   cart(x, y, h) { const [lat, lon] = fromLocal(this.ap.lat, this.ap.lon, x, y); return Cartesian3.fromDegrees(lon, lat, h); }
   carts(pts, h = 0) { return pts.map(p => this.cart(p[0], p[1], h)); }
+  // Geometry inputs are sanitised (NaN, duplicate, zero-area / spike points dropped): a single
+  // degenerate OSM feature must never reach Cesium's geometry combiner, where it would throw
+  // ("vector must be normalized") inside the render loop and stop rendering altogether.
   poly(pts, h, color) {
-    if (pts.length < 3) return null;
+    const p = cleanRing(pts);
+    if (!p) return null;
     return new GeometryInstance({
-      geometry: new Cesium.PolygonGeometry({ polygonHierarchy: new Cesium.PolygonHierarchy(this.carts(pts)), height: h, granularity: GRAN, vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT }),
+      geometry: new Cesium.PolygonGeometry({ polygonHierarchy: new Cesium.PolygonHierarchy(this.carts(p)), height: h, granularity: GRAN, vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT }),
       attributes: { color: ColorGeometryInstanceAttribute.fromColor(color) },
     });
   }
   corridor(pts, w, h, color) {
-    const p = [];
-    for (const q of pts) if (!p.length || Math.hypot(p.at(-1)[0] - q[0], p.at(-1)[1] - q[1]) > 0.3) p.push(q);
-    if (p.length < 2) return null;
+    const p = cleanLine(pts, 0.5);
+    if (!p || !(w > 0)) return null;
     return new GeometryInstance({
       geometry: new Cesium.CorridorGeometry({ positions: this.carts(p), width: w, height: h, granularity: GRAN, cornerType: Cesium.CornerType.ROUNDED, vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT }),
       attributes: { color: ColorGeometryInstanceAttribute.fromColor(color) },
@@ -112,9 +158,10 @@ export class AirportScene {
       scaleByDistance: opts.sbd || SBD_RWY, translucencyByDistance: opts.tbd,
       disableDepthTestDistance: 0, eyeOffset: EYE, color: Color.TRANSPARENT,
     });
-    const l = { bb, color, size, cA: opts.cA, cB: opts.cB, along: opts.along, rw: opts.rw, state: -1, alpha: opts.alpha ?? 1, x, y, h, layout: !!opts.layout };
+    const l = { bb, color, size, cA: opts.cA, cB: opts.cB, along: opts.along, rw: opts.rw, state: -1, alpha: opts.alpha ?? 1, x, y, h, layout: !!opts.layout, face: opts.face };
     this.lights.push(l);
     if (opts.cA !== undefined) this.bidi.push(l);
+    else if (opts.face && !opts.flare) this.faced.push(l);
     return l;
   }
 
@@ -126,16 +173,25 @@ export class AirportScene {
       const Lr = rw.lenLocal, w = rw.widthM;
       const R = (X, Y) => [rw.a[0] + rw.u[0] * X + rw.v[0] * Y, rw.a[1] + rw.u[1] * X + rw.v[1] * Y];
       const rect = (x0, x1, y0, y1) => [R(x0, y0), R(x1, y0), R(x1, y1), R(x0, y1)];
-      surf.push(this.poly(rect(0, Lr, -w / 2, w / 2), H.rwy, rw.paved ? C.asphalt : Color.fromBytes(96, 92, 70)));
+      surf.push(this.poly(rect(0, Lr, -w / 2, w / 2), H.rwy, rw.paved ? C.asphalt : C.unpaved));
       if (w >= 40 && rw.paved) shoulders.push(this.poly(rect(-60, Lr + 60, -w / 2 - 7.5, w / 2 + 7.5), H.rwyShoulder, C.shoulder));
       if (!rw.paved) return;
       // ---- markings for each direction (end-frame: x from that end's start, y left of its heading)
+      const us = /^[KP]/.test(this.ap.icao);
+      const zones = []; // [x0, x1] runway-frame ranges kept clear of centreline dashes
       for (const end of rw.ends) {
         const flip = end.key === "he";
         const E = (x, y) => (flip ? R(Lr - x, -y) : R(x, y));
         const erect = (x0, x1, y0, y1) => [E(x0, y0), E(x1, y0), E(x1, y1), E(x0, y1)];
-        const thr = end.disp || 0;
-        // threshold piano keys
+        const thr = Math.min(end.disp || 0, Lr * 0.4);
+        if (w >= 40) {
+          // paved overrun / blast pad beyond the runway end: yellow chevrons pointing at the runway
+          for (const d of [8, 24, 40]) {
+            const hw = w / 2 + 4, tip = -d, back = -d - Math.min(hw * 0.6, 14);
+            for (const s of [1, -1]) marks.push(this.poly([E(tip, 0), E(back, s * hw), E(back - 1.8, s * hw), E(tip - 2.6, 0)], H.rwyMark, C.yellow));
+          }
+        }
+        // threshold piano keys (6 m in from the threshold, 30 m long, symmetric about the centreline)
         const nBars = w >= 60 ? 16 : w >= 45 ? 12 : w >= 30 ? 8 : w >= 23 ? 6 : 4;
         const barW = 1.8, gap = 1.8, half = nBars / 2;
         for (let i = 0; i < half; i++) {
@@ -143,26 +199,43 @@ export class AirportScene {
           marks.push(this.poly(erect(thr + 6, thr + 36, y, y + barW), H.rwyMark, C.white));
           marks.push(this.poly(erect(thr + 6, thr + 36, -y - barW, -y), H.rwyMark, C.white));
         }
-        if (thr > 0) marks.push(this.poly(erect(thr - 1.5, thr, -w / 2 + 1, w / 2 - 1), H.rwyMark, C.white));
-        // designator: number + optional letter (letter nearer the threshold)
-        const m = String(end.ident || "").toUpperCase().match(/^(\d{1,2})([LRC])?/);
+        if (thr > 0) {
+          // displaced threshold: transverse bar + arrows along the centreline in the displaced area
+          marks.push(this.poly(erect(thr - 3, thr, -w / 2 + 1, w / 2 - 1), H.rwyMark, C.white));
+          for (let x = 20; x + 40 < thr - 10; x += 60) {
+            marks.push(this.poly(erect(x, x + 30, -0.45, 0.45), H.rwyMark, C.white));
+            marks.push(this.poly([E(x + 40, 0), E(x + 30, 2.2), E(x + 30, -2.2)], H.rwyMark, C.white));
+          }
+        }
+        // designator (reads correctly for the pilot on approach to this end): two digits side by
+        // side (tens digit on the pilot's left), the L/R/C letter between them and the threshold.
+        const m = String(end.ident || "").toUpperCase().match(/^(\d{1,2})([LRC])?$/);
+        let desEnd = thr + 36;
         if (m) {
-          const num = m[1].padStart(2, "0"), letter = m[2];
-          const gh = 18, gw = 9.5, spacing = 3;
+          // ICAO paints a leading zero ("09"), the FAA does not ("9")
+          const digits = us ? String(+m[1]) : m[1].padStart(2, "0");
+          const letter = m[2];
+          const spacing = 3, gw = Math.min(9.5, (w - 8 - spacing) / 2), gh = gw * 1.9;
           let x0 = thr + 48;
           if (letter) { this.glyph(marks, E, letter, x0, 0, gh, gw); x0 += gh + 6; }
-          this.glyph(marks, E, num[0], x0, -(gw / 2 + spacing / 2), gh, gw);
-          this.glyph(marks, E, num[1], x0, gw / 2 + spacing / 2, gh, gw);
+          if (digits.length === 1) this.glyph(marks, E, digits[0], x0, 0, gh, gw);
+          else {
+            this.glyph(marks, E, digits[0], x0, gw / 2 + spacing / 2, gh, gw);  // +y = pilot's left
+            this.glyph(marks, E, digits[1], x0, -(gw / 2 + spacing / 2), gh, gw);
+          }
+          desEnd = x0 + gh;
         }
-        // aiming point + touchdown zone
+        zones.push(flip ? [Lr - desEnd - 12, Lr] : [0, desEnd + 12]);
+        if (thr > 0) zones.push(flip ? [Lr - thr - 4, Lr - thr + 4] : [thr - 4, thr + 4]);
+        // aiming point + touchdown zone (ICAO pattern: aiming point at 400 m on runways >= 2400 m)
         if (Lr > 1300) {
-          const aim = Lr >= 2400 ? 400 : 300;
-          const ay = Math.max(6, w * 0.3);
-          marks.push(this.poly(erect(thr + aim, thr + aim + 45, ay, ay + (w >= 45 ? 10 : 6)), H.rwyMark, C.white));
-          marks.push(this.poly(erect(thr + aim, thr + aim + 45, -ay - (w >= 45 ? 10 : 6), -ay), H.rwyMark, C.white));
-          const tdz = [[150, 3], [450, 2], [600, 2], [750, 1], [900, 1]];
+          const aim = Lr - thr >= 2400 ? 400 : 300;
+          const ay = Math.max(6, w * 0.3), aw = w >= 45 ? 10 : 6;
+          marks.push(this.poly(erect(thr + aim, thr + aim + 45, ay, ay + aw), H.rwyMark, C.white));
+          marks.push(this.poly(erect(thr + aim, thr + aim + 45, -ay - aw, -ay), H.rwyMark, C.white));
+          const tdz = aim === 400 ? [[150, 3], [300, 3], [550, 2], [700, 2], [850, 1]] : [[150, 3], [450, 3], [600, 2], [750, 2], [900, 1]];
           for (const [d, nb] of tdz) {
-            if (d + 30 > Lr / 2) continue;
+            if (d + 30 > (Lr - thr) / 2) continue;
             for (let k = 0; k < nb; k++) {
               const y = ay + k * 3.2;
               marks.push(this.poly(erect(thr + d, thr + d + 22.5, y, y + 1.8), H.rwyMark, C.white));
@@ -171,9 +244,13 @@ export class AirportScene {
           }
         }
       }
-      // centreline + edge stripes
+      // centreline dashes (36 m stripe / 24 m gap) between the designators + edge stripes
       const cw = w >= 45 ? 0.9 : 0.6;
-      for (let x = 110; x + 36 < Lr - 110; x += 60) marks.push(this.poly(rect(x, x + 36, -cw / 2, cw / 2), H.rwyMark, C.white));
+      const clear = (x0, x1) => !zones.some(([z0, z1]) => x1 > z0 && x0 < z1);
+      const cStart = Math.max(...zones.filter(z => z[0] === 0).map(z => z[1]), 0), cEnd = Math.min(...zones.filter(z => z[1] === Lr).map(z => z[0]), Lr);
+      const span = cEnd - cStart, nDash = Math.max(0, Math.floor((span + 24) / 60));
+      const off = cStart + (span - (nDash * 60 - 24)) / 2;
+      for (let i = 0; i < nDash; i++) { const x = off + i * 60; if (clear(x, x + 36)) marks.push(this.poly(rect(x, x + 36, -cw / 2, cw / 2), H.rwyMark, C.white)); }
       if (w >= 30) {
         marks.push(this.poly(rect(0, Lr, w / 2 - 1.8, w / 2 - 0.9), H.rwyMark, C.white));
         marks.push(this.poly(rect(0, Lr, -w / 2 + 0.9, -w / 2 + 1.8), H.rwyMark, C.white));
@@ -200,48 +277,55 @@ export class AirportScene {
     const Lr = rw.lenLocal, w = rw.widthM, ap = this.ap;
     const at = (X, Y, h, color, size, o = {}) => { const [x, y] = R(X, Y); return this.light(x, y, h, color, size, { ...o, rw, along: o.along ?? X }); };
     const precision = rw.als === "alsf2";
-    // edge lights
-    for (let X = 0; X <= Lr + 0.1; X += 60) {
-      const xx = Math.min(X, Lr);
-      const nearHE = xx > Lr - 600, nearLE = xx < 600;
-      for (const s of [1, -1]) {
-        at(xx, s * (w / 2 + 1.5), H.light, null, 0.34, { cA: nearHE && precision ? L.yellow : L.white, cB: nearLE && precision ? L.yellow : L.white });
-      }
+    const instrument = precision || rw.als === "malsr";
+    const dLE = Math.min(rw.ends[0].disp || 0, Lr * 0.4), dHE = Math.min(rw.ends[1].disp || 0, Lr * 0.4);
+    // cA = face seen by traffic moving LE->HE (camera on the LE side of the light), cB = the reverse.
+    // Edge lights: white; the last 600 m (or third) of an instrument runway yellow (caution zone);
+    // red toward the approach where they line a displaced threshold area.
+    const caution = Math.min(600, Lr / 3);
+    const nEdge = Math.max(2, Math.round(Lr / 60));
+    for (let i = 0; i <= nEdge; i++) {
+      const X = (Lr * i) / nEdge;
+      const cA = X < dLE - 1 ? L.red : instrument && X > Lr - caution ? L.yellow : L.white;
+      const cB = X > Lr - dHE + 1 ? L.red : instrument && X < caution ? L.yellow : L.white;
+      for (const s of [1, -1]) at(X, s * (w / 2 + 1.5), H.light, null, 0.34, { cA, cB });
     }
-    // threshold / end bars at both ends (green toward approach, red toward runway)
+    // threshold (green toward the approach) / runway end (red toward the runway) bars
     for (const end of rw.ends) {
       const isLE = end.key === "le";
-      const X = isLE ? end.disp : Lr - end.disp;
-      const wing = precision ? 12 : 0;
+      const disp = isLE ? dLE : dHE;
+      const X = isLE ? disp : Lr - disp;
+      const out = isLE ? -1 : 1; // outward from the runway at this end
+      const wing = precision || disp > 0 ? 12 : 0;
+      const face = (toApproach, toRunway) => (isLE ? { cA: toApproach, cB: toRunway } : { cA: toRunway, cB: toApproach });
       for (let y = -w / 2 - wing; y <= w / 2 + wing + 0.01; y += 3) {
         const inside = Math.abs(y) <= w / 2 + 0.1;
-        at(X + (isLE ? -0.8 : 0.8), y, H.light, null, 0.42, { cA: isLE ? L.green : (inside ? L.red : null), cB: isLE ? (inside ? L.red : null) : L.green, along: X });
+        // combined threshold/end light unless the threshold is displaced (then the end bar sits at the pavement end)
+        at(X + out * 0.8, y, H.light, null, 0.42, { ...face(L.green, inside && disp <= 0 ? L.red : null), along: X });
+        if (disp > 0 && inside) at(isLE ? 0.8 : Lr - 0.8, y, H.light, null, 0.42, { ...face(null, L.red), along: isLE ? 0 : Lr });
       }
       if (precision || ap.size === 3) {
-        // touchdown zone barrettes (visible to landing traffic only)
-        for (let d = 60; d <= 900 && d < Lr / 2; d += 30) {
-          const XX = isLE ? X + d : X - d;
-          for (const s of [1, -1]) for (let k = 0; k < 3; k++) {
-            const y = s * (11 + k * 1.5);
-            at(XX, y, H.light, null, 0.24, { cA: isLE ? L.white : null, cB: isLE ? null : L.white, along: XX });
-          }
+        // touchdown zone barrettes (visible to landing traffic only), first 900 m
+        for (let d = 30; d <= 900 && d < (Lr - dLE - dHE) / 2; d += 30) {
+          const XX = X - out * d;
+          for (const s of [1, -1]) for (let k = 0; k < 3; k++) at(XX, s * (11 + k * 1.5), H.light, null, 0.24, { ...face(L.white, null), along: XX });
         }
       }
       this.approachLights(rw, end, R, X, isLE);
     }
-    // centreline lights
+    // centreline lights: white, alternating red/white 900-300 m before the end, red for the last 300 m
     if (precision || w >= 45) {
-      let i = 0;
-      for (let X = 15; X < Lr - 10; X += 15, i++) {
-        const remA = Lr - X, remB = X;
+      const n = Math.floor((Lr - 15) / 15);
+      for (let i = 1; i < n; i++) {
+        const X = i * 15;
         const col = rem => (rem < 300 ? L.red : rem < 900 ? (i % 2 ? L.red : L.white) : L.white);
-        at(X, 0.6, H.light, null, 0.24, { cA: col(remA), cB: col(remB) });
+        at(X, 0.6, H.light, null, 0.24, { cA: col(Lr - X), cB: col(X) });
       }
     }
   }
 
   approachLights(rw, end, R, X0, isLE) {
-    const dir = isLE ? -1 : 1; // outward from the threshold
+    const dir = isLE ? -1 : 1; // outward from the threshold, along the extended centreline
     const vis = isLE ? { cA: true } : { cB: true };
     const at = (d, y, h, color, size, o = {}) => {
       const [x, yy] = R(X0 + dir * d, isLE ? y : -y);
@@ -249,39 +333,43 @@ export class AirportScene {
     };
     const flasher = (d, delay) => {
       const [x, y] = R(X0 + dir * d, 0);
-      const l = this.light(x, y, H.light + 1.2, L.white, 1.1, { flare: true, rw, along: X0, cA: vis.cA ? [1, 1, 1] : null, cB: vis.cB ? [1, 1, 1] : null, alpha: 0 });
+      const l = this.light(x, y, pole(d) + 0.8, L.white, 0.8, { flare: true, rw, along: X0, cA: vis.cA ? [1, 1, 1] : null, cB: vis.cB ? [1, 1, 1] : null, alpha: 0 });
       l.flashDelay = delay;
       this.flashers.push(l);
     };
-    const pole = d => H.light + 0.4 + d * 0.006;
+    const pole = d => H.light + 0.3 + d * 0.006;
     if (rw.als === "alsf2") {
-      for (let d = 30; d <= 900; d += 30) for (let k = -2; k <= 2; k++) at(d, k * 1.05, pole(d), L.white, 0.42);
+      // ALSF-2: 5-light centreline barrettes every 30 m to 900 m, crossbars at 150/300 m,
+      // red side-row barrettes over the inner 300 m, sequenced flashers from 330 m outward.
+      for (let d = 30; d <= 900; d += 30) for (let k = -2; k <= 2; k++) at(d, k * 1.05, pole(d), L.white, 0.34);
       for (const [d, y0, y1] of [[150, 4, 7.6], [300, 4, 15.5]]) for (let y = y0; y <= y1; y += 1.5) { at(d, y, pole(d), L.white, 0.4); at(d, -y, pole(d), L.white, 0.4); }
       for (let d = 30; d <= 270; d += 30) for (const s of [1, -1]) for (let k = 0; k < 3; k++) at(d, s * (11 + k * 1.5), pole(d), L.red, 0.36);
       let k = 0;
-      for (let d = 900; d >= 330; d -= 30) flasher(d, (k++) * 0.024);
+      for (let d = 900; d >= 330; d -= 30) flasher(d, (k++) * 0.024); // outermost fires first: the "rabbit" runs toward the runway
     } else if (rw.als === "malsr") {
-      for (let d = 60; d <= 420; d += 60) for (let k = -2; k <= 2; k++) at(d, k * 1.05, pole(d), L.white, 0.4);
+      // MALSR: steady barrettes every 60 m to 420 m, crossbar at 300 m, 5 sequenced flashers 480-720 m
+      for (let d = 60; d <= 420; d += 60) for (let k = -2; k <= 2; k++) at(d, k * 1.05, pole(d), L.white, 0.34);
       for (let y = 4; y <= 10; y += 1.5) { at(300, y, pole(300), L.white, 0.38); at(300, -y, pole(300), L.white, 0.38); }
       let k = 0;
       for (let d = 720; d >= 480; d -= 60) flasher(d, (k++) * 0.04);
     } else if (rw.als === "reil") {
       for (const s of [1, -1]) {
-        const [x, y] = R(X0, (isLE ? 1 : -1) * s * (rw.widthM / 2 + 12));
-        const l = this.light(x, y, H.light + 0.6, L.white, 1.0, { flare: true, rw, along: X0, cA: vis.cA ? [1, 1, 1] : null, cB: vis.cB ? [1, 1, 1] : null, alpha: 0 });
+        const [x, y] = R(X0, s * (rw.widthM / 2 + 12));
+        const l = this.light(x, y, H.light + 0.6, L.white, 0.8, { flare: true, rw, along: X0, cA: vis.cA ? [1, 1, 1] : null, cB: vis.cB ? [1, 1, 1] : null, alpha: 0 });
         l.reil = true;
         this.flashers.push(l);
       }
     }
-    // PAPI on the left of the landing direction
+    // PAPI: 4 units on the left of the landing direction, abeam the ILS touchdown point.
+    // Unit nearest the runway has the highest setting -> on a 3° path: 2 red (inner) + 2 white (outer).
     if (rw.lighted || this.ap.size >= 2) {
       const dist = Math.min(320, rw.lenLocal * 0.18);
       const settings = [3.5, 3.17, 2.83, 2.5];
       for (let k = 0; k < 4; k++) {
         const yl = rw.widthM / 2 + 15 + k * 9;
         const [x, y] = R(X0 - dir * dist, isLE ? yl : -yl);
-        const l = this.light(x, y, H.light + 0.5, L.white, 0.62, { flare: true, rw, along: X0, cA: vis.cA ? L.white : null, cB: vis.cB ? L.white : null });
-        l.papi = { setting: settings[k], tx: x, ty: y, hx: isLE ? rw.u[0] : -rw.u[0], hy: isLE ? rw.u[1] : -rw.u[1] };
+        const l = this.light(x, y, H.light + 0.5, L.white, 0.45, { flare: true });
+        l.papi = { setting: settings[k], tx: x, ty: y, h: H.light + 0.5, hx: isLE ? rw.u[0] : -rw.u[0], hy: isLE ? rw.u[1] : -rw.u[1] };
         this.papis.push(l);
       }
     }
@@ -295,8 +383,10 @@ export class AirportScene {
     for (const l of this.lights) if (l.layout) this.lightsBB.remove(l.bb);
     this.lights = keep;
     this.bidi = this.bidi.filter(l => !l.layout);
+    this.faced = [];
     this.wigwags = []; this.beacons = []; this.obstruction = [];
     this.materials = [];
+    this.poolMat = null;
     this.layout = layout;
     this.vis = -1;
     const R = this.layoutRoot = this.root.add(new Cesium.PrimitiveCollection());
@@ -311,32 +401,75 @@ export class AirportScene {
     this.prim(layout.aprons.map(a => this.poly(a, H.apron, C.apron)), R);
     const tw = layout.taxiways.filter(t => t.pts.length >= 2);
     this.prim(tw.filter(t => !t.lane).map(t => this.corridor(t.pts, t.w + 7, H.twyShoulder, C.shoulder)), R);
-    this.prim(tw.map(t => this.corridor(t.pts, t.w, t.lane ? H.twy - 0.02 : H.twy, t.lane ? C.asphaltLight : C.twy)), R);
-    const marks = tw.map(t => this.corridor(t.pts, 0.38, H.twyMark, C.yellow));
+    this.prim(tw.map(t => this.corridor(t.pts, t.w, t.lane ? H.twy - 0.08 : H.twy, t.lane ? C.asphaltLight : C.twy)), R);
+    const marks = tw.map(t => this.corridor(t.pts, 0.45, H.twyMark, C.yellow));
     for (const s of layout.stands) if (s.line) marks.push(this.corridor(s.line, 0.3, H.twyMark, C.yellow));
+    // holding positions: classify + orient (a = unit vector along the taxiway pointing at the runway)
+    const nearestRwy = (x, y) => {
+      let best = null;
+      for (const rw of rws) {
+        const dx = x - rw.a[0], dy = y - rw.a[1];
+        const al = clamp(dx * rw.u[0] + dy * rw.u[1], 0, rw.lenLocal);
+        const px = rw.a[0] + rw.u[0] * al, py = rw.a[1] + rw.u[1] * al, d = Math.hypot(px - x, py - y);
+        if (!best || d < best.d) best = { d, nx: (px - x) / (d || 1), ny: (py - y) / (d || 1), rw };
+      }
+      return best;
+    };
+    const holds = this.holds = [];
     for (const h of layout.holds) {
       const dir = nearestDir(tw, h.x, h.y);
       if (!dir) continue;
-      const w = (dir.w || 22) / 2;
-      for (const [o, ww] of [[-1.6, 0.3], [-1.0, 0.3], [0.6, 0.3], [1.2, 0.3]]) {
-        marks.push(this.corridor([[h.x + dir.dx * o - dir.dy * w, h.y + dir.dy * o + dir.dx * w], [h.x + dir.dx * o + dir.dy * w, h.y + dir.dy * o - dir.dx * w]], ww, H.twyMark, C.yellow));
-      }
+      const nr = nearestRwy(h.x, h.y);
+      const sg = nr ? Math.sign(dir.dx * nr.nx + dir.dy * nr.ny) || 1 : 1;
+      const cat = h.cat === "ILS" ? "ils" : h.cat === "runway" || (!h.cat && nr && nr.d < 160) ? "runway" : "intermediate";
+      holds.push({ x: h.x, y: h.y, ax: dir.dx * sg, ay: dir.dy * sg, hw: (dir.w || 22) / 2, cat, rw: nr?.rw, ref: dir.ref });
+    }
+    for (const h of holds) {
+      const px = -h.ay, py = h.ax; // across the taxiway
+      const P = (o, c) => [h.x + h.ax * o + px * c, h.y + h.ay * o + py * c];
+      const bar = (o0, o1, c0, c1) => marks.push(this.poly([P(o0, c0), P(o1, c0), P(o1, c1), P(o0, c1)], H.twyMark, C.yellow));
+      const dashed = o => { for (let c = -h.hw + 0.5; c + 0.9 <= h.hw - 0.3; c += 1.8) bar(o - 0.15, o + 0.15, c, c + 0.9); };
+      if (h.cat === "runway") {
+        // runway holding position: two solid lines (taxiway side) + two dashed lines (runway side)
+        bar(-1.2, -0.9, -h.hw + 0.3, h.hw - 0.3); bar(-0.6, -0.3, -h.hw + 0.3, h.hw - 0.3);
+        dashed(0.45); dashed(1.05);
+      } else if (h.cat === "ils") {
+        // ILS critical area hold: ladder
+        bar(-1.05, -0.75, -h.hw + 0.3, h.hw - 0.3); bar(0.75, 1.05, -h.hw + 0.3, h.hw - 0.3);
+        for (let c = -h.hw + 1; c <= h.hw - 1; c += 3) bar(-0.75, 0.75, c - 0.15, c + 0.15);
+      } else dashed(0);
+    }
+    // stand lead-in lines + stop bars where OSM has no painted line; apron edge lines
+    for (const st of layout.stands) {
+      if (st.line || st.hdg == null) continue;
+      const f = [Math.sin(st.hdg * D2R), Math.cos(st.hdg * D2R)];
+      const A = [st.x - f[0] * 48, st.y - f[1] * 48], B = [st.x + f[0] * 8, st.y + f[1] * 8];
+      marks.push(this.corridor([A, B], 0.3, H.twyMark, C.yellow));
+      marks.push(this.corridor([[B[0] - f[1] * 2.2, B[1] + f[0] * 2.2], [B[0] + f[1] * 2.2, B[1] - f[0] * 2.2]], 0.45, H.twyMark, C.yellow));
+    }
+    const pavedTw = pavementIndex(tw, []);
+    for (const a of layout.aprons) {
+      let run = [];
+      const flush = () => { if (run.length >= 2) marks.push(this.corridor(run, 0.25, H.twyMark, C.yellow)); run = []; };
+      samplePolyline([...a, a[0]], 8, (x, y) => { if (pavedTw(x, y, 1) || onRunway(x, y, 30)) flush(); else run.push([x, y]); });
+      flush();
     }
     this.prim(marks, R);
+    this.buildSigns(layout, tw, holds, R, onRunway);
     // buildings: walls with window bands + roofs
-    const walls = [], roofs = [];
+    const walls = new Map(), roofs = [];
     for (const b0 of layout.buildings) {
-      const pts = [];
-      for (const p of b0.pts) if (!pts.length || Math.hypot(pts.at(-1)[0] - p[0], pts.at(-1)[1] - p[1]) > 0.5) pts.push(p);
-      if (pts.length > 3 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) < 0.5) pts.pop();
-      if (pts.length < 3) continue;
+      const pts = cleanRing(cleanLine(b0.pts, 0.5) || []);
+      if (!pts) continue;
       const b = { ...b0, pts };
       const ring = [...pts, pts[0]];
-      const top = Math.max(4, b.h);
+      const top = Math.max(4, Number.isFinite(b.h) ? b.h : 8);
+      const key = b.kind === "hangar" ? "hangar" : String(clamp(Math.round(top / 4.2), 1, 14));
+      if (!walls.has(key)) walls.set(key, []);
       try {
-        walls.push(new GeometryInstance({
+        walls.get(key).push(new GeometryInstance({
           geometry: new Cesium.WallGeometry({
-            positions: this.carts(ring), maximumHeights: ring.map(() => top), minimumHeights: ring.map(() => 0.05),
+            positions: this.carts(ring), maximumHeights: ring.map(() => top), minimumHeights: ring.map(() => 0),
             vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat, granularity: GRAN,
           }),
         }));
@@ -344,61 +477,229 @@ export class AirportScene {
       roofs.push(this.poly(b.pts, top, b.kind === "hangar" ? C.hangarRoof : C.roof));
       if (top > 28) this.obstruction.push(this.light(...centroid(b.pts), top + 1, L.red, 0.45, { layout: true }));
     }
-    if (walls.length) {
-      const mat = facadeMaterial(4, Color.fromBytes(168, 172, 178), Color.fromBytes(40, 62, 84));
+    // facades grouped by storey count so window bands are ~4 m apart on every building
+    for (const [key, inst] of walls) {
+      if (!inst.length) continue;
+      const mat = key === "hangar"
+        ? facadeMaterial(1, C.hangarWall, C.hangarGlass, 0.62, 0.78)
+        : facadeMaterial(+key, C.wall, C.glass);
       this.materials.push(mat);
       R.add(new Cesium.Primitive({
-        geometryInstances: walls, appearance: new Cesium.MaterialAppearance({ material: mat, faceForward: true, translucent: false, closed: false }),
+        geometryInstances: inst, appearance: new Cesium.MaterialAppearance({ material: mat, faceForward: true, translucent: false, closed: false }),
         asynchronous: true, allowPicking: false, shadows: Cesium.ShadowMode.ENABLED,
       }));
     }
-    this.prim(roofs, R, { shadows: Cesium.ShadowMode.ENABLED });
+    this.prim(roofs, R, { shadows: Cesium.ShadowMode.CAST_ONLY }); // flat roofs receiving shadows show acne rings
     // control tower(s)
     for (const t of layout.towers.slice(0, 2)) this.tower(t, R);
     // ---- lights
+    const paved = pavementIndex(tw, layout.aprons);
     for (const t of tw) {
       const lane = t.lane;
       if (lane && ap.size < 3) continue;
-      samplePolyline(t.pts, lane ? 45 : 30, (x, y) => { if (!onRunway(x, y)) this.light(x, y, H.light, L.taxiGreen, 0.2, { sbd: SBD_TWY, tbd: TBD_TWY, layout: true }); });
+      let n = 0;
+      samplePolyline(t.pts, lane ? 45 : 30, (x, y) => {
+        if (onRunway(x, y)) return;
+        // lead-on/off lights inside the runway strip alternate green/yellow
+        const col = !lane && onRunway(x, y, 75) && (n++ % 2) ? L.yellow : L.taxiGreen;
+        this.light(x, y, H.light, col, 0.24, { sbd: SBD_TWYC, tbd: TBD_TWYC, layout: true });
+      });
+      // lead-off lights on the runway: rapid-exit centrelines curving off the runway centreline
+      if (!lane) {
+        let k = 0;
+        samplePolyline(t.pts, 15, (x, y, dx, dy) => {
+          const rw = rws.find(r => { const ex = x - r.a[0], ey = y - r.a[1], al = ex * r.u[0] + ey * r.u[1], la = ex * r.v[0] + ey * r.v[1]; return al > 0 && al < r.lenLocal && Math.abs(la) < r.widthM / 2 + 1 && Math.abs(la) > 3; });
+          if (!rw || Math.abs(dx * rw.u[0] + dy * rw.u[1]) < 0.7) return; // only shallow (rapid exit) angles
+          this.light(x, y, H.light, (k++ % 2) ? L.yellow : L.taxiGreen, 0.22, { sbd: SBD_TWYC, tbd: TBD_TWYC, layout: true });
+        });
+      }
       if (!lane) {
         const off = t.w / 2 + 1.2;
         samplePolyline(t.pts, 60, (x, y, dx, dy) => {
           for (const s of [1, -1]) {
             const ex = x - dy * off * s, ey = y + dx * off * s;
-            if (!onRunway(ex, ey, 10)) this.light(ex, ey, H.light, L.blue, 0.22, { sbd: SBD_TWY, tbd: TBD_TWY, layout: true });
+            if (!onRunway(ex, ey, 10) && !paved(ex, ey, 0.6)) this.light(ex, ey, H.light, L.blue, 0.22, { sbd: SBD_TWY, tbd: TBD_TWY, layout: true });
           }
         });
       }
     }
     for (const a of layout.aprons) {
-      samplePolyline([...a, a[0]], 60, (x, y) => { if (!onRunway(x, y, 12)) this.light(x, y, H.light, L.blue, 0.2, { sbd: SBD_TWY, tbd: TBD_TWY, layout: true }); });
+      samplePolyline([...a, a[0]], 60, (x, y) => { if (!onRunway(x, y, 12) && !paved(x, y, 3, a)) this.light(x, y, H.light, L.blue, 0.2, { sbd: SBD_TWY, tbd: TBD_TWY, layout: true }); });
     }
-    // stop bars + runway guard lights
-    for (const h of layout.holds) {
-      const dir = nearestDir(tw, h.x, h.y);
-      if (!dir) continue;
-      const w = (dir.w || 22) / 2;
-      for (let o = -w + 1.5; o <= w - 1.5; o += 3) this.light(h.x + dir.dy * o, h.y - dir.dx * o, H.light, L.red, 0.3, { layout: true, sbd: SBD_TWY });
+    // stop bars (red, unidirectional toward traffic approaching the runway) + elevated runway guard
+    // lights (wig-wags) at runway holds; three yellow lights at intermediate holding positions
+    for (const h of holds) {
+      const px = -h.ay, py = h.ax, face = [-h.ax, -h.ay];
+      if (h.cat === "intermediate") {
+        for (const c of [-1.5, 0, 1.5]) this.light(h.x + px * c, h.y + py * c, H.light, L.yellow, 0.2, { layout: true, sbd: SBD_TWY, tbd: TBD_TWY, face });
+        continue;
+      }
+      const n = Math.max(2, Math.round((h.hw * 2 - 3) / 3));
+      for (let i = 0; i <= n; i++) {
+        const c = -h.hw + 1.5 + (i * (h.hw * 2 - 3)) / n;
+        this.light(h.x - h.ax * 0.3 + px * c, h.y - h.ay * 0.3 + py * c, H.light, L.red, 0.26, { layout: true, sbd: SBD_TWY, tbd: TBD_TWY, face });
+      }
+      if (h.cat !== "runway") continue;
       for (const s of [1, -1]) {
-        const l = this.light(h.x + dir.dy * (w + 3) * s - dir.dx * 3, h.y - dir.dx * (w + 3) * s - dir.dy * 3, H.light + 0.8, L.yellow, 0.5, { layout: true, flare: true });
+        const l = this.light(h.x - h.ax * 3 + px * (h.hw + 3) * s, h.y - h.ay * 3 + py * (h.hw + 3) * s, H.light + 0.8, L.yellow, 0.4, { layout: true, flare: true, sbd: SBD_TWY, tbd: TBD_TWY });
         l.wig = s > 0 ? 0 : 0.5;
+        l.face = face;
         this.wigwags.push(l);
       }
     }
     // apron floodlights + light pools
     const pools = [];
     const led = ap.size === 3;
+    const masts = [];
+    const mastCol = ColorGeometryInstanceAttribute.fromColor(C.mast);
     for (const a of layout.aprons) {
       for (const [x, y] of gridInPolygon(a, 125)) {
         if (onRunway(x, y, 40)) continue;
-        this.light(x, y, 26, led ? L.floodLed : L.flood, 0.75, { layout: true, sbd: SBD_FLOOD });
+        const fl = this.light(x, y, 25.6, led ? L.floodLed : L.flood, 0.75, { layout: true, sbd: SBD_FLOOD });
+        fl.flood = true;
+        if (masts.length < 1200) {
+          const enu = Cesium.Transforms.eastNorthUpToFixedFrame(this.cart(x, y, 0));
+          masts.push(new GeometryInstance({ geometry: MAST_GEOM, modelMatrix: Cesium.Matrix4.multiplyByTranslation(enu, new Cartesian3(0, 0, 12.5), new Cesium.Matrix4()), attributes: { color: mastCol } }));
+          masts.push(new GeometryInstance({ geometry: HEAD_GEOM, modelMatrix: Cesium.Matrix4.multiplyByTranslation(enu, new Cartesian3(0, 0, 25.5), new Cesium.Matrix4()), attributes: { color: mastCol } }));
+        }
         if (pools.length < 900) pools.push(new GeometryInstance({ geometry: new Cesium.EllipseGeometry({ center: this.cart(x, y, 0), semiMajorAxis: 70, semiMinorAxis: 70, height: H.pool, granularity: 0.02, vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat }) }));
       }
     }
+    this.prim(masts, R, { closed: true, shadows: Cesium.ShadowMode.ENABLED });
     if (pools.length) {
       this.poolMat = Cesium.Material.fromType("Image", { image: poolTexture(), color: new Color(...(led ? L.floodLed : L.flood), 0) });
       R.add(new Cesium.Primitive({ geometryInstances: pools, appearance: new Cesium.MaterialAppearance({ material: this.poolMat, translucent: true, flat: true }), asynchronous: true, allowPicking: false }));
     }
+  }
+
+  // --------------------------------------------------------------- signs
+  /** taxiway location/direction signs at junctions, mandatory signs at runway holds, distance-
+   *  remaining signs along runways, painted stand numbers. One atlas + 2 primitives per airport. */
+  buildSigns(layout, tw, holds, parent, onRunway) {
+    const atlas = new SignAtlas();
+    const signs = [], decals = [];
+    const HGT = 1.5, Z0 = 0.6;
+    let kind = "hold";
+    const add = (x, y, f, front, back) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !(Math.hypot(f[0], f[1]) > 0.5)) return;
+      const uf = front && atlas.add(front), ub = back && atlas.add(back);
+      if (!uf && !ub) return;
+      const len = Math.max(uf ? uf.aspect : 0, ub ? ub.aspect : 0) * HGT;
+      signs.push({ x, y, f, len, uf, ub, kind });
+    };
+    // runway holding position signs (left side of the taxiway, facing traffic approaching the runway)
+    const rwName = (h) => {
+      const rw = h.rw; if (!rw) return null;
+      const px = -h.ay, py = h.ax;
+      return px * rw.u[0] + py * rw.u[1] > 0 ? `${rw.he}-${rw.le}` : `${rw.le}-${rw.he}`;
+    };
+    for (const h of holds) {
+      if (h.cat === "intermediate") continue;
+      const name = rwName(h);
+      if (!name) continue;
+      const px = -h.ay, py = h.ax, off = h.hw + 9;
+      const front = [{ text: h.cat === "ils" ? `${name} ILS` : name, style: "mand" }];
+      if (h.ref) front.push({ text: h.ref, style: "loc" });
+      add(h.x - h.ax * 2 + px * off, h.y - h.ay * 2 + py * off, [-h.ax, -h.ay], front, h.ref ? [{ text: h.ref, style: "loc" }] : null);
+    }
+    kind = "junction";
+    // junctions between differently named taxiways -> location + direction sign arrays
+    const named = tw.filter(t => !t.lane && t.ref && t.ref.length <= 4);
+    const nodes = new Map();
+    for (const t of named) t.pts.forEach((p, i) => {
+      const k = `${p[0].toFixed(1)},${p[1].toFixed(1)}`;
+      if (!nodes.has(k)) nodes.set(k, []);
+      nodes.get(k).push({ t, i });
+    });
+    const done = [];
+    let junctions = 0;
+    for (const [, list] of nodes) {
+      const refs = new Set(list.map(e => e.t.ref));
+      if (refs.size < 2 || junctions > 260) continue;
+      const J = list[0].t.pts[list[0].i];
+      if (onRunway(J[0], J[1], 60)) continue;
+      // branches leaving the junction: {ref, dir}
+      const br = [];
+      for (const { t, i } of list) for (const j of [i - 1, i + 1]) {
+        const q = walk(t.pts, i, j < i ? -1 : 1, 25);
+        const ql = q && Math.hypot(q[0] - J[0], q[1] - J[1]);
+        if (ql > 1) br.push({ ref: t.ref, dx: (q[0] - J[0]) / ql, dy: (q[1] - J[1]) / ql, t, i, step: j < i ? -1 : 1, w: t.w });
+      }
+      junctions++;
+      for (const b of br) {
+        // traffic arriving along branch b (travelling toward J): sign 35 m before J on its left
+        const pos = walk(b.t.pts, b.i, b.step, 38);
+        if (!pos) continue;
+        const ax = -b.dx, ay = -b.dy; // direction of travel
+        const lx = -ay, ly = ax, off = (b.w || 22) / 2 + 7;
+        const sx = pos[0] + lx * off, sy = pos[1] + ly * off;
+        if (done.some(d => Math.hypot(d[0] - sx, d[1] - sy) < 25) || onRunway(sx, sy, 40)) continue;
+        const dirs = [];
+        for (const o of br) {
+          if (o === b || o.ref === b.ref) continue;
+          const ang = arrowAngle(ax, ay, o.dx, o.dy);
+          if (!dirs.some(d => d.ref === o.ref && d.arrow === ang)) dirs.push({ ref: o.ref, arrow: ang });
+        }
+        if (!dirs.length) continue;
+        dirs.sort((p, q) => p.arrow - q.arrow);
+        const left = dirs.filter(d => d.arrow < 0), right = dirs.filter(d => d.arrow >= 0);
+        const panels = [...left.map(d => ({ text: d.ref, style: "dir", arrow: d.arrow })), { text: b.ref, style: "loc" }, ...right.map(d => ({ text: d.ref, style: "dir", arrow: d.arrow }))];
+        done.push([sx, sy]);
+        add(sx, sy, [-ax, -ay], panels.slice(0, 5), [{ text: b.ref, style: "loc" }]);
+      }
+    }
+    kind = "distance";
+    // distance remaining (thousands of feet) every 1000 ft along the left of the LE->HE direction
+    for (const rw of this.ap.runways) {
+      if (!rw.paved || rw.lenLocal < 1200 || !(this.ap.size >= 2 || rw.lighted)) continue;
+      const FT1000 = 304.8;
+      for (let k = 1; k * FT1000 < rw.lenLocal - 50; k++) {
+        const X = k * FT1000, toHE = Math.floor((rw.lenLocal - X) / FT1000 + 0.05), toLE = k;
+        const off = rw.widthM / 2 + 24;
+        const x = rw.a[0] + rw.u[0] * X + rw.v[0] * off, y = rw.a[1] + rw.u[1] * X + rw.v[1] * off;
+        add(x, y, [-rw.u[0], -rw.u[1]], toHE > 0 ? [{ text: String(toHE), style: "dist" }] : null, toLE > 0 ? [{ text: String(toLE), style: "dist" }] : null);
+      }
+    }
+    // painted stand numbers at the start of each lead-in line
+    for (const st of layout.stands) {
+      if (!st.ref || st.hdg == null || String(st.ref).length > 5) continue;
+      const uv = atlas.add([{ text: String(st.ref), style: "paint" }]);
+      if (!uv) break;
+      const f = [Math.sin(st.hdg * D2R), Math.cos(st.hdg * D2R)];
+      if (!Number.isFinite(f[0]) || !Number.isFinite(st.x) || !Number.isFinite(st.y)) continue;
+      decals.push({ x: st.x - f[0] * 30, y: st.y - f[1] * 30, f, uv });
+    }
+    if (!signs.length && !decals.length) return;
+    const url = atlas.url();
+    const ddc = new Cesium.DistanceDisplayConditionGeometryInstanceAttribute(0, 3200);
+    const signInst = signs.flatMap(sg => {
+      const pos = this.cart(sg.x, sg.y, 0);
+      // panel + a dark frangible mount underneath it (so the sign stands on the grass, not floats)
+      return [signGeometry(pos, sg.f, sg.len, HGT, Z0, sg.uf, sg.ub, atlas.body), signGeometry(pos, sg.f, sg.len * 0.8, Z0 + 0.05, -0.05, null, null, atlas.body, 0.12)];
+    }).filter(Boolean)
+      .map(g => new GeometryInstance({ geometry: g, attributes: { distanceDisplayCondition: ddc } }));
+    const decalInst = decals.map(d => decalGeometry(this.cart(d.x, d.y, 0), d.f, 3.2 * d.uv.aspect, 3.2, d.uv, H.twyMark + 0.04)).filter(Boolean)
+      .map(g => new GeometryInstance({ geometry: g, attributes: { distanceDisplayCondition: ddc } }));
+    if (signInst.length) {
+      const mat = signMaterial(url);
+      this.materials.push(mat);
+      parent.add(new Cesium.Primitive({
+        geometryInstances: signInst,
+        appearance: new Cesium.MaterialAppearance({ material: mat, translucent: false, closed: false, faceForward: true }),
+        asynchronous: false, allowPicking: false, shadows: Cesium.ShadowMode.CAST_ONLY,
+      }));
+    }
+    if (decalInst.length) {
+      parent.add(new Cesium.Primitive({
+        geometryInstances: decalInst,
+        appearance: new Cesium.MaterialAppearance({ material: signMaterial(url, true), translucent: true, flat: true }),
+        asynchronous: false, allowPicking: false,
+      }));
+    }
+    this.signCount = signs.length;
+    this.signList = signs.map(({ x, y, f, kind }) => ({ x, y, f, kind }));
+    this.signStats = { decals: decals.length, faces: atlas.count, atlasFill: +(atlas.y / atlas.canvas.height).toFixed(2) };
+    for (const sg of signs) this.signStats[sg.kind] = (this.signStats[sg.kind] || 0) + 1;
   }
 
   tower(t, parent) {
@@ -413,10 +714,10 @@ export class AirportScene {
     this.prim([
       cyl(h - cabH, shaftR, shaftR * 1.25, (h - cabH) / 2, C.tower),
       cyl(1.6, cabR * 1.05, cabR * 0.85, h - cabH - 0.8, C.tower),
-      cyl(1.2, cabR * 0.7, cabR * 1.08, h + 0.6, Color.fromBytes(120, 124, 130)),
-      cyl(6, 0.25, 0.25, h + 4.2, Color.fromBytes(200, 60, 50)),
+      cyl(1.2, cabR * 0.7, cabR * 1.08, h + 0.6, C.towerRoof),
+      cyl(6, 0.25, 0.25, h + 4.2, C.towerMast),
     ], parent, { closed: true, shadows: Cesium.ShadowMode.ENABLED });
-    const mat = facadeMaterial(1.0, Color.fromBytes(60, 70, 78), Color.fromBytes(30, 60, 70));
+    const mat = facadeMaterial(1.0, C.cabWall, C.cabGlass);
     mat.uniforms.warm = new Color(0.55, 1.0, 0.8, 1);
     this.materials.push(mat);
     parent.add(new Cesium.Primitive({
@@ -424,7 +725,7 @@ export class AirportScene {
       appearance: new Cesium.MaterialAppearance({ material: mat, faceForward: true, closed: true }), asynchronous: true, allowPicking: false,
     }));
     this.obstruction.push(this.light(t.x, t.y, h + 7.4, L.red, 0.55, { layout: true, flare: true }));
-    const b = this.light(t.x, t.y, h + 2.2, L.green, 1.3, { layout: true, flare: true, sbd: SBD_BEACON });
+    const b = this.light(t.x, t.y, h + 2.2, L.green, 0.9, { layout: true, flare: true, sbd: SBD_BEACON });
     b.beacon = true;
     this.beacons.push(b);
   }
@@ -448,7 +749,15 @@ export class AirportScene {
       const st = a < l.along ? 0 : 1;
       if (st !== l.state || recolorAll) { l.state = st; this.applyColor(l, st ? l.cB : l.cA, vis); }
     }
-    if (recolorAll) for (const l of this.lights) if (l.cA === undefined && !l.flashDelay && !l.papi) this.applyColor(l, l.color, vis);
+    if (recolorAll) {
+      // apron floodlights are switched on at dusk; airfield lighting stays faintly visible by day
+      const visFlood = Math.round((0.05 + 0.95 * night) * 50) / 50;
+      for (const l of this.lights) if (l.cA === undefined && !l.papi && !l.face) this.applyColor(l, l.color, l.flood ? visFlood : vis);
+    }
+    for (const l of this.faced) {
+      const st = (cx - l.x) * l.face[0] + (cy - l.y) * l.face[1] > 0 ? 1 : 0;
+      if (st !== l.state || recolorAll) { l.state = st; this.applyColor(l, st ? l.color : null, vis); }
+    }
     // sequenced flashers ("the rabbit"), twice per second; REILs synchronized
     for (const l of this.flashers) {
       const visible = (l.state ? l.cB : l.cA) != null;
@@ -460,20 +769,24 @@ export class AirportScene {
       l.bb.color = tmp;
       l.bb.scale = l.size * (0.7 + 0.6 * on);
     }
-    // PAPI: white above each unit's setting angle, red below
+    // PAPI: white above each unit's setting angle, red below; the beam is ~±15° wide in azimuth
     for (const l of this.papis) {
       const p = l.papi;
       const dx = cx - p.tx, dy = cy - p.ty;
-      const behind = -(dx * p.hx + dy * p.hy); // distance along approach (outward)
-      const visible = behind > 30;
-      const ang = Math.atan2(camH - 1, Math.max(1, Math.hypot(dx, dy))) / D2R;
-      const k = clamp((ang - p.setting) / 0.12 + 0.5, 0, 1);
+      const ahead = -(dx * p.hx + dy * p.hy); // distance out along the approach
+      const side = Math.abs(dx * p.hy - dy * p.hx);
+      const az = Math.atan2(side, Math.max(ahead, 1e-3)) / D2R;
+      const beam = ahead > 20 ? clamp((16 - az) / 6, 0, 1) : 0;
+      const ang = Math.atan2(camH - p.h, Math.max(1, Math.hypot(dx, dy))) / D2R;
+      const k = clamp((ang - p.setting) / 0.1 + 0.5, 0, 1);
       tmp.red = 1; tmp.green = 0.12 + 0.86 * k; tmp.blue = 0.08 + 0.8 * k;
-      tmp.alpha = visible ? 0.4 + 0.6 * vis : 0;
+      tmp.alpha = beam * (0.45 + 0.55 * vis);
+      l.bb.show = beam > 0;
       l.bb.color = tmp;
     }
     for (const l of this.wigwags) {
-      const on = ((t + l.wig) % 1.0) < 0.5 ? 1 : 0.06;
+      const facing = (cx - l.x) * l.face[0] + (cy - l.y) * l.face[1] > 0;
+      const on = !facing ? 0 : ((t + l.wig) % 1.0) < 0.5 ? 1 : 0.06;
       tmp.red = 1; tmp.green = 0.78; tmp.blue = 0.18; tmp.alpha = on * vis;
       l.bb.color = tmp;
     }
@@ -491,7 +804,7 @@ export class AirportScene {
       tmp.red = (0.18 * g + 1 * w) / (s || 1); tmp.green = 1; tmp.blue = (0.42 * g + 1 * w) / (s || 1);
       tmp.alpha = clamp(0.08 + s, 0, 1) * (0.3 + 0.7 * night);
       l.bb.color = tmp;
-      l.bb.scale = l.size * (0.5 + s * 1.2);
+      l.bb.scale = l.size * (0.45 + s * 0.9);
     }
   }
 
@@ -504,12 +817,54 @@ export class AirportScene {
 }
 
 const tmp = new Color();
-const EYE = new Cartesian3(0, 0, -0.9);
-const SBD_RWY = new NearFarScalar(150, 1.0, 26000, 0.2);
-const SBD_TWY = new NearFarScalar(120, 1.0, 12000, 0.2);
-const SBD_FLOOD = new NearFarScalar(200, 1.0, 30000, 0.25);
+const MAST_GEOM = new Cesium.CylinderGeometry({ length: 25, topRadius: 0.22, bottomRadius: 0.4, slices: 6, vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT });
+const HEAD_GEOM = new Cesium.BoxGeometry({ minimum: new Cartesian3(-1.6, -0.5, -0.6), maximum: new Cartesian3(1.6, 0.5, 0.6), vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT });
+const EYE = new Cartesian3(0, 0, -2.0); // pull sprites toward the camera so the ground/pavement never clips them into half-discs
+const SBD_RWY = new NearFarScalar(250, 1.0, 9000, 0.32);
+const SBD_TWY = new NearFarScalar(150, 1.0, 6000, 0.35);
+const SBD_FLOOD = new NearFarScalar(300, 1.0, 20000, 0.3);
 const SBD_BEACON = new NearFarScalar(300, 1.0, 40000, 0.5);
 const TBD_TWY = new NearFarScalar(4000, 1.0, 16000, 0.0);
+const SBD_TWYC = new NearFarScalar(150, 1.0, 8000, 0.5); // taxiway centreline: stays legible as green lines from a high oblique view
+const TBD_TWYC = new NearFarScalar(7000, 1.0, 24000, 0.2);
+
+/** polyline without NaNs, near-duplicate points (< minSeg m) or hairpin reversals; null if < 2 points */
+function cleanLine(pts, minSeg = 0.5) {
+  const p = [];
+  for (const q of pts) {
+    if (!q || !Number.isFinite(q[0]) || !Number.isFinite(q[1])) continue;
+    if (p.length && Math.hypot(p.at(-1)[0] - q[0], p.at(-1)[1] - q[1]) < minSeg) continue;
+    if (p.length >= 2) {
+      const [a, b] = [p.at(-2), p.at(-1)];
+      const ux = b[0] - a[0], uy = b[1] - a[1], vx = q[0] - b[0], vy = q[1] - b[1];
+      if ((ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy)) < -0.97) { p.pop(); if (p.length && Math.hypot(p.at(-1)[0] - q[0], p.at(-1)[1] - q[1]) < minSeg) continue; }
+    }
+    p.push(q);
+  }
+  return p.length >= 2 ? p : null;
+}
+
+/** polygon ring cleaned like cleanLine (closing duplicate removed), null if degenerate / ~zero area */
+function cleanRing(pts) {
+  const p = cleanLine(pts, 0.05);
+  if (!p) return null;
+  if (p.length > 3 && Math.hypot(p[0][0] - p.at(-1)[0], p[0][1] - p.at(-1)[1]) < 0.05) p.pop();
+  if (p.length < 3) return null;
+  let area = 0;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) area += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]);
+  return Math.abs(area) / 2 > 0.05 ? p : null;
+}
+
+/** point `dist` metres along polyline pts from vertex i, walking in direction step (+1/-1), or null */
+function walk(pts, i, step, dist) {
+  let j = i, left = dist;
+  while (j + step >= 0 && j + step < pts.length) {
+    const a = pts[j], b = pts[j + step], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (d >= left) return [a[0] + (b[0] - a[0]) * (left / d), a[1] + (b[1] - a[1]) * (left / d)];
+    left -= d; j += step;
+  }
+  return null;
+}
 
 function samplePolyline(pts, spacing, fn) {
   let carry = 0;
@@ -533,10 +888,50 @@ function nearestDir(tws, x, y) {
       if (L2 < 1e-6) continue;
       const f = clamp(((x - x0) * dx + (y - y0) * dy) / L2, 0, 1);
       const d = Math.hypot(x0 + dx * f - x, y0 + dy * f - y);
-      if (d < bd) { bd = d; const l = Math.sqrt(L2); best = { dx: dx / l, dy: dy / l, w: t.w }; }
+      if (d < bd) { bd = d; const l = Math.sqrt(L2); best = { dx: dx / l, dy: dy / l, w: t.w, ref: t.ref }; }
     }
   }
   return best;
+}
+
+/** fast "is this point on pavement" test (taxiway corridors + apron polygons) for edge-light culling */
+function pavementIndex(tws, aprons) {
+  const CELL = 80, grid = new Map();
+  const key = (i, j) => i * 100003 + j;
+  const put = (x0, y0, x1, y1, item) => {
+    for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(y0 / CELL); j <= Math.floor(y1 / CELL); j++) {
+      const k = key(i, j);
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(item);
+    }
+  };
+  for (const t of tws) for (let i = 0; i < t.pts.length - 1; i++) {
+    const [ax, ay] = t.pts[i], [bx, by] = t.pts[i + 1], r = t.w / 2;
+    put(Math.min(ax, bx) - r, Math.min(ay, by) - r, Math.max(ax, bx) + r, Math.max(ay, by) + r, { seg: [ax, ay, bx, by], r });
+  }
+  for (const a of aprons) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of a) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    if ((x1 - x0) * (y1 - y0) < 4e7) put(x0, y0, x1, y1, { poly: a });
+  }
+  return (x, y, margin = 0.5, skipPoly = null) => {
+    const cell = grid.get(key(Math.floor(x / CELL), Math.floor(y / CELL)));
+    if (!cell) return false;
+    for (const it of cell) {
+      if (it.seg) {
+        const [ax, ay, bx, by] = it.seg, dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+        const f = L2 > 1e-9 ? clamp(((x - ax) * dx + (y - ay) * dy) / L2, 0, 1) : 0;
+        if (Math.hypot(ax + dx * f - x, ay + dy * f - y) < it.r - margin) return true;
+      } else if (it.poly !== skipPoly && pointInPoly(x, y, it.poly)) {
+        if (!skipPoly) return true;
+        // apron-edge light: only cull when well inside the neighbouring apron
+        const p = it.poly; let inner = true;
+        for (const [ox, oy] of [[margin, 0], [-margin, 0], [0, margin], [0, -margin]]) if (!pointInPoly(x + ox, y + oy, p)) { inner = false; break; }
+        if (inner) return true;
+      }
+    }
+    return false;
+  };
 }
 
 function centroid(pts) {

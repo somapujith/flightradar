@@ -2,7 +2,7 @@
 // lighting for airports near the view, OSM layouts fetched (and cached) on demand.
 import * as Cesium from "cesium";
 import { D2R, clamp, dist } from "../core/geo.js";
-import { AirportScene } from "./airportScene.js";
+import { AirportScene, setAirportPalette, getAirportPalette } from "./airportScene.js";
 import { buildLayout } from "./layout.js";
 import { airportDot } from "../render/textures.js";
 
@@ -21,6 +21,7 @@ export class AirportManager {
     this.hooks = hooks;
     this.scenes = new Map();
     this.requested = new Map();
+    this.synthetic = new Map(); // procedural layouts (cheap to keep; reused when an airport streams back in)
     this.lastScan = 0;
     this.focus = null;
     this.focusPoint = null;
@@ -87,12 +88,16 @@ export class AirportManager {
       if (!sc) {
         sc = { scene: new AirportScene(this.viewer, ap), ap, lastWanted: now };
         this.scenes.set(ap.icao, sc);
-        const cached = this.layoutStore.get(ap.icao);
+        const cached = this.layoutStore.get(ap.icao) || this.synthetic.get(ap.icao);
         if (cached) sc.scene.setLayout(cached);
+        sc.retryOsm = !!cached?.synthetic && ap.size >= 2; // procedural stand-in: try OSM again once
       }
       sc.lastWanted = now;
       const d = dist(f.lat, f.lon, ap.lat, ap.lon);
-      if (!sc.scene.layout && (d < 45000 || H < 30000)) this.loadLayout(ap, sc);
+      if ((!sc.scene.layout || sc.retryOsm) && (d < 45000 || H < 30000) && !this.requested.has(ap.icao)) {
+        sc.retryOsm = false;
+        this.loadLayout(ap);
+      }
     }
     for (const [icao, sc] of this.scenes) {
       if (!wanted.has(icao) && now - sc.lastWanted > 15000) { sc.scene.destroy(); this.scenes.delete(icao); }
@@ -106,13 +111,18 @@ export class AirportManager {
     if (focus !== this.focus) { this.focus = focus; this.hooks.onFocus?.(focus); }
   }
 
-  async loadLayout(ap, sc) {
+  async loadLayout(ap) {
     if (this.requested.has(ap.icao)) return;
     this.requested.set(ap.icao, now());
+    // always resolve the *current* scene: the one that requested the layout may have been
+    // streamed out (destroyed) and rebuilt while the request was in flight
+    const current = () => this.scenes.get(ap.icao)?.scene || null;
     const useSynthetic = () => {
-      if (sc.scene.layout) return;
-      const lay = buildLayout(ap, null);
-      sc.scene.setLayout(lay);
+      let lay = this.synthetic.get(ap.icao);
+      if (!lay) { lay = buildLayout(ap, null); this.synthetic.set(ap.icao, lay); }
+      const sc = current();
+      if (!sc || sc.layout) return;
+      sc.setLayout(lay);
       this.hooks.onLayout?.(ap, lay, false);
     };
     if (ap.size < 2) { useSynthetic(); return; }
@@ -127,18 +137,23 @@ export class AirportManager {
       clearTimeout(timer);
       if (lay.synthetic) throw new Error("no OSM detail");
       this.layoutStore.set(ap.icao, lay);
-      for (const s of this.scenes.values()) if (s.ap === ap) s.scene.setLayout(lay);
+      this.synthetic.delete(ap.icao);
+      current()?.setLayout(lay);
       this.hooks.onLayout?.(ap, lay, true);
       this.hooks.onStatus?.(`${ap.icao}: ${lay.taxiways.length} taxiways, ${lay.stands.length} stands, ${lay.buildings.length} buildings (OSM)`);
     } catch (e) {
       clearTimeout(timer);
       useSynthetic();
       this.hooks.onStatus?.(`${ap.icao}: OSM layout unavailable (${e.message}) — using procedural layout`);
+      // retry OSM later; the procedural layout stays cached meanwhile so a revisit is never bare
       setTimeout(() => this.requested.delete(ap.icao), 120000);
     }
   }
 
   sceneFor(icao) { return this.scenes.get(icao)?.scene || null; }
+  /** palette passthrough (see setAirportPalette in airportScene.js); null restores the defaults */
+  setPalette(overrides) { setAirportPalette(overrides); }
+  getPalette() { return getAirportPalette(); }
 }
 
 const now = () => Date.now();

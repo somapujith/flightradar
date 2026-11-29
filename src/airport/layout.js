@@ -51,8 +51,36 @@ export function buildLayout(ap, osm) {
 function syntheticTowerSpot(ap, lay) {
   const rw = ap.mainRunway;
   if (!rw) return { x: 300, y: 300, h: 40 };
-  const s = 1, X = rw.lenLocal * 0.5, Y = s * 520;
-  return { x: rw.a[0] + rw.u[0] * X + rw.v[0] * Y, y: rw.a[1] + rw.u[1] * X + rw.v[1] * Y, h: ap.size === 3 ? 70 : 38 };
+  // first candidate abeam the main runway that is clear of every runway strip and OSM building
+  for (const Y of [520, -520, 700, -700, 380, -380, 900, -900]) for (const f of [0.5, 0.35, 0.65]) {
+    const X = rw.lenLocal * f;
+    const x = rw.a[0] + rw.u[0] * X + rw.v[0] * Y, y = rw.a[1] + rw.u[1] * X + rw.v[1] * Y;
+    if (runwayHits(ap, [[x, y]], 150) || lay.buildings.some(b => pointInPoly(x, y, b.pts))) continue;
+    return { x, y, h: ap.size === 3 ? 70 : 38 };
+  }
+  const X = rw.lenLocal * 0.5;
+  return { x: rw.a[0] + rw.u[0] * X + rw.v[0] * 520, y: rw.a[1] + rw.u[1] * X + rw.v[1] * 520, h: ap.size === 3 ? 70 : 38 };
+}
+
+/** number of points lying inside a runway strip (half-width + pad, incl. 150 m beyond each end) */
+function runwayHits(ap, pts, pad, skip = null) {
+  let n = 0;
+  for (const [x, y] of pts) for (const r of ap.runways) {
+    if (r === skip) continue;
+    const dx = x - r.a[0], dy = y - r.a[1];
+    const al = dx * r.u[0] + dy * r.u[1], lat = dx * r.v[0] + dy * r.v[1];
+    if (al > -150 && al < r.lenLocal + 150 && Math.abs(lat) < r.widthM / 2 + pad) { n++; break; }
+  }
+  return n;
+}
+
+function pointInPoly(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }
 
 /** Procedural airport: parallel taxiway, exits, apron with stands, terminal, tower. */
@@ -60,8 +88,16 @@ function buildSynthetic(ap, lay) {
   const rw = ap.mainRunway;
   if (!rw) return lay;
   const P = (X, Y) => [rw.a[0] + rw.u[0] * X + rw.v[0] * Y, rw.a[1] + rw.u[1] * X + rw.v[1] * Y];
-  const Lr = rw.lenLocal, s = 1;
-  const Yt = s * Math.max(170, rw.widthM * 3.6);
+  const Lr = rw.lenLocal;
+  const yt0 = Math.max(170, rw.widthM * 3.6);
+  // build the terminal side on whichever side of the main runway is clear of the other runways
+  const sideHits = side => {
+    const pts = [];
+    for (let f = 0.1; f <= 0.9; f += 0.05) for (let y = yt0 - 30; y <= yt0 + 420; y += 30) pts.push(P(Lr * f, side * y));
+    return runwayHits(ap, pts, 60, rw);
+  };
+  const s = sideHits(1) <= sideHits(-1) ? 1 : -1;
+  const Yt = s * yt0;
   const big = ap.size === 3;
   const g = lay.graph;
   lay.frame = { rw, P, Yt, s };
@@ -72,15 +108,33 @@ function buildSynthetic(ap, lay) {
   const parallel = exitXs.map(x => P(x, Yt));
   lay.taxiways.push({ pts: parallel, w: 23, ref: "A" });
   g.addWay(exitXs.map(x => `t${x}`), parallel, "twy");
-  for (const x of exitXs) {
+  exitXs.forEach((x, i) => {
     const pts = [P(x, 0), P(x, Yt * 0.55), P(x, Yt)];
-    lay.taxiways.push({ pts, w: 23, ref: "" });
+    lay.taxiways.push({ pts, w: 23, ref: `A${i + 1}` });
     g.addWay([`r${x}`, `h${x}`, `t${x}`], pts, "twy");
     g.nodes[g.keyMap.get(`r${x}`)].rwy = true;
     lay.holds.push({ x: P(x, Yt * 0.42)[0], y: P(x, Yt * 0.42)[1], cat: "" });
-  }
+  });
   // apron + stands + terminal
-  const x0 = Lr * 0.2, x1 = Lr * 0.8;
+  // apron/terminal span: the longest stretch abeam the runway that no other runway strip crosses
+  let x0 = Lr * 0.2, x1 = Lr * 0.8;
+  {
+    const free = [];
+    for (let X = Lr * 0.08; X <= Lr * 0.92; X += 20) {
+      const pts = [];
+      for (let y = 30; y <= 420; y += 30) pts.push(P(X, Yt + s * y));
+      free.push([X, !runwayHits(ap, pts, 45, rw)]);
+    }
+    let best = null, start = null;
+    free.forEach(([X, ok], i) => {
+      if (ok && start === null) start = X;
+      if ((!ok || i === free.length - 1) && start !== null) { const end = ok ? X : X - 20; if (!best || end - start > best[1] - best[0]) best = [start, end]; start = null; }
+    });
+    if (best && best[1] - best[0] >= 260) {
+      const mid = (best[0] + best[1]) / 2, half = Math.min((best[1] - best[0]) / 2, Lr * 0.3);
+      x0 = mid - half; x1 = mid + half;
+    }
+  }
   const laneY = Yt + s * 95, standY = Yt + s * 160, termY0 = Yt + s * 215, termY1 = Yt + s * 290;
   lay.aprons.push([P(x0, Yt + s * 45), P(x1, Yt + s * 45), P(x1, termY0 - s * 5), P(x0, termY0 - s * 5)]);
   const nStands = Math.max(4, Math.min(big ? 34 : 14, Math.floor((x1 - x0 - 80) / (big ? 72 : 58))));
@@ -97,7 +151,7 @@ function buildSynthetic(ap, lay) {
     lay.taxiways.push({ pts, w: 20, ref: "" });
     g.addWay([key, `c${xl}`, `t${xt}`], pts, "twy");
   }
-  const rwHdg = rw.hdg;
+  const rwHdg = Math.atan2(rw.u[0], rw.u[1]) * 180 / Math.PI;
   const standHdg = ((rwHdg + (s > 0 ? -90 : 90)) + 360) % 360; // nose toward terminal (left of LE->HE)
   laneXs.forEach((x, i) => {
     const [sx, sy] = P(x, standY);
@@ -112,6 +166,19 @@ function buildSynthetic(ap, lay) {
   }
   const [tx, ty] = P(Lr * 0.5, termY1 + s * 90);
   lay.towers.push({ x: tx, y: ty, h: big ? 72 : 38 });
+  const clear = pts => {
+    // corners, edge midpoints and an interior grid of the footprint
+    const smp = [...pts];
+    pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; smp.push([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]); });
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+    for (const [x, y] of pts) { bx0 = Math.min(bx0, x); by0 = Math.min(by0, y); bx1 = Math.max(bx1, x); by1 = Math.max(by1, y); }
+    for (let i = 1; i < 6; i++) for (let j = 1; j < 6; j++) { const x = bx0 + (bx1 - bx0) * i / 6, y = by0 + (by1 - by0) * j / 6; if (pointInPoly(x, y, pts)) smp.push([x, y]); }
+    return !runwayHits(ap, smp, 20, rw);
+  };
+  lay.buildings = lay.buildings.filter(b => clear(b.pts));
+  lay.aprons = lay.aprons.filter(a => clear(a));
+  lay.towers = lay.towers.filter(t => clear([[t.x, t.y]]));
+  if (!lay.towers.length) lay.towers.push(syntheticTowerSpot(ap, lay));
   lay.usableForSim = true;
   return lay;
 }
