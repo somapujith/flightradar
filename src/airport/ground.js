@@ -2,7 +2,7 @@
 // on garage top decks), grass islands with a light edge, trees / tree rows, and a small spatial
 // index used to keep markings off buildings / taxiways and to find the apron next to a hangar.
 import { ST, shade, rng, hash2, signedArea } from "./mesh.js";
-import { prepRing, obb, pointInPoly } from "./buildings.js";
+import { prepRing, obb, ringTester } from "./buildings.js";
 
 const CAR_COLOURS = [
   [26, [236, 237, 238]], [18, [178, 182, 188]], [15, [34, 36, 40]], [13, [104, 108, 114]], [8, [40, 70, 130]],
@@ -38,7 +38,7 @@ export class SpatialIndex {
     const l = this.grid.get(this.key(Math.floor(x / this.cell), Math.floor(y / this.cell)));
     if (!l) return null;
     for (const it of l) {
-      if (it.poly) { if (pointInPoly(x, y, it.poly)) return it.item; }
+      if (it.poly) { if ((it.pip ||= ringTester(it.poly))(x, y)) return it.item; }
       else {
         const [ax, ay, bx, by] = it.seg, dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
         const f = L2 > 1e-9 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2)) : 0;
@@ -60,6 +60,11 @@ export class CarParks {
 
   /** paint bays + park cars on a lot. deck: garage top deck at height z; under: below a carport */
   lot(pts, z, seed, deck = false, under = false) {
+    for (const _ of this.lotJob(pts, z, seed, deck, under)) { /* drain */ }
+  }
+
+  /** generator form of lot(): yields between bay rows whenever over() reports the frame budget spent */
+  *lotJob(pts, z, seed, deck = false, under = false, over = () => false) {
     const ring = prepRing(pts);
     if (!ring) return;
     const A = signedArea(ring);
@@ -76,7 +81,8 @@ export class CarParks {
     N.at(o.ox, o.oy);
     this.stats.lots++;
     const hv = o.W / 2, hu = o.L / 2;
-    const inside = (u, v) => { const [x, y] = o.toW(u, v); return pointInPoly(x, y, ring) && (deck || under || !this.bIdx.hit(x, y)); };
+    const inRing = ringTester(ring);
+    const inside = (u, v) => { const [x, y] = o.toW(u, v); return inRing(x, y) && (deck || under || !this.bIdx.hit(x, y)); };
     const rows = [];
     for (let v = -hv + (o.W > 2 * period ? 1.0 : 0.6); v + bayD <= hv - 0.2; v += period) {
       rows.push([v, v + bayD, -1]);
@@ -102,6 +108,7 @@ export class CarParks {
         prev = ok;
       }
       if (prev) this.bayLine(o, last, v0, v1, zl, line);
+      if (over()) yield;
     }
   }
 
@@ -138,20 +145,29 @@ export function tree(N, x, y, r, P) {
 }
 
 export function trees(N, layout, P, stats, bIdx, max = 4000) {
+  for (const _ of treesJob(N, layout, P, stats, bIdx, max)) { /* drain */ }
+}
+
+/** generator form of trees(): yields whenever over() reports the frame budget is spent */
+export function* treesJob(N, layout, P, stats, bIdx, max = 4000, over = () => false) {
   const r = rng(hash2(layout.ap?.lat || 0, layout.ap?.lon || 0));
   let n = 0;
+  stats.trees = 0;
   for (const [x, y] of layout.trees || []) {
-    if (n >= max) return;
-    if (!Number.isFinite(x) || bIdx.hit(x, y)) continue;
+    if (n >= max) break;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || bIdx.hit(x, y)) continue;
     tree(N, x, y, r, P); n++;
+    if ((n & 15) === 0 && over()) yield;
   }
   for (const row of layout.treeRows || []) {
     for (let i = 0; i < row.length - 1 && n < max; i++) {
       const [ax, ay] = row[i], [bx, by] = row[i + 1], L = Math.hypot(bx - ax, by - ay);
+      if (!Number.isFinite(L)) continue;
       for (let d = 0; d < L && n < max; d += 6.5) {
         const x = ax + ((bx - ax) * d) / L + (r() - 0.5) * 1.5, y = ay + ((by - ay) * d) / L + (r() - 0.5) * 1.5;
         if (bIdx.hit(x, y)) continue;
         tree(N, x, y, r, P); n++;
+        if ((n & 15) === 0 && over()) yield;
       }
     }
   }

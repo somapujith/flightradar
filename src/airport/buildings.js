@@ -104,6 +104,36 @@ export function pointInPoly(x, y, poly) {
   return inside;
 }
 
+/**
+ * pointInPoly as a reusable tester for one (large) ring: edges are bucketed into horizontal bands,
+ * a query only walks the band containing y. Exactly the same parity result as pointInPoly (every
+ * edge that straddles y lies in that band), so placements are unchanged - just O(edges / bands).
+ */
+export function ringTester(poly) {
+  const n = poly.length;
+  if (n < 24) return (x, y) => pointInPoly(x, y, poly);
+  let y0 = Infinity, y1 = -Infinity;
+  for (const p of poly) { if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+  if (!(y1 > y0)) return (x, y) => pointInPoly(x, y, poly);
+  const B = Math.min(256, Math.ceil(n / 2)), h = (y1 - y0) / B;
+  const band = v => Math.min(B - 1, Math.max(0, Math.floor((v - y0) / h)));
+  const bands = Array.from({ length: B }, () => []);
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const a = poly[i][1], b = poly[j][1];
+    for (let k = band(Math.min(a, b)), k1 = band(Math.max(a, b)); k <= k1; k++) bands[k].push(i, j);
+  }
+  return (x, y) => {
+    if (!(y >= y0 && y <= y1)) return false;
+    const e = bands[band(y)];
+    let inside = false;
+    for (let q = 0; q < e.length; q += 2) {
+      const [xi, yi] = poly[e[q]], [xj, yj] = poly[e[q + 1]];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+}
+
 const pick = (r, arr) => arr[Math.min(arr.length - 1, Math.floor(r() * arr.length))];
 function wpick(r, list) { // [[weight, value], ...]
   let tot = 0;
@@ -494,13 +524,14 @@ function loadingDocks(N, ring, o, z0, ctx, r, seed) {
 /** HVAC units, vents, solar arrays, skylights, stair huts scattered on a flat roof */
 function roofClutter(N, ring, o, z, cls, A, r, P, roof, roofS, wall) {
   const occ = new Set();
+  const inRing = ringTester(ring);
   const CELL = 0.9;
   // pad: clearance kept around the item (inside the roof outline and against other items)
   const free = (u, v, hu, hv, mark, pad = 0.7) => {
     const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]];
     for (const [a, b] of corners) {
       const [x, y] = o.toW(u + a * (hu + pad), v + b * (hv + pad));
-      if (!pointInPoly(x, y, ring)) return false;
+      if (!inRing(x, y)) return false;
     }
     const keys = [];
     const cp = Math.min(pad, 0.5);

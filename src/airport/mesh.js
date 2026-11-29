@@ -1,15 +1,21 @@
 // Merged static meshes for airport detail (buildings, roof clutter, cars, trees, markings).
 // Geometry is authored in airport-local metres (x east, y north, z up above the ellipsoid) and
-// bucketed into ~800 m tiles; each tile becomes one GeometryInstance whose vertices are mapped to
-// ECEF through a per-tile affine frame derived from the scene's own cart() (so it lines up exactly
-// with the polygon/corridor pavement), with earth curvature folded in. Every face has its own
-// vertices -> hard normals at all roof/wall edges. Per-vertex attributes: colour (ubyte4) and
-// fx = (u, v, style, seed) driving the procedural facade/roof material (see detailAppearance).
+// bucketed into ~800 m tiles. Each tile holds one or more chunks of <= CHUNK_VERTS vertices kept in
+// compact typed arrays (Float32 positions relative to the tile centre). A chunk becomes one
+// GeometryInstance whose modelMatrix is the tile's affine frame derived from the scene's own cart()
+// (so it lines up exactly with the polygon/corridor pavement); earth curvature is folded into z.
+// Every face has its own vertices -> hard normals at all roof/wall edges. Per-vertex attributes:
+// colour (ubyte4) and fx = (u, v, style, seed) driving the procedural facade/roof material.
+// Primitives are built asynchronously: the pre-built geometry goes through Cesium's worker
+// pipeline (an identity "create" module, see workerGeometry) so the expensive combine / RTE
+// encode never runs on the main thread.
 import * as Cesium from "cesium";
 import earcut from "earcut";
 
-const { Cartesian3, Geometry, GeometryAttribute, GeometryAttributes, ComponentDatatype, PrimitiveType, BoundingSphere, GeometryInstance } = Cesium;
+const { Cartesian3, Matrix4, Geometry, GeometryAttribute, GeometryAttributes, ComponentDatatype, PrimitiveType, BoundingSphere, GeometryInstance } = Cesium;
 const R_EARTH = 6371008.8;
+/** soft vertex limit of one chunk (= one GeometryInstance; ~1.5 MB of vertex data) */
+export const CHUNK_VERTS = 28000;
 
 /** style ids understood by the detail material */
 export const ST = {
@@ -17,12 +23,45 @@ export const ST = {
   roofFlat: 10, roofMetal: 11, roofGravel: 12, roofGreen: 13, solar: 14, skylight: 15, deck: 16, service: 17,
 };
 
+class Chunk {
+  constructor(tile) {
+    this.tile = tile;
+    this.n = 0; this.ni = 0;
+    this.cv = 0; this.ci = 0;
+    this.p = this.nm = this.f = null; this.c = null; this.i = null;
+    this.growV(256); this.growI(384);
+  }
+  growV(min) {
+    const cap = Math.max(min || 0, this.cv * 2), n = this.n;
+    const p = new Float32Array(cap * 3), nm = new Float32Array(cap * 3), c = new Uint8Array(cap * 4), f = new Float32Array(cap * 4);
+    if (n) { p.set(this.p.subarray(0, n * 3)); nm.set(this.nm.subarray(0, n * 3)); c.set(this.c.subarray(0, n * 4)); f.set(this.f.subarray(0, n * 4)); }
+    this.p = p; this.nm = nm; this.c = c; this.f = f; this.cv = cap;
+  }
+  growI(min) {
+    const cap = Math.max(min || 0, this.ci * 2);
+    const i = new Uint32Array(cap);
+    if (this.ni) i.set(this.i.subarray(0, this.ni));
+    this.i = i; this.ci = cap;
+  }
+  /** trim the buffers to their used length (chunks kept for lazy building) */
+  compact() {
+    if (!this.p || (this.cv === this.n && this.ci === this.ni)) return;
+    const n = this.n;
+    this.p = this.p.slice(0, n * 3); this.nm = this.nm.slice(0, n * 3); this.c = this.c.slice(0, n * 4); this.f = this.f.slice(0, n * 4);
+    this.i = this.i.slice(0, this.ni);
+    this.cv = n; this.ci = this.ni;
+  }
+  release() { this.p = this.nm = this.c = this.f = this.i = null; this.cv = this.ci = 0; }
+  get bytes() { return this.p ? this.p.byteLength + this.nm.byteLength + this.c.byteLength + this.f.byteLength + this.i.byteLength : 0; }
+}
+
 class Tile {
   constructor(ox, oy) {
     this.ox = ox; this.oy = oy;
-    this.p = []; this.nm = []; this.c = []; this.f = []; this.i = [];
-    this.n = 0;
+    this.chunks = [new Chunk(this)];
+    this.frame = null;
   }
+  get n() { let n = 0; for (const c of this.chunks) n += c.n; return n; }
 }
 
 export class Mesh {
@@ -32,6 +71,7 @@ export class Mesh {
     this.cell = cell;
     this.tiles = new Map();
     this.t = null;
+    this.ch = null;
     this.verts = 0;
   }
 
@@ -42,26 +82,46 @@ export class Mesh {
     let t = this.tiles.get(k);
     if (!t) { t = new Tile((i + 0.5) * this.cell, (j + 0.5) * this.cell); this.tiles.set(k, t); }
     this.t = t;
+    this.ch = t.chunks[t.chunks.length - 1];
+    this.room();
     return this;
+  }
+
+  /** start a new chunk when the current one is full. Only called where no vertex index of the
+   *  current shape is held (start of at / quad / wall / cap), so no triangle spans two chunks. */
+  room() {
+    if (this.ch.n >= CHUNK_VERTS) { this.ch = new Chunk(this.t); this.t.chunks.push(this.ch); }
   }
 
   /** vertex: position, normal, colour [r,g,b] bytes, fx (u, v, style, seed) -> index */
   v(x, y, z, nx, ny, nz, c, u, w, s, seed) {
-    const t = this.t;
-    t.p.push(x, y, z); t.nm.push(nx, ny, nz); t.c.push(c[0], c[1], c[2]); t.f.push(u, w, s, seed);
+    const ch = this.ch;
+    if (ch.n >= ch.cv) ch.growV();
+    const k = ch.n, t = ch.tile, k3 = k * 3, k4 = k * 4;
+    const P = ch.p, N = ch.nm, C = ch.c, F = ch.f;
+    P[k3] = x - t.ox; P[k3 + 1] = y - t.oy; P[k3 + 2] = z;
+    N[k3] = nx; N[k3 + 1] = ny; N[k3 + 2] = nz;
+    C[k4] = c[0]; C[k4 + 1] = c[1]; C[k4 + 2] = c[2]; C[k4 + 3] = 255;
+    F[k4] = u; F[k4 + 1] = w; F[k4 + 2] = s; F[k4 + 3] = seed;
     this.verts++;
-    return t.n++;
+    return ch.n++;
   }
 
-  tri(a, b, c) { this.t.i.push(a, b, c); }
+  tri(a, b, c) {
+    const ch = this.ch;
+    if (ch.ni + 3 > ch.ci) ch.growI();
+    const I = ch.i;
+    I[ch.ni++] = a; I[ch.ni++] = b; I[ch.ni++] = c;
+  }
 
   /** planar quad (counter-clockwise seen from the normal side) with per-corner uv */
   quad(p0, p1, p2, p3, n, c, s = 0, seed = 0, uv = null) {
+    this.room();
     const a = this.v(p0[0], p0[1], p0[2], n[0], n[1], n[2], c, uv ? uv[0] : 0, uv ? uv[1] : 0, s, seed);
     const b = this.v(p1[0], p1[1], p1[2], n[0], n[1], n[2], c, uv ? uv[2] : 0, uv ? uv[3] : 0, s, seed);
     const d = this.v(p2[0], p2[1], p2[2], n[0], n[1], n[2], c, uv ? uv[4] : 0, uv ? uv[5] : 0, s, seed);
     const e = this.v(p3[0], p3[1], p3[2], n[0], n[1], n[2], c, uv ? uv[6] : 0, uv ? uv[7] : 0, s, seed);
-    this.t.i.push(a, b, d, a, d, e);
+    this.tri(a, b, d); this.tri(a, d, e);
   }
 
   /** vertical wall quad from (x0,y0) to (x1,y1), z0..z1, outward normal on the right of the
@@ -69,12 +129,13 @@ export class Mesh {
   wall(x0, y0, x1, y1, z0, z1, c, s = 0, seed = 0, u0 = 0) {
     const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy);
     if (!(L > 1e-3) || !(z1 > z0)) return;
+    this.room();
     const nx = dy / L, ny = -dx / L;
     const a = this.v(x0, y0, z0, nx, ny, 0, c, u0, z0, s, seed);
     const b = this.v(x1, y1, z0, nx, ny, 0, c, u0 + L, z0, s, seed);
     const d = this.v(x1, y1, z1, nx, ny, 0, c, u0 + L, z1, s, seed);
     const e = this.v(x0, y0, z1, nx, ny, 0, c, u0, z1, s, seed);
-    this.t.i.push(a, b, d, a, d, e);
+    this.tri(a, b, d); this.tri(a, d, e);
   }
 
   /** horizontal flat rectangle (centre, along-direction unit f, length, width) at height z */
@@ -145,6 +206,7 @@ export class Mesh {
     let idx;
     try { idx = earcut(flat, null, 2); } catch { return; }
     if (!idx.length) return;
+    this.room();
     const base = [];
     for (const p of ring) {
       let u = 0, w = 0;
@@ -161,19 +223,25 @@ export class Mesh {
 
   get empty() { return this.verts === 0; }
 
-  /** generator: converts tile by tile (yielding between tiles) and hands GeometryInstance groups
-   *  of <= maxVerts vertices to onGroup */
-  *build(ddc, onGroup, maxVerts = 160000) {
+  /** every non-empty chunk (tile order) */
+  chunks() {
+    const out = [];
+    for (const t of this.tiles.values()) for (const c of t.chunks) if (c.n && c.ni) out.push(c);
+    return out;
+  }
+
+  /** generator: converts chunk by chunk (yielding between chunks) and hands GeometryInstance
+   *  groups of <= maxVerts vertices to onGroup; chunk data is released as it is converted */
+  *build(ddc, onGroup, maxVerts = CHUNK_VERTS) {
     let cur = [], n = 0;
-    for (const t of [...this.tiles.values()]) {
-      if (!t.n) continue;
-      const geometry = this.geometry(t);
-      t.p = t.nm = t.c = t.f = t.i = null;
-      if (geometry) {
-        const attributes = ddc ? { distanceDisplayCondition: new Cesium.DistanceDisplayConditionGeometryInstanceAttribute(ddc[0], ddc[1]) } : undefined;
-        if (n && n + t.n > maxVerts) { onGroup(cur); cur = []; n = 0; }
-        cur.push(new GeometryInstance({ geometry, attributes }));
-        n += t.n;
+    for (const ch of this.chunks()) {
+      const inst = this.instance(ch, ddc);
+      const nv = ch.n;
+      ch.release();
+      if (inst) {
+        if (n && n + nv > maxVerts) { onGroup(cur); cur = []; n = 0; }
+        cur.push(inst);
+        n += nv;
       }
       yield;
     }
@@ -182,43 +250,142 @@ export class Mesh {
   }
 
   /** all groups at once (small meshes) */
-  instances(ddc = null, maxVerts = 160000) {
+  instances(ddc = null, maxVerts = CHUNK_VERTS) {
     const groups = [];
     for (const _ of this.build(ddc, g => groups.push(g), maxVerts)) { /* drain */ }
     return groups;
   }
 
-  geometry(t) {
+  /** affine tile frame: columns = metre east / metre north / up at the tile centre, origin = centre */
+  frame(t) {
+    if (t.frame) return t.frame;
     const cart = this.cartFn;
     const O = cart(t.ox, t.oy, 0), X = cart(t.ox + 100, t.oy, 0), Y = cart(t.ox, t.oy + 100, 0);
     const ex = Cartesian3.multiplyByScalar(Cartesian3.subtract(X, O, new Cartesian3()), 0.01, new Cartesian3());
     const ey = Cartesian3.multiplyByScalar(Cartesian3.subtract(Y, O, new Cartesian3()), 0.01, new Cartesian3());
     const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(O, new Cartesian3());
-    const ux = Cartesian3.normalize(ex, new Cartesian3()), uy = Cartesian3.normalize(ey, new Cartesian3());
-    const n = t.n;
-    const pos = new Float64Array(n * 3), nor = new Float32Array(n * 3), col = new Uint8Array(n * 4), fx = new Float32Array(n * 4);
-    const P = t.p, N = t.nm, C = t.c, F = t.f;
-    for (let k = 0; k < n; k++) {
-      const dx = P[k * 3] - t.ox, dy = P[k * 3 + 1] - t.oy;
-      const z = P[k * 3 + 2] - (dx * dx + dy * dy) / (2 * R_EARTH);
-      pos[k * 3] = O.x + ex.x * dx + ey.x * dy + up.x * z;
-      pos[k * 3 + 1] = O.y + ex.y * dx + ey.y * dy + up.y * z;
-      pos[k * 3 + 2] = O.z + ex.z * dx + ey.z * dy + up.z * z;
-      const a = N[k * 3], b = N[k * 3 + 1], c = N[k * 3 + 2];
-      nor[k * 3] = ux.x * a + uy.x * b + up.x * c;
-      nor[k * 3 + 1] = ux.y * a + uy.y * b + up.y * c;
-      nor[k * 3 + 2] = ux.z * a + uy.z * b + up.z * c;
-      col[k * 4] = C[k * 3]; col[k * 4 + 1] = C[k * 3 + 1]; col[k * 4 + 2] = C[k * 3 + 2]; col[k * 4 + 3] = 255;
-      fx[k * 4] = F[k * 4]; fx[k * 4 + 1] = F[k * 4 + 1]; fx[k * 4 + 2] = F[k * 4 + 2]; fx[k * 4 + 3] = F[k * 4 + 3];
+    const m = [ex.x, ex.y, ex.z, 0, ey.x, ey.y, ey.z, 0, up.x, up.y, up.z, 0, O.x, O.y, O.z, 1];
+    if (!m.every(Number.isFinite)) return null;
+    return (t.frame = Matrix4.fromColumnMajorArray(m));
+  }
+
+  /** chunk -> GeometryInstance, null if empty / non-finite. Without a distance display condition
+   *  the positions stay tile-local (Float32 precision kept) under the tile's modelMatrix, and the
+   *  worker maps them to ECEF. With one, they are mapped to ECEF here: Cesium evaluates the per-
+   *  instance DDC against the camera in *model* space, which is wrong for a primitive that keeps
+   *  a single instance's modelMatrix as its own (scene3DOnly). */
+  instance(ch, ddc) {
+    const frame = this.frame(ch.tile);
+    const geometry = frame && this.geometry(ch, ddc ? frame : null);
+    if (!geometry) return null;
+    const attributes = ddc ? { distanceDisplayCondition: new Cesium.DistanceDisplayConditionGeometryInstanceAttribute(ddc[0], ddc[1]) } : undefined;
+    return new GeometryInstance({ geometry, modelMatrix: ddc ? undefined : frame, attributes });
+  }
+
+  /** world: tile frame to bake into the positions / normals (ECEF output), or null for tile-local */
+  geometry(ch, world = null) {
+    const n = ch.n, ni = ch.ni;
+    if (!n || !ni || !ch.p) return null;
+    const P = ch.p;
+    const pos = new Float64Array(n * 3);
+    const m = world;
+    for (let k = 0; k < n * 3; k += 3) {
+      const dx = P[k], dy = P[k + 1];
+      const z = P[k + 2] - (dx * dx + dy * dy) / (2 * R_EARTH);
+      if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(z)) return null;
+      if (m) {
+        pos[k] = m[12] + m[0] * dx + m[4] * dy + m[8] * z;
+        pos[k + 1] = m[13] + m[1] * dx + m[5] * dy + m[9] * z;
+        pos[k + 2] = m[14] + m[2] * dx + m[6] * dy + m[10] * z;
+      } else { pos[k] = dx; pos[k + 1] = dy; pos[k + 2] = z; }
     }
-    for (let k = 0; k < pos.length; k++) if (!Number.isFinite(pos[k])) return null;
-    const indices = n > 65535 ? new Uint32Array(t.i) : new Uint16Array(t.i);
+    let nor = ch.nm.slice(0, n * 3);
+    if (m) {
+      // rotate normals into ECEF with the normalised east / north / up axes
+      const ex = Math.hypot(m[0], m[1], m[2]), ey = Math.hypot(m[4], m[5], m[6]);
+      const a0 = m[0] / ex, a1 = m[1] / ex, a2 = m[2] / ex, b0 = m[4] / ey, b1 = m[5] / ey, b2 = m[6] / ey;
+      for (let k = 0; k < n * 3; k += 3) {
+        const a = nor[k], b = nor[k + 1], c = nor[k + 2];
+        nor[k] = a0 * a + b0 * b + m[8] * c;
+        nor[k + 1] = a1 * a + b1 * b + m[9] * c;
+        nor[k + 2] = a2 * a + b2 * b + m[10] * c;
+      }
+    }
+    const boundingSphere = BoundingSphere.fromVertices(pos);
+    if (!finiteSphere(boundingSphere)) return null;
+    const indices = n > 65535 ? ch.i.slice(0, ni) : Uint16Array.from(ch.i.subarray(0, ni));
     const attributes = new GeometryAttributes();
     attributes.position = new GeometryAttribute({ componentDatatype: ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: pos });
     attributes.normal = new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: nor });
-    attributes.color = new GeometryAttribute({ componentDatatype: ComponentDatatype.UNSIGNED_BYTE, componentsPerAttribute: 4, values: col, normalize: true });
-    attributes.fx = new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 4, values: fx });
-    return new Geometry({ attributes, indices, primitiveType: PrimitiveType.TRIANGLES, boundingSphere: BoundingSphere.fromVertices(pos) });
+    attributes.color = new GeometryAttribute({ componentDatatype: ComponentDatatype.UNSIGNED_BYTE, componentsPerAttribute: 4, values: ch.c.slice(0, n * 4), normalize: true });
+    attributes.fx = new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 4, values: ch.f.slice(0, n * 4) });
+    return workerGeometry(new Geometry({ attributes, indices, primitiveType: PrimitiveType.TRIANGLES, boundingSphere }));
+  }
+}
+
+export function finiteSphere(bs) {
+  return !!bs && Number.isFinite(bs.radius) && Number.isFinite(bs.center.x) && Number.isFinite(bs.center.y) && Number.isFinite(bs.center.z);
+}
+
+// ------------------------------------------------------------------ async primitives
+// Cesium's Primitive only goes asynchronous for geometry with a worker module; pre-built Geometry
+// gets an identity module (blob URL), so the createGeometry worker passes it straight through and
+// the combine / RTE encode / bounding volumes are computed in the combineGeometry worker.
+let identityUrl = null;
+function identityModule() {
+  if (identityUrl === null) {
+    try { identityUrl = URL.createObjectURL(new Blob(["export default function (geometry) { return geometry; }"], { type: "text/javascript" })); }
+    catch { identityUrl = ""; }
+  }
+  return identityUrl;
+}
+/** mark a pre-built Geometry for the async worker path */
+export function workerGeometry(geometry) {
+  const url = identityModule();
+  if (url && geometry) geometry._workerPath = url;
+  return geometry;
+}
+
+/**
+ * Asynchronous Primitive in a guard: a failure (worker error, bad geometry) must never throw out of
+ * the render loop (Cesium rethrows a failed primitive's error on every update). On failure it falls
+ * back once to a synchronous build of the same instances, then gives up silently.
+ */
+export class GuardedPrimitive {
+  constructor(options) {
+    this.options = options;
+    this.instances = options.geometryInstances;
+    this.show = true;
+    this.p = null;
+    this.tried = 0;
+    this.make(!!identityModule());
+  }
+  make(async) {
+    this.tried++;
+    try {
+      this.p = new Cesium.Primitive({ ...this.options, geometryInstances: this.instances, asynchronous: async, releaseGeometryInstances: true });
+    } catch (e) { this.fail(e); }
+  }
+  get appearance() { return this.options.appearance; }
+  get ready() { return !!this.p?.ready; }
+  update(frameState) {
+    const p = this.p;
+    if (!p) return;
+    p.show = this.show;
+    try { p.update(frameState); } catch (e) { this.fail(e); return; }
+    if (this.instances && p.ready) this.instances = null; // geometry now lives on the GPU only
+  }
+  fail(e) {
+    if (!GuardedPrimitive.warned) { GuardedPrimitive.warned = true; console.warn("[airport] primitive build failed", e); }
+    try { this.p?.destroy(); } catch { /* */ }
+    this.p = null;
+    if (this.tried < 2 && this.instances) this.make(false);
+  }
+  isDestroyed() { return false; }
+  destroy() {
+    try { this.p?.destroy(); } catch { /* */ }
+    this.p = null; this.instances = null;
+    this.isDestroyed = () => true;
   }
 }
 
@@ -428,11 +595,11 @@ export function detailAppearance(glassColor) {
   return { material, appearance };
 }
 
-/** one Primitive per instance group (sync: geometry is pre-built) */
+/** one (guarded, asynchronous) primitive per instance group of pre-built geometry */
 export function detailPrimitive(instances, appearance, shadows) {
-  return new Cesium.Primitive({
-    geometryInstances: instances, appearance, asynchronous: false, allowPicking: false, compressVertices: false,
-    vertexCacheOptimize: false, interleave: false, releaseGeometryInstances: true, shadows,
+  return new GuardedPrimitive({
+    geometryInstances: instances, appearance, allowPicking: false, compressVertices: false,
+    vertexCacheOptimize: false, interleave: false, shadows,
   });
 }
 

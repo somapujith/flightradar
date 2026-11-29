@@ -18,6 +18,7 @@ export class SignAtlas {
   constructor(w = 2048, h = 2048) {
     this.canvas = document.createElement("canvas");
     this.canvas.width = w; this.canvas.height = h;
+    this.h0 = h;
     this.g = this.canvas.getContext("2d");
     this.g.font = FONT;
     this.g.textBaseline = "middle";
@@ -70,15 +71,21 @@ export class SignAtlas {
     this.count++;
     return this.uv(x0, y0, x0 + total, y0 + ROW);
   }
-  /** crop the atlas to the rows actually used (small airports need a tiny texture) and fix up t coords */
-  url() {
+  /** crop the atlas to the rows actually used (small airports need a tiny texture) and fix up t
+   *  coords -> the cropped canvas (hand it to the material as is: no PNG encode / decode round trip) */
+  image() {
+    if (this.cropped) return this.cropped;
     const Hc = Math.min(this.canvas.height, Math.max(16, this.y + ROW + 4));
     const c = document.createElement("canvas");
     c.width = this.canvas.width; c.height = Hc;
     c.getContext("2d").drawImage(this.canvas, 0, 0);
     for (const r of this.regions) { r.t0 = 1 - r.y1 / Hc; r.t1 = 1 - r.y0 / Hc; }
-    return c.toDataURL("image/png");
+    this.canvas.width = this.canvas.height = 1; // release the 16 MB working canvas
+    this.g = null;
+    return (this.cropped = c);
   }
+  /** legacy: cropped atlas as a PNG data URL (slow: ~200 ms encode for a hub) */
+  url() { return this.image().toDataURL("image/png"); }
 }
 
 function drawArrow(g, cx, cy, deg, r, color) {
@@ -175,11 +182,12 @@ function makeGeometry(pos3, nrm, st, idx) {
   });
 }
 
-/** Internally lit sign material (emission follows the `night` uniform like the facades). */
-export function signMaterial(url, translucent = false) {
+/** Internally lit sign material (emission follows the `night` uniform like the facades).
+ *  image: canvas / ImageBitmap (preferred) or URL. */
+export function signMaterial(image, translucent = false) {
   return new Cesium.Material({
     fabric: {
-      uniforms: { image: url, night: 0, glow: translucent ? 0.15 : 0.85 },
+      uniforms: { image, night: 0, glow: translucent ? 0.15 : 0.85 },
       source: `czm_material czm_getMaterial(czm_materialInput materialInput) {
         czm_material m = czm_getDefaultMaterial(materialInput);
         vec4 c = texture(image, materialInput.st);

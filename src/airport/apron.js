@@ -33,29 +33,30 @@ export function apronMaterial(color) {
   return new Cesium.Material({ fabric: { uniforms: { color, slab: 6.0, joint: 0.16 }, source: APRON_MATERIAL }, translucent: false });
 }
 
-/** apron polygons with metre texture coordinates -> one Primitive (async, worker-built) */
-export function apronPrimitive(scene, rings, color, height, gran) {
-  const inst = [];
-  for (const ring of rings) {
-    if (!ring || ring.length < 3) continue;
-    // align joints with the longest edge
-    let best = 0, ang = 0;
-    for (let i = 0; i < ring.length; i++) {
-      const a = ring[i], b = ring[(i + 1) % ring.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (L > best) { best = L; ang = Math.atan2(b[1] - a[1], b[0] - a[0]); }
-    }
-    const ca = Math.cos(ang), sa = Math.sin(ang);
-    const st = ring.map(([x, y]) => new Cesium.Cartesian2(x * ca + y * sa, -x * sa + y * ca));
-    try {
-      inst.push(new Cesium.GeometryInstance({
-        geometry: new Cesium.PolygonGeometry({
-          polygonHierarchy: new Cesium.PolygonHierarchy(scene.carts(ring)), height, granularity: gran,
-          textureCoordinates: new Cesium.PolygonHierarchy(st),
-          vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat,
-        }),
-      }));
-    } catch { /* degenerate */ }
+/** one apron polygon with metre texture coordinates (joints aligned with its longest edge) -> GeometryInstance | null */
+export function apronInstance(scene, ring, height, gran) {
+  if (!ring || ring.length < 3) return null;
+  let best = 0, ang = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L > best) { best = L; ang = Math.atan2(b[1] - a[1], b[0] - a[0]); }
   }
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const st = ring.map(([x, y]) => new Cesium.Cartesian2(x * ca + y * sa, -x * sa + y * ca));
+  try {
+    return new Cesium.GeometryInstance({
+      geometry: new Cesium.PolygonGeometry({
+        polygonHierarchy: new Cesium.PolygonHierarchy(scene.carts(ring)), height, granularity: gran,
+        textureCoordinates: new Cesium.PolygonHierarchy(st),
+        vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat,
+      }),
+    });
+  } catch { return null; /* degenerate */ }
+}
+
+/** apron instances -> { material, primitive } (async, worker-built) or null */
+export function apronPrimitiveFrom(inst, color) {
+  inst = inst.filter(Boolean);
   if (!inst.length) return null;
   const material = apronMaterial(color);
   return {
@@ -65,6 +66,11 @@ export function apronPrimitive(scene, rings, color, height, gran) {
       asynchronous: true, allowPicking: false, compressVertices: false, releaseGeometryInstances: true, shadows: Cesium.ShadowMode.RECEIVE_ONLY,
     }),
   };
+}
+
+/** apron polygons with metre texture coordinates -> one Primitive (async, worker-built) */
+export function apronPrimitive(scene, rings, color, height, gran) {
+  return apronPrimitiveFrom(rings.map(r => apronInstance(scene, r, height, gran)), color);
 }
 
 /**

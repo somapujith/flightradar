@@ -1,16 +1,32 @@
-// Procedural sprites (as data URLs so Cesium's texture atlas de-duplicates them).
-const memo = new Map();
+// Procedural sprites (as data URLs so Cesium's texture atlas de-duplicates them). Every sprite is
+// also available as its canvas (xxxCanvas()): Cesium Materials must be given an image object, not
+// a URL string - a string image uniform is re-parsed into a Resource on every frame.
+const memo = new Map(), canvases = new Map(), drawers = new Map();
+function canvasOf(key) {
+  let c = canvases.get(key);
+  if (!c) {
+    const d = drawers.get(key);
+    c = document.createElement("canvas");
+    c.width = c.height = d.size;
+    d.draw(c.getContext("2d"), d.size);
+    canvases.set(key, c);
+  }
+  return c;
+}
 function make(key, size, draw) {
   if (memo.has(key)) return memo.get(key);
-  const c = document.createElement("canvas");
-  c.width = c.height = size;
-  draw(c.getContext("2d"), size);
-  const url = c.toDataURL("image/png");
+  if (!drawers.has(key)) drawers.set(key, { size, draw });
+  const url = canvasOf(key).toDataURL("image/png");
   memo.set(key, url);
   return url;
 }
+/** register a sprite drawer and return [urlFn, canvasFn] */
+function sprite(key, size, draw) {
+  drawers.set(key, { size, draw });
+  return [() => make(key, size, draw), () => canvasOf(key)];
+}
 
-export const glowTexture = () => make("glow", 64, (g, s) => {
+export const [glowTexture, glowCanvas] = sprite("glow", 64, (g, s) => {
   const r = s / 2;
   const grd = g.createRadialGradient(r, r, 0, r, r, r);
   grd.addColorStop(0, "rgba(255,255,255,1)");
@@ -24,7 +40,7 @@ export const glowTexture = () => make("glow", 64, (g, s) => {
 });
 
 /** bright light with diffraction streaks (landing lights, strobes, beacons) */
-export const flareTexture = () => make("flare", 128, (g, s) => {
+export const [flareTexture, flareCanvas] = sprite("flare", 128, (g, s) => {
   const r = s / 2;
   const grd = g.createRadialGradient(r, r, 0, r, r, r);
   grd.addColorStop(0, "rgba(255,255,255,1)");
@@ -49,7 +65,7 @@ export const flareTexture = () => make("flare", 128, (g, s) => {
 });
 
 /** soft pool of light on the ground (apron floodlights) */
-export const poolTexture = () => make("pool", 128, (g, s) => {
+export const [poolTexture, poolCanvas] = sprite("pool", 128, (g, s) => {
   const r = s / 2;
   const grd = g.createRadialGradient(r, r, 0, r, r, r);
   grd.addColorStop(0, "rgba(255,255,255,0.9)");
