@@ -26,7 +26,9 @@ export class AtcUI {
     this.E = engine; this.S = speaker; this.api = api;
     const p = prefs.get();
     this.open = !!p.open; this.tab = p.tab || "log"; this.voice = false; // radio voice always starts muted
-    this.hidden = !!p.hidden;
+    // Hidden by default (user request): the radio only shows when opened via its dock button or A.
+    // `v2` resets earlier saved "visible" preferences once.
+    this.hidden = p.v2 ? !!p.hidden : true;
     this.filter = new Set(Array.isArray(p.filter) && p.filter.length ? p.filter : UNITS);
     this.unread = 0;
     this.stick = true;
@@ -36,7 +38,7 @@ export class AtcUI {
     this.infoTimer = setInterval(() => { if (this.open && this.tab === "info" && !document.hidden) this.renderInfo(); }, 1000);
   }
 
-  save() { prefs.set({ open: this.open, tab: this.tab, filter: [...this.filter], hidden: this.hidden }); }
+  save() { prefs.set({ v2: true, open: this.open, tab: this.tab, filter: [...this.filter], hidden: this.hidden }); }
 
   build() {
     const root = document.createElement("div");
@@ -123,8 +125,9 @@ export class AtcUI {
 
   /** A shortcut: show + toggle the drawer */
   toggle() {
-    if (this.hidden) { this.hidden = false; this.setOpen(true); }
-    else this.setOpen(!this.open);
+    // show the radio with its drawer open, or hide it completely (no leftover strip)
+    this.hidden = !this.hidden;
+    if (!this.hidden) this.setOpen(true);
     this.applyVisible(); this.save();
   }
 
