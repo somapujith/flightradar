@@ -1,0 +1,79 @@
+/* Live weather card — matches the dark-glass HUD (uses the variables from src/style.css) */
+.wx-card {
+  pointer-events: auto; width: 100%; color: var(--text, #e8eef7); font-family: var(--sans, system-ui);
+  background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0) 120px), var(--bg, rgba(9,13,20,0.72));
+  backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  border: 1px solid var(--line, rgba(140,170,210,0.16)); border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.05);
+  overflow: hidden; animation: wx-in .3s ease-out;
+}
+.wx-card.floating { position: fixed; right: 60px; top: 76px; width: 340px; z-index: 11; }
+.wx-card[hidden] { display: none; }
+@keyframes wx-in { from { opacity: 0; transform: translateY(-6px); } }
+.wx-card header { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 10px; cursor: pointer; user-select: none; }
+.wx-card header:hover { background: rgba(255,255,255,0.025); }
+.wx-ico { width: 36px; height: 36px; flex: none; filter: drop-shadow(0 0 10px rgba(94,231,255,0.18)); }
+.wx-ico svg { width: 100%; height: 100%; overflow: visible; }
+.wx-ico .sun circle { fill: var(--accent2, #ffd166); }
+.wx-ico .sun line { stroke: var(--accent2, #ffd166); stroke-width: 2.4; stroke-linecap: round; }
+.wx-ico .sun .rays { transform-origin: 24px 24px; animation: wx-spin 24s linear infinite; }
+.wx-ico .sun.small .rays { transform-origin: 18px 17px; }
+.wx-ico .moon { fill: #cfe0ff; }
+.wx-ico .cl { fill: #dfe8f4; stroke: none; }
+.wx-ico .cl.back { fill: none; stroke: #8c9bb0; stroke-width: 2; stroke-linecap: round; }
+.wx-ico .cl.dark { fill: #9fb0c6; }
+.wx-ico .drops line { stroke: var(--accent, #5ee7ff); stroke-width: 2.2; stroke-linecap: round; animation: wx-drop 0.9s linear infinite; }
+.wx-ico .drops line:nth-child(2) { animation-delay: -0.3s; } .wx-ico .drops line:nth-child(3) { animation-delay: -0.6s; }
+.wx-ico .flakes circle { fill: #fff; animation: wx-flake 2.4s ease-in-out infinite; }
+.wx-ico .flakes circle:nth-child(2) { animation-delay: -0.8s; } .wx-ico .flakes circle:nth-child(3) { animation-delay: -1.6s; }
+.wx-ico .bolt { fill: var(--accent2, #ffd166); animation: wx-bolt 3.2s infinite; }
+.wx-ico .fogl line { stroke: #b7c4d6; stroke-width: 2.4; stroke-linecap: round; animation: wx-fog 4s ease-in-out infinite alternate; }
+.wx-ico.wx-partly .cl, .wx-ico.wx-cloud .cl:not(.back) { animation: wx-float 6s ease-in-out infinite alternate; }
+@keyframes wx-spin { to { transform: rotate(360deg); } }
+@keyframes wx-drop { 0% { transform: translateY(-3px); opacity: 0; } 30% { opacity: 1; } 100% { transform: translateY(5px); opacity: 0; } }
+@keyframes wx-flake { 0%, 100% { transform: translate(0, -2px); } 50% { transform: translate(1.5px, 2px); } }
+@keyframes wx-bolt { 0%, 86%, 92%, 100% { opacity: 0.25; } 88%, 95% { opacity: 1; } }
+@keyframes wx-fog { to { transform: translateX(3px); } }
+@keyframes wx-float { to { transform: translateX(2px); } }
+.wx-main { min-width: 0; flex: 1; }
+.wx-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.wx-temp { font: 800 20px var(--mono, monospace); letter-spacing: -0.02em; color: var(--text, #fff); }
+.wx-cond { font-weight: 600; font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wx-sum { display: flex; align-items: center; gap: 0; font: 10.5px var(--mono, monospace); color: var(--dim, #8c9bb0); white-space: nowrap; overflow: hidden; margin-top: 1px; min-width: 0; }
+.wx-sum > span { flex: none; } .wx-sum > span + span::before { content: "·"; margin: 0 5px; opacity: 0.6; }
+.wx-sum .wx-src { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wx-arrow { width: 11px; height: 11px; fill: var(--accent, #5ee7ff); margin-right: 4px; flex: none; transition: transform .8s ease; }
+.wx-chev { width: 8px; height: 8px; border-right: 1.5px solid var(--dim, #8c9bb0); border-bottom: 1.5px solid var(--dim, #8c9bb0); transform: rotate(-135deg); margin: 4px 2px 0; flex: none; transition: transform .2s; }
+.wx-card.collapsed .wx-chev { transform: rotate(45deg); margin-top: -3px; }
+.wx-demo { font: 700 9px var(--mono, monospace); font-style: normal; padding: 1px 5px; border-radius: 4px; background: rgba(255,209,102,0.18); color: var(--accent2, #ffd166); flex: none; }
+.wx-x { border: 0; background: none; color: var(--dim, #8c9bb0); font-size: 17px; line-height: 1; padding: 0 2px; }
+.wx-x:hover { color: var(--text); }
+.wx-card.collapsed .wx-body { display: none; }
+.wx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.wx-grid > div { background: rgba(8,12,18,0.65); padding: 7px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wx-grid > div.wide { grid-column: span 2; }
+.wx-grid label, .wx-presets label { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim, #8c9bb0); }
+.wx-grid span { font: 600 12.5px var(--mono, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wx-grid span.hot { color: var(--accent, #5ee7ff); }
+.wx-grid em { color: var(--accent2, #ffd166); font-style: normal; }
+.wx-raw { padding: 6px 12px; font: 10.5px var(--mono, monospace); color: var(--dim, #8c9bb0); line-height: 1.4; border-bottom: 1px solid var(--line); word-break: break-word; }
+.wx-presets, .wx-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 12px 0; align-items: center; }
+.wx-presets label { margin-right: 2px; }
+.wx-presets button, .wx-chips button { border: 1px solid var(--line); background: rgba(255,255,255,0.04); border-radius: 7px; padding: 4px 8px; font: 600 11px var(--sans, system-ui); color: var(--dim, #8c9bb0); }
+.wx-presets button { font: 700 10.5px var(--mono, monospace); }
+.wx-presets button:hover, .wx-chips button:hover { color: var(--text); border-color: rgba(94,231,255,0.4); }
+.wx-presets button.on, .wx-chips button.on { color: var(--accent, #5ee7ff); border-color: rgba(94,231,255,0.55); background: rgba(94,231,255,0.1); }
+.wx-chips button.master.on { color: #031018; background: var(--accent, #5ee7ff); border-color: var(--accent, #5ee7ff); }
+.wx-card.off .wx-chips button:not(.master) { opacity: 0.45; }
+.wx-foot { display: flex; justify-content: space-between; gap: 8px; padding: 8px 12px 9px; font: 10px var(--mono, monospace); color: var(--dim, #8c9bb0); flex-wrap: wrap; }
+.wx-dock.floating { position: fixed; right: 12px; top: 140px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); color: var(--dim); z-index: 11; display: grid; place-items: center; }
+.wx-dock.on { color: var(--accent, #5ee7ff); border-color: rgba(94,231,255,0.55) !important; }
+
+/* full-screen veils: inside-cloud whiteout and lightning flash (below the HUD) */
+.wx-veil { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+.wx-veil > div { position: absolute; inset: 0; opacity: 0; }
+.wx-veil-cloud { --wx-veil: 232,234,238; background: radial-gradient(ellipse at 50% 55%, rgba(var(--wx-veil), 0.9), rgba(var(--wx-veil), 1) 70%); transition: opacity .35s linear; }
+.wx-veil-flash { background: radial-gradient(ellipse at 40% 20%, rgba(235,240,255,1), rgba(200,215,255,0.55) 70%); mix-blend-mode: screen; }
+
+@media (prefers-reduced-motion: reduce) { .wx-ico * { animation: none !important; } }
+.wx-body { max-height: 52vh; overflow: auto; scrollbar-width: thin; }
