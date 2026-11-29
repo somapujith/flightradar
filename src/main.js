@@ -218,24 +218,50 @@ function deselect() {
 }
 
 function flightCard(ac) {
-  const { airports, sim } = ctx;
+  const { airports } = ctx;
   const m = ac.meta, d = state.selectedDetails;
-  const apInfo = (code, det, ts) => {
+  const apInfo = (code, det, times) => {
     const ap = airports.get(det?.icao) || airports.get(code) || airports.get(det?.iata);
-    return { code: det?.iata || code || ap?.iata || "", city: det?.city || ap?.city || "", ap, time: ts ? fmtUtc(ts) : "" };
+    return {
+      code: det?.iata || code || ap?.iata || ap?.icao || "", icao: det?.icao || ap?.icao || "",
+      name: det?.name || ap?.name || "", city: det?.city || ap?.city || "", country: det?.country || ap?.country || "", ap,
+      tz: det?.tz || "", tzOffset: Number.isFinite(det?.tzOffset) ? det.tzOffset : null,
+      extra: [det?.terminal ? `Terminal ${det.terminal}` : "", det?.gate ? `Gate ${det.gate}` : ""].filter(Boolean).join(" · "),
+      ...times,
+    };
   };
   const card = { id: ac.id, kind: ac.kind, meta: m, category: ac.category, details: d, route: {} };
   if (ac.kind === "sim") {
     const info = ac.info(Date.now());
-    card.route.from = { code: ac.origin.iata || ac.origin.icao, city: ac.origin.city, ap: ac.origin, time: `Dep ${fmtUtc(info.std)} · RWY ${info.depRwy}` };
-    card.route.to = { code: ac.dest.iata || ac.dest.icao, city: ac.dest.city, ap: ac.dest, time: `Arr ${fmtUtc(info.sta)} · RWY ${info.arrRwy}` };
+    const touch = () => ac.tArr + (ac.arr?.tTouch ?? ac.arr?.dur ?? 0);
+    const nowS = Date.now() / 1000;
+    card.route.from = apInfo(null, null, { actual: nowS >= ac.tTakeoff ? ac.tTakeoff : null, est: ac.tTakeoff });
+    card.route.to = apInfo(null, null, { actual: nowS >= touch() ? touch() : null, est: touch() });
+    Object.assign(card.route.from, { code: ac.origin.iata || ac.origin.icao, icao: ac.origin.icao, name: ac.origin.name, city: ac.origin.city, country: ac.origin.country, ap: ac.origin,
+      extra: [info.standOut ? `Stand ${info.standOut}` : "", `RWY ${info.depRwy}`].filter(Boolean).join(" · ") });
+    Object.assign(card.route.to, { code: ac.dest.iata || ac.dest.icao, icao: ac.dest.icao, name: ac.dest.name, city: ac.dest.city, country: ac.dest.country, ap: ac.dest,
+      extra: `RWY ${info.arrRwy}` });
     card.details = { airline: AIRLINE_NAMES[m.al] || "" };
-    card.extra = [["Stand", info.standOut ? `${ac.origin.iata || ac.origin.icao} ${info.standOut}` : "—"], ["Cruise", `FL${Math.round(info.cruiseFt / 100)}`]];
+    card.extra = [["Cruise level", `FL${Math.round(info.cruiseFt / 100)}`], ["Great-circle distance", `${Math.round(info.distKm).toLocaleString()} km`]];
+    card.sim = {
+      // exact simulator timeline (times in s); the arrival stand is only known ~1 min before landing
+      timeline(now) {
+        const i = ac.info(now), o = ac.origin.iata || ac.origin.icao, de = ac.dest.iata || ac.dest.icao;
+        const parked = Number.isFinite(ac.tParked);
+        return [
+          { label: "Pushback", t: ac.tPush, sub: i.standOut ? `${o} stand ${i.standOut}` : o },
+          { label: "Takeoff", t: ac.tTakeoff, sub: `RWY ${i.depRwy}` },
+          { label: "Top of climb", t: ac.tCruise, sub: `FL${Math.round(i.cruiseFt / 100)}` },
+          { label: "Top of descent", t: ac.tArr, sub: "" },
+          { label: "Touchdown", t: touch(), sub: `${de} RWY ${i.arrRwy}` },
+          { label: "On stand", t: parked ? ac.tParked : ac.tRoll + 360, approx: !parked, sub: i.standIn ? `${de} stand ${i.standIn}` : de },
+        ];
+      },
+    };
   } else {
-    card.route.from = apInfo(m.from, d?.origin, d?.time?.realDep || d?.time?.schedDep);
-    card.route.to = apInfo(m.to, d?.destination, d?.time?.estArr || d?.time?.schedArr);
-    if (card.route.from.time) card.route.from.time = `Dep ${card.route.from.time}`;
-    if (card.route.to.time) card.route.to.time = `ETA ${card.route.to.time}`;
+    const T = d?.time || {};
+    card.route.from = apInfo(m.from, d?.origin, { sched: T.schedDep || null, actual: T.realDep || null, est: T.estDep || null });
+    card.route.to = apInfo(m.to, d?.destination, { sched: T.schedArr || null, actual: T.realArr || null, est: T.estArr || T.eta || null });
   }
   state.card = card;
   return card;
@@ -388,9 +414,15 @@ function tickHud(now, fps) {
       }
     }
     // ETA estimate when the feed has no schedule (remaining distance at ~current speed + approach)
-    const eta = ac.kind !== "sim" && remainKm != null && !e.gnd && e.gs > 40 && !state.selectedDetails?.time?.estArr
+    const T = state.selectedDetails?.time;
+    const eta = ac.kind !== "sim" && remainKm != null && !e.gnd && e.gs > 40 && !T?.estArr && !T?.eta && !T?.realArr
       ? now / 1000 + (remainKm * 1000) / (e.gs * 0.97) + 300 : null;
-    hud.updateFlight({ altFt: e.altFt, gs: e.gs, vs: e.vs, hdg: e.hdg, gnd: e.gnd, phase: e.phase_, progress, remainKm, eta });
+    let remainS = null;
+    if (ac.kind === "sim") { const td = ac.tArr + (ac.arr?.tTouch ?? 0); remainS = td > now / 1000 ? td - now / 1000 : null; }
+    hud.updateFlight({
+      altFt: e.altFt, gs: e.gs, vs: e.vs, hdg: e.hdg, gnd: e.gnd, phase: e.phase_, progress, remainKm, remainS, eta, now,
+      sq: ac.meta.sq || "", posAgeMs: ac.kind === "live" && ac.fix?.t ? now - ac.fix.t : null,
+    });
     updateTrail(false);
   }
   if (hud.ap && now - lastBoard > 20000) { lastBoard = now; loadBoard(hud.ap); }
@@ -428,6 +460,7 @@ const handlers = {
   goAirport(code) { openAirport(ctx.airports?.get(code)); },
   select: (id, fly) => id && select(id, fly),
   deselect,
+  locate() { if (state.selected && ctx.layer.entry(state.selected)) ctx.camCtl.setMode("follow", { targetId: state.selected }); },
   closeAirport: () => hud.showAirport(null),
   escape() { if (ctx.camCtl.mode !== "free") ctx.camCtl.setMode("free"); else deselect(); },
   camera(mode) {

@@ -320,6 +320,9 @@ export class FR24Provider {
       iata: x.code?.iata || "", icao: x.code?.icao || "", name: x.name || "",
       city: x.position?.region?.city || "", country: x.position?.country?.name || "",
       lat: x.position?.latitude, lon: x.position?.longitude, tz: x.timezone?.abbr || "",
+      // additive fields (flight card): UTC offset in seconds, IANA zone, terminal / gate when published
+      tzOffset: Number.isFinite(x.timezone?.offset) ? x.timezone.offset : null, tzName: x.timezone?.name || "",
+      terminal: na(x.info?.terminal), gate: na(x.info?.gate),
     };
     const img = d.aircraft?.images;
     return {
@@ -328,9 +331,10 @@ export class FR24Provider {
       status: d.status?.text || "",
       live: !!d.status?.live,
       airline: d.airline?.name || "",
-      airlineIata: d.airline?.code?.iata || "", airlineIcao: d.airline?.code?.icao || "",
+      airlineIata: d.airline?.code?.iata || "", airlineIcao: d.airline?.code?.icao || "", airlineShort: d.airline?.short || "",
       model: d.aircraft?.model?.text || "", modelCode: d.aircraft?.model?.code || "",
       reg: d.aircraft?.registration || "",
+      age: d.aircraft?.age ?? null, msn: na(d.aircraft?.msn), // null on the public feed for most aircraft
       image: img?.medium?.[0]?.src || img?.large?.[0]?.src || img?.thumbnails?.[0]?.src || "",
       imageCredit: img?.medium?.[0]?.copyright || "",
       origin: ap(d.airport?.origin), destination: ap(d.airport?.destination),
@@ -338,6 +342,7 @@ export class FR24Provider {
         schedDep: d.time?.scheduled?.departure, schedArr: d.time?.scheduled?.arrival,
         realDep: d.time?.real?.departure, realArr: d.time?.real?.arrival,
         estDep: d.time?.estimated?.departure, estArr: d.time?.estimated?.arrival,
+        eta: d.time?.other?.eta ?? null,
       },
       trail: (d.trail || []).map(p => [p.lat, p.lng, p.alt, p.ts, p.spd, p.hd]).reverse(),
     };
