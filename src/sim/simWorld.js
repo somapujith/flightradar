@@ -49,11 +49,16 @@ export class SimWorld {
     const now = Date.now() / 1000;
     for (const f of [...this.flights.values()]) {
       if (f.origin === ap && now < f.tPush - 5) {
-        const spec = { ...f.spec, stand: null, takeoffAt: f.tTakeoff, landAt: null };
+        const spec = { ...f.spec, stand: null, takeoffAt: f.tTakeoff, landAt: null, notBefore: now };
         this.flights.delete(f.id);
         this.add(spec);
       } else if (f.dest === ap && f.groundIn && now >= f.tParked) {
         f.standIn = ops.allocStand(f.id, f.rnd); // move parked arrivals onto real stands
+      } else if (f.dest === ap && f.groundIn && now < f.tRoll - 5) {
+        // still airborne: re-route the taxi-in on the new layout when it gets close
+        f.groundIn = null; f.standIn = null; f.tParked = Infinity; f.tDone = Infinity;
+      } else if (f.dest === ap && f.standIn && now < f.tParked) {
+        ops.occupied.set(f.standIn, f.id); // keep its (old-layout) stand reserved while it taxis in
       }
     }
   }
@@ -124,13 +129,16 @@ export class SimWorld {
   spawnFocusArrival(ap, inSeconds) {
     const origin = this.randomAirport(this.rnd, ap, 400000, 3000000);
     if (!origin) return;
-    this.add(this.makeSpec(origin, ap, { boosted: true, landAt: Date.now() / 1000 + inSeconds, turnaround: 1800 + this.rnd() * 3600 }));
+    // never closer than 5 min to touchdown, so arrivals don't pop up on short final
+    this.add(this.makeSpec(origin, ap, { boosted: true, landAt: Date.now() / 1000 + Math.max(300, inSeconds), turnaround: 1800 + this.rnd() * 3600 }));
   }
 
   spawnFocusDeparture(ap, inSeconds) {
     const dest = this.randomAirport(this.rnd, ap, 400000, 6000000);
     if (!dest) return;
-    this.add(this.makeSpec(ap, dest, { boosted: true, takeoffAt: Date.now() / 1000 + inSeconds }));
+    const now = Date.now() / 1000;
+    // notBefore: it appears parked at its stand, never mid-taxi
+    this.add(this.makeSpec(ap, dest, { boosted: true, takeoffAt: now + inSeconds, notBefore: now }));
   }
 
   // ------------------------------------------------------------------ update
@@ -158,12 +166,16 @@ export class SimWorld {
 
   boostFocus(t) {
     const ap = this.focus;
-    let arr = 0, dep = 0, parked = 0;
+    let arr = 0, dep = 0, parked = 0, total = 0;
     for (const f of this.flights.values()) {
-      if (f.dest === ap && f.tRoll > t && f.tRoll < t + 1800) arr++;
-      if (f.origin === ap && f.tTakeoff > t && f.tTakeoff < t + 1800) dep++;
+      if (f.boosted && (f.origin === ap || f.dest === ap)) total++;
+      // count every inbound / queued flight: slot spacing can push them beyond any fixed window,
+      // and not counting those made the boost spawn without bound on a busy single runway
+      if (f.dest === ap && f.tRoll > t) arr++;
+      if (f.origin === ap && f.tTakeoff > t && f.tPush < t + 1800) dep++;
       if (f.origin === ap && f.tPush > t) parked++;
     }
+    if (total > 180) return;
     const size = ap.size === 3 ? 1 : 0.5;
     const nStands = this.ops.get(ap).stands.length;
     if (arr < 7 * size) this.spawnFocusArrival(ap, 60 + this.rnd() * 1600);
@@ -183,7 +195,8 @@ export class SimWorld {
     if (!dest) return;
     const ops = this.ops.get(origin);
     const keep = stand && stand.layout === ops.layout && !stand.remote ? stand : null;
-    const spec = this.makeSpec(origin, dest, { boosted: f.boosted, stand: keep, takeoffAt: Date.now() / 1000 + 900 + this.rnd() * 1800 });
+    const now = Date.now() / 1000;
+    const spec = this.makeSpec(origin, dest, { boosted: f.boosted, stand: keep, takeoffAt: now + 900 + this.rnd() * 1800, notBefore: now });
     spec.type = f.type; spec.reg = f.meta.reg;
     this.add(spec);
   }

@@ -45,20 +45,27 @@ export class SimFlight {
     const [eLat, eLon] = destination(this.dest.lat, this.dest.lon, brgIn, De);
     const entry = { lat: eLat, lon: eLon, h: Math.min(this.perf.hCruise, 3600), v: Math.min(this.perf.vCruise, 135) };
     entry.hdg = bearing(eLat, eLon, this.dest.lat, this.dest.lon);
-    this.dep = planDeparture({ lat: to.lat, lon: to.lon, hdg: to.hdg }, this.perf, entry, 0);
+    const avail = dist(to.lat, to.lon, this.depEnd.farLat, this.depEnd.farLon);
+    this.dep = planDeparture({ lat: to.lat, lon: to.lon, hdg: to.hdg, avail }, this.perf, entry, 0);
     this.cruise = planCruise(this.dep.end, entry, this.perf);
+    // hand the cruise end state (descent rate, attitude) to the arrival so it starts seamlessly
+    const ce = sampleCruise(this.cruise, this.cruise.dur, {});
+    entry.vs = ce.vs; entry.pitch = ce.pitch;
     this.arr = planArrival(entry, this.arrEnd, this.perf, 0);
     const airDur = this.dep.dur + this.cruise.dur + this.arr.dur;
+    const tdOff = this.dep.dur + this.cruise.dur + this.arr.tTouch; // takeoff -> touchdown
     let tTo = spec.landAt != null ? spec.landAt - airDur : spec.takeoffAt;
-    // runway spacing at both ends
-    for (let i = 0; i < 6; i++) {
+    // an aircraft that is visibly parked must not start mid-taxi: push back no earlier than notBefore
+    if (spec.notBefore != null) tTo = Math.max(tTo, spec.notBefore + this.groundOut.dur);
+    // runway spacing at both ends (takeoff roll start / touchdown)
+    for (let i = 0; i < 60; i++) {
       const a = oOps.slot(this.depEnd, tTo, false);
-      const b = dOps.slot(this.arrEnd, a + airDur, false) - airDur;
-      if (Math.abs(b - tTo) < 1 && Math.abs(a - tTo) < 1) break;
+      const b = dOps.slot(this.arrEnd, a + tdOff, false) - tdOff;
+      if (Math.abs(b - tTo) < 0.5 && Math.abs(a - tTo) < 0.5) break;
       tTo = Math.max(a, b);
     }
     oOps.slot(this.depEnd, tTo, true);
-    dOps.slot(this.arrEnd, tTo + airDur, true);
+    dOps.slot(this.arrEnd, tTo + tdOff, true);
     this.tTakeoff = tTo;
     this.tPush = tTo - this.groundOut.dur;
     this.tCruise = tTo + this.dep.dur;
