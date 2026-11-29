@@ -18,6 +18,10 @@ const HEX_RE = /^[0-9a-f]{6}$/;
 const D2R = Math.PI / 180;
 const KT_KMS = 0.000514444; // knots -> km/s
 const GENERIC_CS = new Set(["", "BLOCKED", "NONE", "UNKNOWN", "TEST", "N/A"]);
+/** observation `src` tags of the community ADS-B networks (readsb v2 sources) */
+export const ADSB_SOURCES = ["adsbfi", "airplaneslive", "adsblol"];
+/** last time any community ADS-B source saw this record (ms, 0 = never) */
+export const adsbSeen = a => Math.max(a.srcT.adsbfi || 0, a.srcT.airplaneslive || 0, a.srcT.adsblol || 0, a.srcT.adsb || 0);
 
 const kmBetween = (la1, lo1, la2, lo2) => {
   let dLo = lo2 - lo1;
@@ -26,16 +30,18 @@ const kmBetween = (la1, lo1, la2, lo2) => {
   return Math.hypot(x, y) * 111.2;
 };
 
-/** dead-reckoned position of a record at time t (ms) */
-function predict(a, t) {
+/** dead-reckoned position of a record at time t (ms); pass `out` to avoid allocating (hot loops) */
+function predict(a, t, out = [0, 0]) {
   const dt = Math.min(600, Math.max(0, (t - a.t) / 1000));
-  if (a.gnd || !a.gs) return [a.lat, a.lon];
+  if (a.gnd || !a.gs) { out[0] = a.lat; out[1] = a.lon; return out; }
   const d = a.gs * KT_KMS * dt, th = (a.trk || 0) * D2R;
   const lat = a.lat + (d * Math.cos(th)) / 111.2;
   let lon = a.lon + (d * Math.sin(th)) / (111.2 * Math.max(0.05, Math.cos(a.lat * D2R)));
   if (lon > 180) lon -= 360; else if (lon < -180) lon += 360;
-  return [Math.max(-89.9, Math.min(89.9, lat)), lon];
+  out[0] = Math.max(-89.9, Math.min(89.9, lat)); out[1] = lon;
+  return out;
 }
+const SCRATCH = [0, 0];
 
 export class AircraftStore {
   constructor() {
@@ -161,7 +167,7 @@ export class AircraftStore {
     for (let i = lo; i < ev.length; i++) {
       const e = ev[i];
       if (e.src !== src) continue;
-      const [la, lo2] = predict(a, e.t);
+      const pr = predict(a, e.t, SCRATCH), la = pr[0], lo2 = pr[1];
       if (e.box) {
         const [N, S, W, E] = e.box, m = 0.3;
         if (la < N - m && la > S + m && lo2 > W + m && lo2 < E - m) n++;
@@ -196,10 +202,48 @@ export class AircraftStore {
     return [a.id, a.cs || "", a.fl || "", a.type || "", a.reg || "", a.from || "", a.to || "", a.al || "", a.sq || "", a.src || "", a.fr24Id || "", a.cat || ""];
   }
 
+  // Serialized fragments, cached per record: a position is stringified once per change (not
+  // once per client / snapshot / request). Byte-identical to JSON.stringify(pos(a) | meta(a)).
+  static posJson(a) {
+    if (a._pjV !== a.posV) { a._pj = JSON.stringify(AircraftStore.pos(a)); a._pjV = a.posV; }
+    return a._pj;
+  }
+  static metaJson(a) {
+    // meta carries `src`, which changes with positions (no metaV bump): key on both
+    if (a._mjV !== a.metaV || a._mjS !== a.src) { a._mj = JSON.stringify(AircraftStore.meta(a)); a._mjV = a.metaV; a._mjS = a.src; }
+    return a._mj;
+  }
+
   snapshot() {
     const p = [], m = [];
     for (const a of this.map.values()) { p.push(AircraftStore.pos(a)); m.push(AircraftStore.meta(a)); }
     return { p, m };
+  }
+
+  /** `"p":[...],"m":[...]` (the body of JSON.stringify({...snapshot()})), cached per store version */
+  snapshotJson() {
+    if (this._snapV === this.version && this._snapSize === this.map.size) return this._snapJson;
+    const p = new Array(this.map.size), m = new Array(this.map.size);
+    let i = 0;
+    for (const a of this.map.values()) { p[i] = AircraftStore.posJson(a); m[i++] = AircraftStore.metaJson(a); }
+    this._snapJson = `"p":[${p.join(",")}],"m":[${m.join(",")}]`;
+    this._snapV = this.version; this._snapSize = this.map.size;
+    return this._snapJson;
+  }
+
+  /**
+   * Broadcast message for everything that changed since `sinceVersion`, serialized once:
+   * identical to JSON.stringify({type: "u", now, ...delta(sinceVersion)}); null when nothing changed.
+   */
+  deltaJson(sinceVersion, now = Date.now()) {
+    const p = [], m = [];
+    for (const a of this.map.values()) {
+      if (a.posV > sinceVersion) p.push(AircraftStore.posJson(a));
+      if (a.metaV > sinceVersion) m.push(AircraftStore.metaJson(a));
+    }
+    const r = this.removed; this.removed = [];
+    if (!p.length && !m.length && !r.length) return null;
+    return `{"type":"u","now":${now},"p":[${p.join(",")}],"m":[${m.join(",")}],"r":${JSON.stringify(r)}}`;
   }
 
   delta(sinceVersion) {
@@ -219,14 +263,17 @@ export class AircraftStore {
     return out;
   }
 
+  /** adsb / both = any community ADS-B source; bySrc = per source tag (seen in the last 5 min) */
   counts() {
-    const c = { total: this.map.size, fr24: 0, adsb: 0, both: 0, ground: 0, fresh60: 0, stale: 0 };
+    const c = { total: this.map.size, fr24: 0, adsb: 0, both: 0, ground: 0, fresh60: 0, stale: 0, bySrc: { fr24: 0 } };
+    for (const id of ADSB_SOURCES) c.bySrc[id] = 0;
     const now = Date.now();
     for (const a of this.map.values()) {
-      const f = now - (a.srcT.fr24 || 0) < 300000, d = now - (a.srcT.adsb || 0) < 300000;
+      const f = now - (a.srcT.fr24 || 0) < 300000, d = now - adsbSeen(a) < 300000;
       if (f) c.fr24++;
       if (d) c.adsb++;
       if (f && d) c.both++;
+      for (const src in a.srcT) if (now - a.srcT[src] < 300000) c.bySrc[src] = (c.bySrc[src] || 0) + 1;
       if (a.gnd) c.ground++;
       const age = now - a.t;
       if (age < 60000) c.fresh60++;

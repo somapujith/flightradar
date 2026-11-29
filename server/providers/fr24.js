@@ -22,6 +22,8 @@ import frPkg from "flightradarapi";
 import Core from "flightradarapi/FlightRadarAPI/core.js";
 import { config } from "../config.js";
 import { Pacer } from "../pacer.js";
+import { adsbSeen } from "../store.js";
+import { pollingIdle, KEEP_WARM_SWEEP_SECONDS } from "../activity.js";
 
 const { FlightRadar24API } = frPkg;
 const SAT = 1480; // a response this large is (probably) truncated at the 1500 cap
@@ -222,13 +224,16 @@ export class FR24Provider {
   }
 
   /**
-   * Stalest tile first. Tiles where adsb.lol currently streams most of the traffic
-   * age 3x slower: the scarce FR24 budget goes where nobody else has fresh data
-   * (adsb.lol is strong over the US/Europe, FR24 everywhere).
+   * Stalest tile first. Tiles where the community ADS-B sources (adsb.fi /
+   * airplanes.live / adsb.lol) currently stream most of the traffic age 3x slower: the
+   * scarce FR24 budget goes where nobody else has fresh data (community networks are
+   * strong over the US/Europe, FR24 everywhere).
    */
   pickTile(now) {
+    // no viewers for a while (server/activity.js): slow keep-warm revisits; full rate again on connect
+    const sweepS = pollingIdle() ? Math.max(config.fr24.sweepSeconds, KEEP_WARM_SWEEP_SECONDS) : config.fr24.sweepSeconds;
     const share = this.adsbShares();
-    let best = null, bestAge = config.fr24.sweepSeconds * 1000;
+    let best = null, bestAge = sweepS * 1000;
     this.tiles.forEach((t, i) => {
       t.adsbShare = share[i];
       if (t.retryAt > now) return;
@@ -244,7 +249,7 @@ export class FR24Provider {
       const i = this.tiles.findIndex(t => inBox(t, a.lat, a.lon));
       if (i < 0) continue;
       all[i]++;
-      if (now - (a.srcT.adsb || 0) < 60000) ad[i]++;
+      if (now - adsbSeen(a) < 60000) ad[i]++;
     }
     return all.map((n, i) => (n > 20 ? ad[i] / n : 0));
   }
@@ -278,7 +283,7 @@ export class FR24Provider {
       let interval = Math.max(config.fr24.focusSeconds * 1000, this.pacer.gap * 3);
       const rDeg = Math.min(8, Math.max(0.4, f.r / 111));
       const box = { n: Math.min(89, f.lat + rDeg), s: Math.max(-89, f.lat - rDeg), w: Math.max(-180, f.lon - rDeg / Math.max(0.2, Math.cos(f.lat * D2R))), e: Math.min(180, f.lon + rDeg / Math.max(0.2, Math.cos(f.lat * D2R))) };
-      // where adsb.lol already streams most of the traffic, FR24 focus is only for metadata
+      // where community ADS-B already streams most of the traffic, FR24 focus is only for metadata
       if (this.adsbShare(box) > 0.8) interval = Math.max(interval, 30000);
       if (Date.now() - this.lastFocus < interval || this.pacer.queued(2)) continue;
       this.lastFocus = Date.now();
@@ -296,7 +301,7 @@ export class FR24Provider {
     for (const a of this.store.map.values()) {
       if (!inBox(b, a.lat, a.lon)) continue;
       all++;
-      if (now - (a.srcT.adsb || 0) < 20000) ad++;
+      if (now - adsbSeen(a) < 20000) ad++;
     }
     return all > 10 ? ad / all : 0;
   }

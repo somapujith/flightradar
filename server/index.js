@@ -1,4 +1,5 @@
-// radar3d backend: aggregates FlightRadar24 + adsb.lol into one live picture,
+// radar3d backend: aggregates FlightRadar24 + community ADS-B (adsb.fi, airplanes.live,
+// adsb.lol) into one live picture,
 // streams it to browsers over WebSocket and proxies details / airports / weather.
 import http from "node:http";
 import fs from "node:fs";
@@ -8,21 +9,27 @@ import { WebSocketServer } from "ws";
 import { config } from "./config.js";
 import { AircraftStore } from "./store.js";
 import { FR24Provider } from "./providers/fr24.js";
-import { AdsbLolProvider } from "./providers/adsblol.js";
-import { getLayout } from "./osm.js";
+import { CommunityAdsb } from "./providers/community.js";
+import { getLayoutJson } from "./osm.js";
 import { airlineLogo } from "./logos.js";
+import { RawJson, toRawJson } from "./httpcache.js";
+import { clientConnected, clientDisconnected } from "./activity.js";
 
 const store = new AircraftStore();
 const clients = new Set();
+let lastClientAt = 0; // last moment a browser was connected (community fill pauses when idle)
 
 // focus regions = where connected users are looking (most recent first)
 const focus = () => [...clients].filter(c => c.view && Date.now() - c.view.at < 60000)
   .sort((a, b) => b.view.at - a.view.at).map(c => c.view);
 
 const fr24 = config.fr24.enabled ? new FR24Provider(store, focus) : null;
-// adsb.lol sweeps wherever FR24 data is stale (everywhere, when FR24 is off or down)
+// community ADS-B: focus where users look + fill wherever FR24 data is stale (everywhere, when FR24 is off or down)
 const fr24CoverAge = (lat, lon) => (fr24 ? fr24.coverAge(lat, lon) : Infinity);
-const adsb = config.adsb.enabled ? new AdsbLolProvider(store, focus, fr24CoverAge) : null;
+const adsb = new CommunityAdsb(store, {
+  focus, coverAge: fr24CoverAge,
+  active: () => clients.size > 0 || Date.now() - lastClientAt < config.adsb.idleSeconds * 1000,
+});
 
 // ------------------------------------------------------------------ helpers
 const DIST = path.resolve(process.env.DIST_DIR || "dist");
@@ -119,17 +126,37 @@ async function owmTile([, layer, z, x, y]) {
 function statusPayload() {
   return {
     type: "status", now: Date.now(), counts: store.counts(), clients: clients.size, store: store.stats,
+    // one entry per provider: {name, ok, state, lastOk, lastErr, mode, quota?, ...}
     sources: {
-      fr24: fr24?.status || { name: "FlightRadar24", ok: false, lastErr: "disabled" },
-      adsb: adsb?.status || { name: "adsb.lol", ok: false, lastErr: "disabled" },
+      fr24: fr24?.status || { name: "FlightRadar24", ok: false, state: "disabled", lastOk: 0, lastErr: "disabled", mode: "disabled (FR24_ENABLED=false)" },
+      ...adsb.statuses(), // adsbfi, airplaneslive, adsblol
+      adsb: adsb.summary(), // legacy aggregate of the three above (alias: true) for older clients
       weather: owm.status,
     },
   };
 }
+// serialized status, shared for 1 s (reconnect storms don't recount the store per client)
+let statusCache = { t: 0, json: "" };
+function statusJson() {
+  const now = Date.now();
+  if (now - statusCache.t >= 1000) statusCache = { t: now, json: JSON.stringify(statusPayload()) };
+  return statusCache.json;
+}
+
+// /api/flights: serialized (and gzipped, lazily) once per store version, reused for at least
+// 1 s even while the version moves; `now` is the build time of that body
+const FLIGHTS_TTL_MS = 1000;
+let flightsCache = null;
+function flightsBody() {
+  const now = Date.now(), c = flightsCache;
+  if (c && (now - c.t < FLIGHTS_TTL_MS || (c.v === store.version && c.n === store.map.size && now - c.t < 30000))) return c.body;
+  flightsCache = { t: now, v: store.version, n: store.map.size, body: new RawJson(`{"now":${now},${store.snapshotJson()}}`) };
+  return flightsCache.body;
+}
 
 const routes = [
   [/^\/api\/health$/, async () => statusPayload()],
-  [/^\/api\/flights$/, async () => ({ now: Date.now(), ...store.snapshot() })],
+  [/^\/api\/flights$/, async () => flightsBody()],
   [/^\/api\/flight\/([\w-]{1,24})$/, async ([, id]) => {
     const a = store.get(id);
     const fr24Id = a?.fr24Id || (/^[0-9a-f]{8}$/.test(id) ? id : id.startsWith("fr") ? id.slice(2) : "");
@@ -139,7 +166,7 @@ const routes = [
       details = await cached(`fd:${fr24Id}`, 30000, () => withTimeout(fr24.details(fr24Id), 15000, "FlightRadar24 details"), 15000)
         .catch(e => ({ error: e.message }));
     }
-    if ((!details || details.error || !details.origin) && adsb && a?.cs) {
+    if ((!details || details.error || !details.origin) && adsb.lol && a?.cs) {
       const r = await withTimeout(adsb.route(a.cs, a.lat, a.lon), 8000, "route lookup").catch(() => null);
       if (r) details = { ...(details && !details.error ? details : {}), routeOnly: !(details && !details.error), origin: details?.origin || { iata: r.from }, destination: details?.destination || { iata: r.to } };
     }
@@ -152,13 +179,14 @@ const routes = [
   [/^\/api\/airport\/(\w{3,4})\/layout$/, async ([, code], url) => {
     const bbox = (url.searchParams.get("bbox") || "").split(",").map(Number);
     if (bbox.length !== 4 || bbox.some(v => !Number.isFinite(v))) throw httpError(400, "bbox=s,w,n,e required");
-    return getLayout(code, bbox);
+    return getLayoutJson(code, bbox);
   }],
   [/^\/api\/airport\/(\w{3,4})\/area$/, async ([, code], url) => {
     const bbox = (url.searchParams.get("bbox") || "").split(",").map(Number);
     if (bbox.length !== 4 || bbox.some(v => !Number.isFinite(v))) throw httpError(400, "bbox=s,w,n,e required");
     let getArea;
-    try { ({ getArea } = await import("./area.js")); } catch { throw httpError(404, "area not available"); }
+    // getAreaJson serves the disk-cached text as is (no parse + re-stringify per request)
+    try { const mod = await import("./area.js"); getArea = mod.getAreaJson || mod.getArea; } catch { throw httpError(404, "area not available"); }
     if (typeof getArea !== "function") throw httpError(404, "area not available");
     return getArea(code.toUpperCase(), bbox);
   }],
@@ -183,13 +211,13 @@ const server = http.createServer(async (req, res) => {
       try {
         const v = await fn(m, url);
         if (v?.png) return send(res, 200, v.png, "image/png", { "cache-control": "public, max-age=600" });
-        // gzip large JSON (airport layout / diorama area payloads are several MB)
-        const json = JSON.stringify(v);
-        if (json.length > 32768 && (req.headers["accept-encoding"] || "").includes("gzip")) {
-          const gz = await new Promise((ok, fail) => zlib.gzip(json, { level: 6 }, (e, b) => (e ? fail(e) : ok(b))));
-          return send(res, 200, gz, "application/json", { "content-encoding": "gzip", vary: "accept-encoding" });
+        // gzip large JSON (airport layout / diorama area payloads are several MB). Serialized and
+        // gzipped once per result object (cached results, layouts, the flights snapshot), not per request.
+        const body = toRawJson(v);
+        if (body.json.length > 32768 && (req.headers["accept-encoding"] || "").includes("gzip")) {
+          return send(res, 200, await body.gzip(), "application/json", { "content-encoding": "gzip", vary: "accept-encoding" });
         }
-        return send(res, 200, json);
+        return send(res, 200, body.json);
       } catch (e) {
         const code = Number.isInteger(e.code) && e.code >= 400 && e.code < 600 ? e.code : 502;
         return send(res, code, { error: e.message });
@@ -198,21 +226,98 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: "not found" });
   }
   // static (production build)
-  let file = path.join(DIST, decodeURIComponent(url.pathname));
-  if (!file.startsWith(DIST)) return send(res, 403, "forbidden", "text/plain");
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, "index.html");
-  if (!fs.existsSync(file)) return send(res, 404, "Build the client first: npm run build (or use npm run dev)", "text/plain");
-  res.writeHead(200, { "content-type": MIME[path.extname(file)] || "application/octet-stream", "cache-control": file.endsWith("index.html") ? "no-cache" : "public, max-age=86400" });
-  fs.createReadStream(file).pipe(res);
+  return serveStatic(req, res, url).catch(e => {
+    if (!res.headersSent) send(res, 500, "static file error", "text/plain");
+    else res.destroy(e);
+  });
 });
 
+// ------------------------------------------------------------------ static files
+// Async fs only. Precompressed <file>.br / <file>.gz siblings (written at build time by the
+// precompress plugin in vite.config.js) are served by Accept-Encoding; compressible files without
+// one are gzipped on the fly. Hashed /assets/* and the Cesium static folder are immutable for a
+// year; index.html must revalidate; everything else gets a short max-age plus ETag / 304.
+const COMPRESSIBLE_EXT = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".wasm", ".xml", ".txt", ".glb", ".gltf", ".ktx2", ".bin", ".csv", ".geojson"]);
+const INDEX = path.join(DIST, "index.html");
+const variants = new Map(); // file -> { key, br, gz } (sibling stats, keyed by the file's mtime/size)
+const statOrNull = p => fs.promises.stat(p).then(s => (s.isFile() ? s : null), () => null);
+async function precompressed(file, st) {
+  const key = `${st.mtimeMs}:${st.size}`;
+  const hit = variants.get(file);
+  if (hit && hit.key === key) return hit;
+  const [br, gz] = await Promise.all([statOrNull(file + ".br"), statOrNull(file + ".gz")]);
+  // ignore stale siblings (older than the file they claim to compress)
+  const v = { key, br: br && br.mtimeMs >= st.mtimeMs - 2000 ? br.size : 0, gz: gz && gz.mtimeMs >= st.mtimeMs - 2000 ? gz.size : 0 };
+  if (variants.size > 5000) variants.clear();
+  variants.set(file, v);
+  return v;
+}
+function acceptsEnc(req, enc) {
+  const h = String(req.headers["accept-encoding"] || "").toLowerCase();
+  const m = h.match(new RegExp(`(?:^|,)\\s*${enc}\\s*(?:;\\s*q=([0-9.]+))?\\s*(?:,|$)`));
+  return !!m && (m[1] === undefined || Number(m[1]) > 0);
+}
+async function serveStatic(req, res, url) {
+  if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "method not allowed", "text/plain", { allow: "GET, HEAD" });
+  let rel;
+  try { rel = decodeURIComponent(url.pathname); } catch { return send(res, 400, "bad path", "text/plain"); }
+  let file = path.join(DIST, rel);
+  if (file !== DIST && !file.startsWith(DIST + path.sep)) return send(res, 403, "forbidden", "text/plain");
+  let st = await statOrNull(file);
+  if (!st) {
+    // hashed build output that does not exist (stale client after a deploy): a real 404, not the SPA page
+    if (rel.startsWith("/assets/")) return send(res, 404, "not found", "text/plain");
+    file = INDEX;
+    st = await statOrNull(file);
+    if (!st) return send(res, 404, "Build the client first: npm run build (or use npm run dev)", "text/plain");
+  }
+  const ext = path.extname(file).toLowerCase();
+  const immutable = file !== INDEX && (rel.startsWith("/assets/") || rel.startsWith("/cesium/"));
+  const headers = {
+    "content-type": MIME[ext] || "application/octet-stream",
+    "cache-control": file === INDEX ? "no-cache" : immutable ? "public, max-age=31536000, immutable" : "public, max-age=3600",
+    "last-modified": st.mtime.toUTCString(),
+  };
+  const etag = `W/"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+  headers.etag = etag;
+  const compressible = COMPRESSIBLE_EXT.has(ext) && st.size > 1024;
+  if (compressible) headers.vary = "accept-encoding";
+  const inm = req.headers["if-none-match"];
+  if (inm ? inm.split(/\s*,\s*/).includes(etag) : req.headers["if-modified-since"] && Date.parse(req.headers["if-modified-since"]) >= Math.floor(st.mtimeMs / 1000) * 1000) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  let src = file, size = st.size, gzipOnTheFly = false;
+  if (compressible) {
+    const v = await precompressed(file, st);
+    if (v.br && acceptsEnc(req, "br")) { src = file + ".br"; size = v.br; headers["content-encoding"] = "br"; }
+    else if (v.gz && acceptsEnc(req, "gzip")) { src = file + ".gz"; size = v.gz; headers["content-encoding"] = "gzip"; }
+    else if (acceptsEnc(req, "gzip")) { gzipOnTheFly = true; headers["content-encoding"] = "gzip"; }
+  }
+  if (!gzipOnTheFly) headers["content-length"] = size;
+  res.writeHead(200, headers);
+  if (req.method === "HEAD") return res.end();
+  const stream = fs.createReadStream(src);
+  stream.on("error", e => res.destroy(e));
+  if (gzipOnTheFly) stream.pipe(zlib.createGzip({ level: 6 })).pipe(res);
+  else stream.pipe(res);
+}
+
 // ------------------------------------------------------------------ websocket
-const wss = new WebSocketServer({ server, path: "/ws", perMessageDeflate: { threshold: 1024 } });
+// permessage-deflate level 3: ~same ratio as the default 6 on this JSON at about half the CPU
+const wss = new WebSocketServer({ server, path: "/ws", perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 } } });
 wss.on("connection", ws => {
   ws.view = null;
   clients.add(ws);
-  ws.send(JSON.stringify({ type: "snap", now: Date.now(), ...store.snapshot() }));
-  ws.send(JSON.stringify(statusPayload()));
+  lastClientAt = Date.now();
+  clientConnected();
+  // snapshot body is built from per-aircraft cached fragments and shared per store version
+  ws.send(`{"type":"snap","now":${Date.now()},${store.snapshotJson()}}`);
+  ws.send(statusJson());
+  let gone = false;
+  const left = () => { if (gone) return; gone = true; clientDisconnected(); };
+  ws.on("close", left);
+  ws.on("error", left);
   ws.on("message", raw => {
     try {
       const msg = JSON.parse(raw);
@@ -221,30 +326,42 @@ wss.on("connection", ws => {
       }
     } catch { /* ignore */ }
   });
-  ws.on("close", () => clients.delete(ws));
-  ws.on("error", () => clients.delete(ws));
+  ws.on("close", () => { clients.delete(ws); lastClientAt = Date.now(); });
+  ws.on("error", () => { clients.delete(ws); lastClientAt = Date.now(); });
 });
 
-let lastVersion = 0, lastPrune = 0;
+// stale-aircraft sweep on its own slow timer (not part of every broadcast tick)
+setInterval(() => store.prune(), 5000);
+
+// one delta per tick, serialized once, the same string sent to every client
+let lastVersion = 0;
 setInterval(() => {
-  if (Date.now() - lastPrune > 3000) { lastPrune = Date.now(); store.prune(); }
-  const d = store.delta(lastVersion);
+  if (!clients.size) {
+    // nobody listening: don't build deltas (a new client starts from a fresh snapshot anyway)
+    lastVersion = store.version; store.removed.length = 0;
+    return;
+  }
+  const msg = store.deltaJson(lastVersion, Date.now());
   lastVersion = store.version;
-  if (!d.p.length && !d.m.length && !d.r.length) return;
-  const msg = JSON.stringify({ type: "u", now: Date.now(), ...d });
+  if (!msg) return;
   for (const c of clients) if (c.readyState === 1 && c.bufferedAmount < 8e6) c.send(msg);
 }, config.broadcastMs);
 setInterval(() => {
-  const msg = JSON.stringify(statusPayload());
+  if (!clients.size) return;
+  const msg = statusJson();
   for (const c of clients) if (c.readyState === 1) c.send(msg);
 }, 5000);
 
 server.listen(config.port, config.host, () => {
   console.log(`radar3d server on http://localhost:${config.port}  (ws: /ws)`);
   fr24?.start();
-  adsb?.start();
+  adsb.start();
+  const on = [...adsb.sources.keys()];
+  console.log(`[adsb] community sources: ${on.length ? on.join(", ") : "none"}`);
 });
 setInterval(() => {
   const c = store.counts(), f = fr24?.status, r = f?.requests || {};
-  console.log(`[store] ${c.total} aircraft (fr24 ${c.fr24}, adsb ${c.adsb}, ground ${c.ground}, stale ${c.stale})  fr24 tiles=${f?.tiles ?? 0} cov=${f?.coverage ?? 0} gap=${r.gapMs ?? 0}ms ok/429=${r.okPerMin ?? 0}/${r.limitedPerMin ?? 0}/min  adsb: ${adsb?.status.mode ?? "off"}  clients=${clients.size}`);
+  const per = Object.entries(c.bySrc).filter(([k]) => k !== "fr24").map(([k, n]) => `${k} ${n}`).join(", ");
+  const modes = [...adsb.sources.values()].map(s => `${s.id}: ${s.status.mode}`).join(" | ") || "off";
+  console.log(`[store] ${c.total} aircraft (fr24 ${c.fr24}, adsb ${c.adsb} [${per}], ground ${c.ground}, stale ${c.stale})  fr24 tiles=${f?.tiles ?? 0} cov=${f?.coverage ?? 0} gap=${r.gapMs ?? 0}ms ok/429=${r.okPerMin ?? 0}/${r.limitedPerMin ?? 0}/min  adsb: ${modes}  clients=${clients.size}`);
 }, 30000);

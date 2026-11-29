@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import frPkg from "flightradarapi";
+import { ByteLru } from "./httpcache.js";
 
 const { FlightRadar24API } = frPkg;
 const DIR = path.resolve("data/cache/logos");
@@ -14,6 +15,10 @@ let api = null;
 let airlines = null; // Map ICAO -> IATA
 let airlinesP = null;
 const inflight = new Map();
+// served logos stay in memory (a few KB each; a busy view asks for the same ~100 again and
+// again): no exists/read syscalls per request. Misses are remembered too (until MISS_TTL).
+const pngs = new ByteLru(16 * 1048576, 4000);
+const misses = new Map(); // icao -> time the miss was recorded
 
 const fail = (code, msg) => Object.assign(new Error(msg), { code });
 
@@ -27,14 +32,14 @@ async function iataFor(icao) {
     airlinesP ||= (async () => {
       const file = path.join(DIR, "airlines.json");
       try {
-        const st = fs.statSync(file);
-        if (Date.now() - st.mtimeMs < AIRLINES_TTL) return new Map(JSON.parse(fs.readFileSync(file, "utf8")));
+        const st = await fs.promises.stat(file);
+        if (Date.now() - st.mtimeMs < AIRLINES_TTL) return new Map(JSON.parse(await fs.promises.readFile(file, "utf8")));
       } catch { /* no cache yet */ }
       const list = await sdk().getAirlines();
       const m = new Map();
       for (const a of list || []) if (a?.ICAO && a?.IATA) m.set(String(a.ICAO).toUpperCase(), String(a.IATA).toUpperCase());
-      fs.mkdirSync(DIR, { recursive: true });
-      fs.writeFileSync(file, JSON.stringify([...m]));
+      await fs.promises.mkdir(DIR, { recursive: true });
+      await fs.promises.writeFile(file, JSON.stringify([...m]));
       return m;
     })().catch(() => new Map());
     airlines = await airlinesP;
@@ -44,16 +49,28 @@ async function iataFor(icao) {
 
 async function fetchLogo(icao, iataHint) {
   const png = path.join(DIR, `${icao}.png`), miss = path.join(DIR, `${icao}.miss`);
-  if (fs.existsSync(png)) return fs.readFileSync(png);
-  try { if (Date.now() - fs.statSync(miss).mtimeMs < MISS_TTL) return null; } catch { /* not a known miss */ }
+  const mem = pngs.get(icao);
+  if (mem) return mem;
+  if (Date.now() - (misses.get(icao) || 0) < MISS_TTL) return null;
+  try { const b = await fs.promises.readFile(png); pngs.set(icao, b, b.length); return b; } catch { /* not cached on disk */ }
+  try {
+    const t = (await fs.promises.stat(miss)).mtimeMs;
+    if (Date.now() - t < MISS_TTL) { misses.set(icao, t); return null; }
+  } catch { /* not a known miss */ }
   const iata = /^[A-Z0-9]{2}$/.test(iataHint) ? iataHint : await iataFor(icao);
   let r = null;
   try { r = await sdk().getAirlineLogo(iata || "XX", icao); } catch { r = null; }
-  fs.mkdirSync(DIR, { recursive: true });
+  await fs.promises.mkdir(DIR, { recursive: true });
   const buf = r && r[0] ? Buffer.from(r[0]) : null;
   // only accept real PNG data
-  if (!buf || buf.length < 64 || buf.readUInt32BE(0) !== 0x89504e47) { fs.writeFileSync(miss, ""); return null; }
-  fs.writeFileSync(png, buf);
+  if (!buf || buf.length < 64 || buf.readUInt32BE(0) !== 0x89504e47) {
+    misses.set(icao, Date.now());
+    if (misses.size > 20000) misses.delete(misses.keys().next().value);
+    await fs.promises.writeFile(miss, "").catch(() => {});
+    return null;
+  }
+  await fs.promises.writeFile(png, buf).catch(() => {});
+  pngs.set(icao, buf, buf.length);
   return buf;
 }
 

@@ -17,12 +17,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
+import { RawJson, ByteLru } from "./httpcache.js";
 
 const CACHE_DIR = path.resolve("data/cache/area");
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 const inflight = new Map();
 const failedAt = new Map();
 const VERSION = 2;
+// cache file -> { mtimeMs, v, bbox, body: RawJson of the file text }. Area files are several MB:
+// they used to be read + parsed synchronously on every request and re-stringified + gzipped by
+// the route. Now the text is served as is (gzipped once); entries are validated by mtime.
+const memo = new ByteLru(96 * 1048576, 24);
 
 const LIMITS = { buildings: 9000, roads: 9000, landuse: 5000, water: 1500, rails: 1500, lines: 2500, buildingRadius: 4200, trees: 6000, treeRadius: 3200, fences: 1500, shoreline: 3000 };
 const D2R = Math.PI / 180;
@@ -732,7 +737,20 @@ function sanitizeBBox(bbox) {
   return [s, w, n, e].map(v => +v.toFixed(5));
 }
 
-export async function getArea(icao, bbox) {
+async function readCached(f) {
+  const st = await fs.promises.stat(f).catch(() => null);
+  if (!st) return null;
+  const hit = memo.get(f);
+  if (hit && hit.mtimeMs === st.mtimeMs) return hit;
+  const json = await fs.promises.readFile(f, "utf8");
+  const j = JSON.parse(json);
+  const e = { mtimeMs: st.mtimeMs, v: j.v, bbox: j.bbox, body: new RawJson(json) };
+  memo.set(f, e, json.length);
+  return e;
+}
+
+/** area as a pre-serialized RawJson (what the HTTP route serves) */
+export async function getAreaJson(icao, bbox) {
   icao = String(icao).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
   if (!icao) throw Object.assign(new Error("bad airport code"), { code: 400 });
   const file = path.join(CACHE_DIR, `${icao}.json`);
@@ -740,10 +758,10 @@ export async function getArea(icao, bbox) {
   // <ICAO>.json is the canonical cache; <ICAO>.v<N>.json is a copy that processes still running an
   // older schema (which rewrite <ICAO>.json when they see a newer version) leave alone
   for (const f of [file, path.join(CACHE_DIR, `${icao}.v${VERSION}.json`)]) {
-    if (!fs.existsSync(f)) continue;
     try {
-      const j = JSON.parse(fs.readFileSync(f, "utf8"));
-      if (j.v === VERSION) return j;
+      const j = await readCached(f);
+      if (!j) continue;
+      if (j.v === VERSION) return j.body;
       if (!stale) stale = j; // older schema: serve it right away, upgrade in the background (kept if that fails)
     } catch { /* corrupt cache: refetch */ }
   }
@@ -753,9 +771,15 @@ export async function getArea(icao, bbox) {
     const ub = sb && Array.isArray(bbox) && bbox.length === 4 && bbox.every(Number.isFinite)
       ? [Math.min(sb[0], bbox[0]), Math.min(sb[1], bbox[1]), Math.max(sb[2], bbox[2]), Math.max(sb[3], bbox[3])] : sb || bbox;
     if (!inflight.has(icao) && Date.now() - (failedAt.get(icao) || 0) > 600000) fetchArea(icao, ub).catch(() => {});
-    return stale;
+    return stale.body;
   }
-  return fetchArea(icao, bbox);
+  const area = await fetchArea(icao, bbox);
+  return memo.get(file)?.body || new RawJson(JSON.stringify(area));
+}
+
+/** area object (same data as getAreaJson) */
+export async function getArea(icao, bbox) {
+  return JSON.parse((await getAreaJson(icao, bbox)).json);
 }
 
 async function fetchArea(icao, bbox) {
@@ -772,9 +796,11 @@ async function fetchArea(icao, bbox) {
     console.log(`[area] ${icao}: ${osm.elements?.length || 0} OSM elements -> ${area.landuse.length} landuse, ${area.water.length} water, ${area.buildings.length} buildings, ${area.roads.length} roads, ${area.rails.length} rails, ${area.shoreline?.length || 0} shore, ${area.fences?.length || 0} fences, ${area.vegetation?.length || 0} trees (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
     const tmp = file + ".tmp";
     const json = JSON.stringify(area);
-    fs.writeFileSync(tmp, json);
-    fs.renameSync(tmp, file);
-    try { fs.writeFileSync(path.join(CACHE_DIR, `${icao}.v${VERSION}.json`), json); } catch { /* copy is optional */ }
+    await fs.promises.writeFile(tmp, json);
+    await fs.promises.rename(tmp, file);
+    try { await fs.promises.writeFile(path.join(CACHE_DIR, `${icao}.v${VERSION}.json`), json); } catch { /* copy is optional */ }
+    const st = await fs.promises.stat(file).catch(() => null);
+    if (st) memo.set(file, { mtimeMs: st.mtimeMs, v: area.v, bbox: area.bbox, body: new RawJson(json) }, json.length);
     return area;
   })();
   inflight.set(icao, job);

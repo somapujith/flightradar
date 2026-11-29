@@ -1,7 +1,7 @@
 # AeroScope 3D
 
 A real-time 3D flight radar for the whole planet. Live aircraft from FlightRadar24 and
-adsb.lol fly over a CesiumJS globe with satellite imagery. Real airports are built in 3D
+community ADS-B networks (adsb.fi, adsb.lol, optionally airplanes.live) fly over a CesiumJS globe with satellite imagery. Real airports are built in 3D
 from OpenStreetMap, with complete airfield lighting. You can ride along in follow, chase,
 cockpit, tower or orbit views. With no live data at all, a built-in simulator fills the
 sky with worldwide traffic and full ground operations.
@@ -46,9 +46,10 @@ quantised to palette PNGs.
 
 ### Live data
 
-- **Worldwide live traffic.** FlightRadar24 is the primary source. adsb.lol adds high-rate
-  regional data, fills gaps, and takes over automatically when FR24 is down. Both are merged
-  into one de-duplicated picture and streamed to the browser over WebSocket at 1 Hz.
+- **Worldwide live traffic.** FlightRadar24 is the primary source. Community ADS-B networks
+  add high-rate data where you are looking (adsb.fi, optionally airplanes.live), fill gaps,
+  and take over automatically when FR24 is down. adsb.lol adds quota-paced extras and routes.
+  Everything is merged into one de-duplicated picture and streamed to the browser over WebSocket at 1 Hz.
 - **Smooth motion at 60 fps.** Each aircraft is dead-reckoned between reports (turns,
   climbs, ground roll) and cross-faded with continuous velocity. Nothing jumps or snaps
   back, heading follows the direction of motion, and bank and pitch come from the real
@@ -249,7 +250,7 @@ so never commit real keys.
 | `HOST` | `0.0.0.0` | Bind address (`127.0.0.1` = local only) |
 | `BROADCAST_MS` | `1000` | WebSocket delta interval |
 | `DIST_DIR` | `dist` | Built client served by `npm start` |
-| `HTTP_USER_AGENT` | `radar3d/1.0 (3D flight radar; non-commercial)` | User-Agent for adsb.lol, Overpass, aviationweather.gov, OpenWeatherMap |
+| `HTTP_USER_AGENT` | `radar3d/1.0 (3D flight radar; non-commercial)` | User-Agent for adsb.fi, airplanes.live, adsb.lol, Overpass, aviationweather.gov, OpenWeatherMap |
 | `FR24_ENABLED` | `true` | Use FlightRadar24 |
 | `FR24_MIN_GAP_MS` | `2500` | Fastest spacing between FR24 feed requests (adaptive pacer) |
 | `FR24_START_GAP_MS` | `4000` | Initial spacing |
@@ -258,13 +259,26 @@ so never commit real keys.
 | `FR24_FOCUS_SECONDS` | `8` | Minimum refresh interval of the area users look at |
 | `FR24_TILE_CAP` | `1100` | Target aircraft per world tile (each request is capped at 1500) |
 | `FR24_USER` / `FR24_PASSWORD` | empty | Optional FR24 account (secret: set in `.env` or the host's dashboard) |
-| `ADSB_ENABLED` | `true` | Use adsb.lol |
-| `ADSB_BASE_URL` | `https://api.adsb.lol` | adsb.lol API base |
-| `ADSB_API_KEY` | empty | Optional key, sent as the `api-auth` header (secret) |
-| `ADSB_FOCUS_SECONDS` | `3` | Refresh interval around the area users look at |
-| `ADSB_MIN_GAP_MS` | `1500` | Minimum spacing between adsb.lol requests (`Retry-After` is always honoured). Legacy alias: `ADSB_FALLBACK_GAP_MS` |
-| `ADSB_SWEEP` | `auto` | Hotspot sweep: `auto` (where FR24 is stale or down), `always`, `off` |
-| `ADSB_FR24_FRESH_SECONDS` | `150` | An FR24 tile younger than this needs no adsb.lol sweep |
+| `ADSB_ENABLED` | `true` | Master switch for all community ADS-B sources (adsb.fi, airplanes.live, adsb.lol) |
+| `ADSB_FOCUS_SECONDS` | `5` | Refresh interval around the area users look at, shared (alternating) by adsb.fi and airplanes.live |
+| `ADSB_SWEEP` | `auto` | Hotspot fill: `auto` (only where FR24 is stale, everywhere when FR24 is off or down), `always`, `off` |
+| `ADSB_FILL_GAP_MS` | `4000` | Minimum spacing of fill requests, all fill sources together |
+| `ADSB_FILL_SECONDS` | `60` | Minimum revisit interval of one stale hotspot |
+| `ADSB_FR24_FRESH_SECONDS` | `150` | An FR24 tile younger than this needs no fill |
+| `ADSB_IDLE_SECONDS` | `120` | The fill pauses this long after the last browser disconnects |
+| `ADSBFI_ENABLED` | `true` | Use [adsb.fi](https://adsb.fi) open data (focus + fill) |
+| `ADSBFI_BASE_URL` | `https://opendata.adsb.fi/api` | adsb.fi API base. `ADSBFI_POINT_PATH` (default `/v3/lat/{lat}/lon/{lon}/dist/{nm}`) is the radius query |
+| `ADSBFI_MIN_GAP_MS` | `2000` | Minimum spacing between adsb.fi requests (documented limit: 1 request/s) |
+| `AIRPLANESLIVE_ENABLED` | `false` | Use [airplanes.live](https://airplanes.live) (focus + fill). Off by default because the API currently answers HTTP 403 until your project is approved (contact@airplanes.live) |
+| `AIRPLANESLIVE_BASE_URL` | `https://api.airplanes.live` | airplanes.live API base. `AIRPLANESLIVE_POINT_PATH` (default `/v2/point/{lat}/{lon}/{nm}`) is the radius query |
+| `AIRPLANESLIVE_MIN_GAP_MS` | `2000` | Minimum spacing between airplanes.live requests (documented limit: 1 request/s) |
+| `ADSBLOL_ENABLED` | `true` | Use [adsb.lol](https://adsb.lol) as a quota-paced extra (focus every few minutes + route lookups) |
+| `ADSBLOL_BASE_URL` | `https://api.adsb.lol` | adsb.lol API base. Legacy alias: `ADSB_BASE_URL` |
+| `ADSBLOL_API_KEY` | empty | Optional key, sent as the `api-auth` header (secret). Legacy alias: `ADSB_API_KEY` |
+| `ADSBLOL_MIN_GAP_MS` | `1500` | Minimum spacing between adsb.lol requests. Legacy aliases: `ADSB_MIN_GAP_MS`, `ADSB_FALLBACK_GAP_MS` |
+| `ADSBLOL_FOCUS_SECONDS` | `180` | adsb.lol focus poll at most this often (quota pacing can make it slower) |
+| `ADSBLOL_QUOTA_SHARE` | `0.9` | Share of the daily quota that may be spent. The rest is kept back as a reserve |
+| `ADSBLOL_DAILY_QUOTA` | `500` | Quota assumed until the first `x-ratelimit-*` headers arrive |
 | `STALE_AIR_SECONDS` | `240` | Airborne aircraft dropped once a source re-checked the area without seeing it |
 | `STALE_MAX_SECONDS` | `480` | Airborne aircraft dropped regardless |
 | `STALE_GROUND_SECONDS` | `300` | Aircraft on the ground dropped |
@@ -329,7 +343,7 @@ owned by root, so they only work together with an entrypoint that `chown`s the m
 flowchart LR
   subgraph Server["Node server (server/)"]
     FR24["providers/fr24.js<br/>FlightRadar24 tiles, details, boards"]
-    ADSB["providers/adsblol.js<br/>focus + hotspot sweep, routes"]
+    ADSB["providers/community.js + readsb.js<br/>adsb.fi · airplanes.live · adsb.lol<br/>focus, hotspot fill, quota, routes"]
     PACER["pacer.js<br/>adaptive AIMD pacer"]
     STORE["store.js<br/>merged aircraft store (by ICAO hex)"]
     OSM["osm.js / area.js<br/>Overpass layouts + area, disk cache"]
@@ -388,12 +402,15 @@ handful of requests per minute per IP (bursts get HTTP 429). The server therefor
    `data/cache/fr24-tiles.json`.
 2. **Paces every request** through one adaptive pacer (AIMD). It speeds up slowly on success,
    and on a 429 it backs off ×1.5 and pauses. Tiles are refreshed stalest-first. Tiles that
-   adsb.lol already covers well age more slowly, so the FR24 budget goes where nobody else has
+   the community ADS-B sources already cover well age more slowly, so the FR24 budget goes where nobody else has
    fresh data. The area users are looking at jumps the queue, within a budget.
-3. **Fills gaps with adsb.lol.** High-rate point queries cover what users look at, plus a
-   sweep over about 100 busy-airspace hotspots wherever FR24 data is stale. If FR24 is down
-   or disabled, the sweep becomes the global source, and it backs off by itself when FR24
-   recovers.
+3. **Fills gaps with community ADS-B.** Every readsb-v2 source has its own pacer and reads
+   `x-ratelimit-*` / `Retry-After` headers on every response (see
+   [Community ADS-B sources](#community-ads-b-sources)). adsb.fi and airplanes.live take
+   turns refreshing the area users look at every few seconds. At a modest rate they also fill
+   about 100 busy-airspace hotspots wherever FR24 data is stale. If FR24 is down or disabled,
+   the fill becomes the global source, and it stops by itself when FR24 recovers. adsb.lol
+   has a daily quota, so it only adds a focus poll every few minutes and cached route lookups.
 4. **Merges by ICAO hex.** FR24 records without a hex (FAA radar, FLARM, estimated) are
    linked to the hex record as soon as the same aircraft is recognised, so each aircraft
    keeps one id and does not flicker. While one source is actively tracking an aircraft,
@@ -406,9 +423,9 @@ handful of requests per minute per IP (bursts get HTTP 429). The server therefor
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/health` | Counts, per-source status and request rates, 429s, tile coverage, weather key status |
+| `GET /api/health` | Counts (also per source in `counts.bySrc`), per-source status (`sources.fr24`, `.adsbfi`, `.airplaneslive`, `.adsblol`, `.weather`: `name, ok, state, lastOk, lastErr, mode, quota?`), request rates, tile coverage |
 | `GET /api/flights` | Full snapshot of the merged store |
-| `GET /api/flight/:id` | Live metadata + FR24 details (or an adsb.lol route fallback) |
+| `GET /api/flight/:id` | Live metadata + FR24 details (or a cached, quota-aware adsb.lol route fallback) |
 | `GET /api/airport/:code/board` | Arrivals / departures (FR24) |
 | `GET /api/airport/:icao/layout?bbox=s,w,n,e` | OSM airport layout (cached in `data/cache/osm`) |
 | `GET /api/airport/:icao/area?bbox=s,w,n,e` | Diorama / city-life area context (cached in `data/cache/area`) |
@@ -430,9 +447,43 @@ the in-app credits, when you redistribute.
   (unofficial SDK, MIT). This project is not affiliated with or endorsed by Flightradar24.
   FR24 data is © Flightradar24 and for personal, non-commercial use only. Respect the
   [FR24 terms](https://www.flightradar24.com/terms-and-conditions) and keep request rates low.
+- **[adsb.fi](https://adsb.fi)**: community ADS-B/MLAT data from the
+  [adsb.fi open data API](https://github.com/adsbfi/opendata), for personal, non-commercial
+  use only. adsb.fi asks users to cite adsb.fi and link to its home page. Data provided by
+  [adsb.fi](https://adsb.fi).
+- **[airplanes.live](https://airplanes.live)** (optional, off by default): community ADS-B/MLAT
+  data under the [airplanes.live terms](https://airplanes.live/terms-of-use) (proprietary;
+  personal, non-commercial use; no SLA). The API now asks projects to contact
+  contact@airplanes.live for access. Data provided by [airplanes.live](https://airplanes.live).
 - **[adsb.lol](https://adsb.lol)**: community ADS-B/MLAT data under
   [ODbL 1.0](https://opendatacommons.org/licenses/odbl/). Routes come from the adsb.lol
   routeset API.
+
+#### Community ADS-B sources
+
+All three answer readsb-v2 JSON (`{ac:[...], now, ...}`) to radius queries of up to 250 NM.
+The server is one generic provider (`server/providers/readsb.js`) with per-source settings.
+Every request carries `HTTP_USER_AGENT`. Each source tags its observations (`adsbfi`,
+`airplaneslive`, `adsblol`), so `/api/health` counts them separately.
+
+| Source | Documented limit | Role here | Default rate |
+|---|---|---|---|
+| adsb.fi | 1 request/s per IP; 4xx/429 answers count toward a temporary IP ban | focus + fill | focus every `ADSB_FOCUS_SECONDS` (5 s, shared), fill every `ADSB_FILL_GAP_MS` (4 s, shared, only where FR24 is stale and someone is connected), never closer than 2 s |
+| airplanes.live | 1 request/s; access now needs approval (HTTP 403 otherwise) | focus + fill (when enabled) | as adsb.fi, alternating with it |
+| adsb.lol | daily per-IP quota, currently `x-ratelimit-limit: 500, 500;w=86400` | quota-aware extra | focus at most every 3 min, plus route lookups only for the flight card (cached 6 h) |
+
+Rules for every source:
+
+- `x-ratelimit-limit/-remaining/-reset` (and `ratelimit-*`) are read on every response, both
+  successes and 429s.
+- The spend is budgeted: (1 − `ADSBLOL_QUOTA_SHARE`), i.e. 10%, of the limit is kept back.
+  The rest is spread evenly until the reset, one request every reset ÷ (remaining − reserve).
+  At the reserve, or at `remaining: 0`, the source stops until the reset (no retries).
+- The adsb.lol quota state survives restarts (`data/cache/quota-adsblol.json`).
+- HTTP 429 without quota headers: `Retry-After` is honoured, with an escalating pause.
+- HTTP 401/403: paused for 1 h, doubling up to 12 h.
+- Other 4xx: paused for 10 min.
+- 5xx: paused for 15 s.
 - **[OurAirports](https://ourairports.com/data/)**: airports and runways, public domain.
 - **[OpenStreetMap](https://www.openstreetmap.org/copyright)**: airport layouts and diorama
   area context via the Overpass API, © OpenStreetMap contributors, ODbL.
@@ -454,10 +505,12 @@ the in-app credits, when you redistribute.
 - **The FlightRadar24 API is unofficial.** It can change or break without notice, and it is
   rate-limited per IP (a handful of requests per minute, HTTP 429 on bursts). Global coverage
   therefore refreshes over tens of seconds, not every second. On a shared cloud IP (Render,
-  Fly) expect more 429s. adsb.lol then carries more of the load. Personal, non-commercial use
-  only.
-- **adsb.lol coverage is community-driven.** It is dense over Europe and North America and
-  sparse over oceans and parts of Africa and Asia.
+  Fly) expect more 429s. The community ADS-B sources then carry more of the load. Personal,
+  non-commercial use only.
+- **Community ADS-B coverage is volunteer-driven.** adsb.fi, airplanes.live and adsb.lol are
+  dense over Europe and North America and sparse over oceans and parts of Africa and Asia.
+  adsb.lol's daily quota is per IP. On a shared cloud IP it may already be used up, and
+  `sources.adsblol.mode` then says when it resumes.
 - **Overpass latency.** The first visit to an airport fetches its OSM layout (and, for the
   diorama or city life, its area context) from public Overpass mirrors. That can take from
   several seconds to a minute, or fail under load, in which case a procedural layout or
@@ -479,7 +532,7 @@ the in-app credits, when you redistribute.
 |---|---|
 | Blank globe / "WebGL not supported" | Enable hardware acceleration in the browser; check `chrome://gpu`. WebGL2 is required. |
 | Stuck on "Connecting to live traffic…" | Is the backend running on `PORT`? In dev, open the Vite URL (`:5173`), not the backend. Check `/api/health`. The app falls back to SIM automatically if no live source answers. |
-| Few or no live aircraft | `/api/health` → `sources.fr24.lastErr` (429 = rate-limited; it backs off by itself), `sources.adsb`. Lower `FR24_MIN_GAP_MS` only if you are not being rate-limited. Check that the `ADSB_SWEEP` value is `auto`. |
+| Few or no live aircraft | `/api/health` → `sources.fr24.lastErr` (429 = rate-limited; it backs off by itself), `sources.adsbfi` / `.airplaneslive` / `.adsblol` (`mode` explains pauses such as quota exhausted or access denied). Lower `FR24_MIN_GAP_MS` only if you are not being rate-limited. Check that the `ADSB_SWEEP` value is `auto`. |
 | Airport stays flat / no taxiways | Overpass is slow or down. Wait, or set `OVERPASS_URLS` to a faster mirror. Delete `data/cache/osm/<ICAO>.json` to force a refetch. |
 | Diorama shows "Map context unavailable — airfield only" | The `/api/airport/:icao/area` Overpass query failed. Retry later, or check `data/cache/area/`. |
 | Weather widget shows no OpenWeatherMap data | `OPENWEATHER_API_KEY` is empty (expected: METAR/Open-Meteo still work) or not activated yet (`/api/health` → `sources.weather`). New keys can take up to a couple of hours to activate. |

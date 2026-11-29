@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
+import { RawJson, ByteLru } from "./httpcache.js";
 
 export const OSM_SCHEMA = 2;
 const CACHE_DIR = path.resolve("data/cache/osm");
@@ -13,6 +14,9 @@ fs.mkdirSync(CACHE_DIR, { recursive: true });
 const inflight = new Map();
 const failedAt = new Map();
 const upgradeAt = new Map();
+// icao -> { mtimeMs, v, body: RawJson of the file text }: no sync read + parse + re-stringify
+// per request; validated against the file's mtime (another process may rewrite the cache)
+const memo = new ByteLru(48 * 1048576, 64);
 
 const r6 = v => Math.round(v * 1e6) / 1e6;
 
@@ -185,8 +189,11 @@ function fetchLayout(icao, bbox, file) {
     const osm = await queryOverpass(buildQuery(icao, bbox));
     const layout = process(icao, osm);
     if (layout.taxiways.length || layout.aprons.length || layout.buildings.length) {
-      fs.writeFileSync(file + ".tmp", JSON.stringify(layout));
-      fs.renameSync(file + ".tmp", file);
+      const json = JSON.stringify(layout);
+      await fs.promises.writeFile(file + ".tmp", json);
+      await fs.promises.rename(file + ".tmp", file);
+      const st = await fs.promises.stat(file).catch(() => null);
+      if (st) memo.set(icao, { mtimeMs: st.mtimeMs, v: layout.v, body: new RawJson(json) }, json.length);
     }
     return layout;
   })();
@@ -195,22 +202,41 @@ function fetchLayout(icao, bbox, file) {
   return job;
 }
 
-export async function getLayout(icao, bbox) {
+/** disk cache entry (memoised by mtime), or null when there is no cache file */
+async function readCached(icao, file) {
+  const st = await fs.promises.stat(file).catch(() => null);
+  if (!st) return null;
+  const hit = memo.get(icao);
+  if (hit && hit.mtimeMs === st.mtimeMs) return hit;
+  const json = await fs.promises.readFile(file, "utf8");
+  const e = { mtimeMs: st.mtimeMs, v: JSON.parse(json).v || 1, body: new RawJson(json) };
+  memo.set(icao, e, json.length);
+  return e;
+}
+
+/** layout as a pre-serialized RawJson (what the HTTP route serves) */
+export async function getLayoutJson(icao, bbox) {
   icao = icao.toUpperCase().replace(/[^A-Z0-9]/g, "");
   const file = path.join(CACHE_DIR, `${icao}.json`);
-  if (fs.existsSync(file)) {
-    const cached = JSON.parse(fs.readFileSync(file, "utf8"));
+  const cached = await readCached(icao, file);
+  if (cached) {
     // old schema: serve it now, upgrade in the background (at most every 10 min per airport)
-    if ((cached.v || 1) < OSM_SCHEMA && bbox && Date.now() - (upgradeAt.get(icao) || 0) > 600000) {
+    if (cached.v < OSM_SCHEMA && bbox && Date.now() - (upgradeAt.get(icao) || 0) > 600000) {
       upgradeAt.set(icao, Date.now());
       fetchLayout(icao, bbox, file).then(
         () => console.log(`[osm] ${icao} cache upgraded to v${OSM_SCHEMA}`),
         e => console.warn(`[osm] ${icao} upgrade failed: ${e.message}`));
     }
-    return cached;
+    return cached.body;
   }
   if (Date.now() - (failedAt.get(icao) || 0) < 90000 && !inflight.has(icao)) throw new Error("recently failed, retry later");
-  return fetchLayout(icao, bbox, file);
+  const layout = await fetchLayout(icao, bbox, file);
+  return memo.get(icao)?.body || new RawJson(JSON.stringify(layout));
+}
+
+/** layout object (same data as getLayoutJson) */
+export async function getLayout(icao, bbox) {
+  return JSON.parse((await getLayoutJson(icao, bbox)).json);
 }
 
 /** force a refetch (dev/maintenance): resolves with the new layout */

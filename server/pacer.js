@@ -70,7 +70,20 @@ export class Pacer {
     return cool;
   }
 
+  /** Hold every request for at least `ms` (quota exhausted, access denied, ...). Does not touch the gap. */
+  pause(ms) {
+    this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + Math.max(0, ms));
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; this.pump(); }
+  }
+
+  /** Lift a pause early (e.g. a quota window rolled over). */
+  resume() {
+    this.cooldownUntil = 0;
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; this.pump(); }
+  }
+
   get coolingDown() { return Date.now() < this.cooldownUntil; }
+  get cooldownMs() { return Math.max(0, this.cooldownUntil - Date.now()); }
 
   stats(windowMs = 60000) {
     const now = Date.now();
