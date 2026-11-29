@@ -10,14 +10,13 @@ import { AirportDB } from "./data/airports.js";
 import { AIRLINE_NAMES } from "./data/aircraftTypes.js";
 import { LiveFeed } from "./feed/liveFeed.js";
 import { SimWorld } from "./sim/simWorld.js";
-import { PHASE_NAMES } from "./sim/planner.js";
 import { AircraftLayer } from "./render/aircraftLayer.js";
 import { AirportManager, LayoutStore } from "./airport/airportManager.js";
 import { HUD, fmtUtc } from "./ui/hud.js";
 
 const state = {
-  mode: (() => { try { return localStorage.getItem("mode") === "sim" ? "sim" : "live"; } catch { return "live"; } })(),
-  labels: true, airportSim: false, shadows: true, nightLights: true,
+  mode: "live", // live-only (see setMode)
+  labels: true, shadows: true, nightLights: true,
   selected: null, selectedDetails: null, focusAirport: null, timeOffset: 0,
 };
 
@@ -38,6 +37,7 @@ async function boot() {
   const camCtl = new CameraController(viewer, layer, fleet);
   const apMgr = new AirportManager(viewer, airports, layoutStore, {
     onFocus: ap => onFocusAirport(ap),
+    busy: () => !!camCtl.blend, // camera-mode transition in progress: defer airport builds / focus
     onLayout: (ap, lay, osm) => { if (osm) sim.onLayout(ap.icao, lay); },
     onStatus: msg => hud.toast(msg, 3500, "osm"), // one updating toast, not one per airport
   });
@@ -48,7 +48,7 @@ async function boot() {
   hud.setControls(state);
   live.on(onLiveEvent);
   live.connect();
-  setMode(state.mode, true);
+  setMode();
 
   // initial view: over the user's longitude
   const lon = -(new Date().getTimezoneOffset() / 60) * 15;
@@ -62,9 +62,25 @@ async function boot() {
     if (id?.type === "aircraft") select(id.id);
     else if (id?.type === "airport") openAirport(airports.get(id.icao));
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+  // hover cursor: a GPU scene.pick per mouse move cost ~15 ms each (and compiles the pick shaders on
+  // first hover), so hover uses a cheap CPU hit-test against icon / airport-dot screen positions at
+  // <= 10 Hz and never while a button is down (camera drag). GPU picking stays for clicks only.
+  let hoverAt = null, hoverTimer = 0, hoverLast = 0, buttons = 0;
+  scene.canvas.addEventListener("pointerdown", e => { buttons = e.buttons; });
+  window.addEventListener("pointerup", e => { buttons = e.buttons; });
+  scene.canvas.addEventListener("pointerleave", () => { hoverAt = null; });
+  const runHover = () => {
+    hoverTimer = 0;
+    hoverLast = performance.now();
+    if (buttons || !hoverAt) return;
+    const hit = hoverHit(scene, layer, apMgr, hoverAt);
+    const cur = hit ? "pointer" : "";
+    if (scene.canvas.style.cursor !== cur) scene.canvas.style.cursor = cur;
+  };
   handler.setInputAction(move => {
-    const picked = scene.pick(move.endPosition);
-    scene.canvas.style.cursor = picked?.id?.type ? "pointer" : "";
+    hoverAt = Cesium.Cartesian2.clone(move.endPosition, hoverAt || undefined);
+    if (buttons || hoverTimer) return;
+    hoverTimer = setTimeout(runHover, Math.max(0, 100 - (performance.now() - hoverLast)));
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
   // main loop (no per-frame allocations: focus point / sources are cached objects)
@@ -78,7 +94,6 @@ async function boot() {
     env.update(now, fp.lat, fp.lon, camH);
     layer.night = env.night;
     layer.showLabels = state.labels;
-    sim.update(now);
     layer.update(now, sources());
     apMgr.update(now, env.night);
     camCtl.update(now);
@@ -93,16 +108,58 @@ async function boot() {
     // keep the splash up until the globe has drawn its first tiles (max 12 s)
     if (loading && ((scene.globe.tilesLoaded && pn - bootT > 600) || pn - bootT > 12000)) { loading = false; hud.setLoading(null); }
   });
-  hud.setLoading(state.mode === "sim" ? "Starting simulation…" : "Connecting to live traffic…");
-  scheduleHealth(state.mode === "live" ? 15000 : 0);
+  hud.setLoading("Connecting to live traffic…");
+  updateFeedState();
 }
 
 const NO_FOCUS = { lat: 0, lon: 0, camH: 1e7 };
 
+// ------------------------------------------------------------------ hover hit-test (CPU)
+const HOV = { win: new Cesium.Cartesian2(), v: new Cesium.Cartesian3(), q: new Cesium.Cartesian3() };
+const HORIZON_R = 6356000; // polar radius: never hides something that is actually visible
+/** true when the segment camera -> p passes through the earth (p is beyond the horizon) */
+function behindEarth(cam, p) {
+  const v = Cesium.Cartesian3.subtract(p, cam, HOV.v);
+  const vv = Cesium.Cartesian3.dot(v, v);
+  if (vv < 1) return false;
+  const t = -Cesium.Cartesian3.dot(cam, v) / vv;
+  if (t <= 0 || t >= 1) return false;
+  const q = Cesium.Cartesian3.add(cam, Cesium.Cartesian3.multiplyByScalar(v, t, HOV.q), HOV.q);
+  return Cesium.Cartesian3.magnitudeSquared(q) < HORIZON_R * HORIZON_R;
+}
+/** Is an aircraft icon/model or an airport dot under the cursor? (screen-space, no GPU pick) */
+function hoverHit(scene, layer, apMgr, at) {
+  const cam = scene.camera.positionWC;
+  const pxPerRad = scene.canvas.clientHeight / (2 * Math.tan((scene.camera.frustum.fovy || 1) / 2));
+  const near = (p, r) => {
+    if (behindEarth(cam, p)) return false;
+    const w = Cesium.SceneTransforms.worldToWindowCoordinates(scene, p, HOV.win);
+    return !!w && Math.abs(w.x - at.x) < r && Math.abs(w.y - at.y) < r && (w.x - at.x) ** 2 + (w.y - at.y) ** 2 < r * r;
+  };
+  for (const e of layer.entries.values()) {
+    if (!e.bb?.show && !e.model) continue;
+    // icon ~14 px; a close-up 3D model covers roughly its length on screen
+    const len = e.model ? ((ctx.fleet?.[e.model._type] || ctx.fleet?.narrow)?.length || 40) : 0;
+    const r = e.model ? Math.max(14, 0.5 * len * pxPerRad / Math.max(1, Math.sqrt(e.d2))) : 14;
+    if (near(e.pos, r)) return true;
+  }
+  const dots = apMgr?.dots;
+  if (dots) {
+    for (let i = 0, n = dots.length; i < n; i++) {
+      const b = dots.get(i);
+      if (!b.show) continue;
+      const ddc = b.distanceDisplayCondition, p = b.position;
+      if (ddc) { const d = Cesium.Cartesian3.distance(cam, p); if (d < ddc.near || d > ddc.far) continue; }
+      if (near(p, 10)) return true;
+    }
+  }
+  return false;
+}
+
 const ctx = {};
 let lastBoard = 0;
 const SRC = { sim: [], live: [], both: [] };
-const sources = () => (state.mode === "sim" ? SRC.sim : state.airportSim ? SRC.both : SRC.live);
+const sources = () => SRC.live;
 
 // tiny event bus for add-ons (window.__radar.api.on)
 const bus = new Map();
@@ -112,59 +169,40 @@ function emit(ev, arg) {
 }
 const findAircraft = id => ctx.live.get(id) || ctx.sim.get(id);
 
-function setMode(mode, initial, auto) {
+// Live-only: the simulator (src/sim) stays in the repo because other modules import it, but it is
+// never activated: no simulated aircraft, no simulated airport boards, no automatic SIM fallback.
+function setMode() {
   const { sim } = ctx;
-  state.mode = mode;
-  state.autoSim = !!auto;
-  // an automatic fallback is not a user preference: next visit tries LIVE again
-  if (!auto) { try { localStorage.setItem("mode", mode); } catch { /* storage unavailable */ } }
-  hud.setMode(mode);
-  deselect();
-  if (mode === "sim") {
-    sim.setGlobal(true, 1300);
-    sim.setFocusEnabled(true);
-  } else {
-    sim.setGlobal(false);
-    sim.setFocusEnabled(state.airportSim);
-  }
-  if (!initial && !auto) hud.toast(mode === "sim" ? "Simulation: worldwide simulated traffic with full ground operations" : "Live: real-time traffic from FlightRadar24 + adsb.lol", 3500, "mode");
-  if (mode === "live" && !initial) scheduleHealth(ctx.live.connected ? 15000 : 8000);
-  const ap = hud.ap;
-  if (ap) { lastBoard = Date.now(); loadBoard(ap); }
-  emit("mode", mode);
+  state.mode = "live";
+  try { localStorage.removeItem("mode"); } catch { /* storage unavailable */ }
+  hud.setMode("live");
+  sim.setGlobal(false);
+  sim.setFocusEnabled(false);
+  emit("mode", "live");
 }
 
-// ------------------------------------------------------------------ live health / auto fallback
-let healthTimer = 0;
-function scheduleHealth(ms) {
-  clearTimeout(healthTimer);
-  if (ms > 0) healthTimer = setTimeout(checkLiveHealth, ms);
-}
-function checkLiveHealth() {
-  if (state.mode !== "live") return;
+// ------------------------------------------------------------------ live feed state
+// Never falls back to anything: shows a non-blocking "connecting / offline / waiting" pill while
+// the feed (which reconnects forever with backoff) has no aircraft.
+function updateFeedState() {
   const { live } = ctx;
-  if (live.count > 0) return;
-  if (!live.connected || performance.now() > 25000) {
-    hud.toast(live.connected ? "No live traffic received — showing simulated traffic meanwhile" : "Live server unreachable — showing simulated traffic. Press LIVE once it is back.", 6000, "fallback");
-    setMode("sim", false, true);
-  } else scheduleHealth(8000); // connected, first sweep still on its way
+  let msg = null;
+  if (!live.connected) msg = wasConnected ? "Live feed offline — retrying…" : "Connecting to live feeds…";
+  else if (!(live.count > 0)) msg = "Waiting for live data…";
+  hud.setFeedState(msg);
 }
 let wasConnected = false, dropToastShown = false;
 function onLiveEvent(ev) {
   if (ev.type === "connection") {
     if (ev.ok) {
-      if (dropToastShown && state.mode === "live") hud.toast("Live feed reconnected", 2500, "conn");
+      if (dropToastShown) hud.toast("Live feed reconnected", 2500, "conn");
       wasConnected = true; dropToastShown = false;
-    } else if (wasConnected && !dropToastShown && state.mode === "live") {
+    } else if (wasConnected && !dropToastShown) {
       dropToastShown = true;
       hud.toast("Live feed disconnected — reconnecting…", 3000, "conn");
-    } else if (!wasConnected && state.mode === "live" && ctx.live.retry >= 2) {
-      checkLiveHealth(); // server never answered (3 attempts, ~4 s): fall back right away
     }
-  } else if (ev.type === "data" && state.autoSim && state.mode === "sim" && ctx.live.count > 50 && !state.liveOffer) {
-    state.liveOffer = true;
-    hud.toast("Live traffic is available again — press LIVE to switch back", 6000, "conn");
   }
+  updateFeedState();
 }
 
 // ------------------------------------------------------------------ selection
@@ -340,21 +378,10 @@ function openAirport(ap) {
 }
 
 async function loadBoard(ap) {
-  const { sim } = ctx;
-  if (state.mode === "sim" || state.airportSim) {
-    const b = sim.board(ap, Date.now());
-    const row = (f, dir) => {
-      const t = dir === "arr" ? f.tRoll : f.tTakeoff;
-      const ph = f.phaseAt(Date.now() / 1000);
-      const other = dir === "arr" ? f.origin : f.dest;
-      return { id: f.id, time: fmtUtc(t), flight: f.meta.fl, airline: AIRLINE_NAMES[f.meta.al] || f.meta.al, other: other.iata || other.icao, otherName: other.city, status: PHASE_NAMES[ph], type: f.type };
-    };
-    hud.setBoard({ source: "simulated", arrivals: b.arr.map(f => row(f, "arr")), departures: b.dep.map(f => row(f, "dep")) });
-    if (state.mode === "sim") return;
-  }
+  // FR24 schedule board, else live ADS-B traffic around the field (never a simulated board)
   let r = null;
   try { r = await fetch(`/api/airport/${ap.iata || ap.icao}/board`).then(x => x.json()); } catch { /* board optional */ }
-  if (hud.ap !== ap || state.mode !== "live" || state.airportSim) return;
+  if (hud.ap !== ap) return;
   if (r && !r.error && (r.arrivals?.length || r.departures?.length)) {
     const byCs = new Map();
     for (const t of ctx.live.tracks.values()) if (t.meta.cs) byCs.set(t.meta.cs, t.id);
@@ -395,9 +422,9 @@ function nearbyBoard(ap) {
 
 // ------------------------------------------------------------------ periodic HUD
 function tickHud(now, fps) {
-  const { layer, live, sim, env } = ctx;
-  const count = state.mode === "sim" ? sim.count : live.count + (state.airportSim ? sim.count : 0);
-  hud.setStatus({ mode: state.mode, auto: state.autoSim, sources: live.status?.sources, connected: live.connected, count, models: layer.stats.models, fps });
+  const { layer, live, env } = ctx;
+  hud.setStatus({ mode: "live", sources: live.status?.sources, connected: live.connected, count: live.count, models: layer.stats.models, fps });
+  updateFeedState();
   hud.setClock(now, state.timeOffset, env);
   if (state.selected) {
     const e = layer.entry(state.selected);
@@ -430,14 +457,13 @@ function tickHud(now, fps) {
 
 // ------------------------------------------------------------------ handlers
 const handlers = {
-  setMode: m => { if (m !== state.mode) setMode(m); },
   search(q) {
-    const { airports, live, sim } = ctx;
+    const { airports, live } = ctx;
     if (!q || q.length < 2 || !airports) return [];
     const Q = q.trim().toUpperCase();
     const out = [];
     const Qr = Q.replace(/-/g, "");
-    const pools = state.mode === "sim" ? [sim.flights.values()] : state.airportSim ? [live.tracks.values(), sim.flights.values()] : [live.tracks.values()];
+    const pools = [live.tracks.values()];
     const hits = [];
     for (const pool of pools) for (const t of pool) {
       if (hits.length >= 60) break;
@@ -486,11 +512,6 @@ const handlers = {
   },
   toggle(key, v) {
     state[key] = v;
-    if (key === "airportSim" && state.mode === "live") {
-      ctx.sim.setFocusEnabled(v);
-      hud.toast(v ? "Simulated departures & arrivals added at the airport you are viewing" : "Airport simulation off", 3000, "airsim");
-      if (hud.ap) { lastBoard = Date.now(); loadBoard(hud.ap); }
-    }
     if (key === "shadows") ctx.env.shadowsWanted = v;
     if (key === "nightLights") ctx.env.lightsEnabled = v;
   },
@@ -521,7 +542,7 @@ const api = {
     if (ap) openAirport(ap);
     return !!ap;
   },
-  setMode: m => { if ((m === "live" || m === "sim") && m !== state.mode) setMode(m); },
+  setMode: () => { /* live-only: kept for add-on compatibility, always "live" */ },
   camera: mode => (mode === "free" ? ctx.camCtl?.setMode("free") : handlers.camera(mode)),
   toast: (msg, ms) => hud?.toast(msg, ms),
   on(ev, fn) {

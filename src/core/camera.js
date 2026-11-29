@@ -1,10 +1,15 @@
 // Camera modes: free, follow (orbit around aircraft), chase (locked behind), cockpit,
 // tower (look-around + binocular zoom, auto-tracks the selected aircraft), cinematic orbit.
-// Every mode change eases the camera from where it is to the new pose (no jump cuts).
+// Every mode change eases the camera from where it is to the new pose; transitions over ~150 km
+// cut to a pose near the target first and ease in from there (see CUT_DIST).
 import * as Cesium from "cesium";
 import { D2R, clamp, angDiff, fromLocal, norm360, toLocal } from "./geo.js";
 
-const { Cartesian3, Matrix4, Transforms, HeadingPitchRoll, BoundingSphere, HeadingPitchRange } = Cesium;
+const { Cartesian3, Cartographic, Matrix4, Transforms, HeadingPitchRoll, BoundingSphere, HeadingPitchRange } = Cesium;
+// Mode transitions longer than this cut to a pose CUT_NEAR m from the target (on the side the camera
+// came from) and ease in from there: sweeping hundreds of km over the globe streams terrain / imagery
+// and airports along the whole path for a view nobody can follow anyway.
+const CUT_DIST = 150000, CUT_NEAR = 8000, CUT_EASE_MS = 1500;
 const INPUT_MODES = new Set(["free", "follow", "chase"]); // modes where Cesium's mouse controls stay active
 
 export class CameraController {
@@ -201,8 +206,12 @@ export class CameraController {
   /** Eases from the pose captured at setMode() to this.want. Returns true while still blending. */
   applyBlend(fov) {
     const b = this.blend, b0 = this.b0, W = this.want, cam = this.viewer.scene.camera;
-    const dist = Cartesian3.distance(b0.p, W.p);
-    if (!b.dur) b.dur = clamp(0.9 + 0.6 * Math.log10(Math.max(1, dist / 150)), 0.9, 3.6) * 1000;
+    let dist = Cartesian3.distance(b0.p, W.p);
+    if (!b.dur) {
+      let max = 3600;
+      if (dist > CUT_DIST) { this.cutNear(W); dist = Cartesian3.distance(b0.p, W.p); b.t0 = performance.now(); max = CUT_EASE_MS; }
+      b.dur = Math.min(max, clamp(0.9 + 0.6 * Math.log10(Math.max(1, dist / 150)), 0.9, 3.6) * 1000);
+    }
     const t = clamp((performance.now() - b.t0) / b.dur, 0, 1);
     if (t >= 1 || dist < 0.05) {
       this.blend = null;
@@ -227,6 +236,23 @@ export class CameraController {
     cam.setView({ destination: pos, orientation: { direction: d, up: u } });
     cam.frustum.fov = (b0.fov + (fov - b0.fov) * s) * D2R;
     return true;
+  }
+
+  /** Moves the blend's start pose to CUT_NEAR m from the wanted pose, looking at it (see CUT_DIST). */
+  cutNear(W) {
+    const b0 = this.b0;
+    const off = Cartesian3.subtract(b0.p, W.p, scratchA);
+    Cartesian3.multiplyByScalar(Cartesian3.normalize(off, off), CUT_NEAR, off);
+    Cartesian3.add(W.p, off, b0.p);
+    // the chord toward a far-away camera dips below the target's horizon: stay well above it
+    const c = Cartographic.fromCartesian(b0.p, undefined, scratchCarto);
+    const minH = (Cartographic.fromCartesian(W.p, undefined, scratchCarto2)?.height ?? 0) + 1500;
+    if (c && c.height < minH) { c.height = minH; Cartographic.toCartesian(c, undefined, b0.p); }
+    Cartesian3.normalize(Cartesian3.subtract(W.p, b0.p, b0.d), b0.d);
+    const up = Cartesian3.normalize(b0.p, scratchB);
+    const r = Cartesian3.cross(b0.d, up, scratchA);
+    if (Cartesian3.magnitudeSquared(r) < 1e-8) Cartesian3.clone(W.u, b0.u);
+    else { Cartesian3.normalize(r, r); Cartesian3.normalize(Cartesian3.cross(r, b0.d, b0.u), b0.u); }
   }
 
   towerFor(ap, layout) {
@@ -305,3 +331,4 @@ function localDir(heading, pitch, d, u) {
 
 const scratchC = new Cartesian3(), scratchP = new Cartesian3(), scratchD = new Cartesian3(), scratchU = new Cartesian3();
 const scratchA = new Cartesian3(), scratchB = new Cartesian3(), scratchO = new Cartesian3();
+const scratchCarto = new Cartographic(), scratchCarto2 = new Cartographic();

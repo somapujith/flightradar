@@ -68,9 +68,26 @@ export class AirportManager {
     for (const sc of this.scenes.values()) sc.scene.update(now, cam, night);
   }
 
+  /**
+   * True while the camera is in a fast transition (camera-mode ease, flyTo, hard zoom): the view
+   * sweeps over many airports it will never stop at, so building their scenes (and switching the
+   * focused airport, which drives ground ops / city life / METAR) would only stall the main thread.
+   */
+  inTransit(now, f) {
+    const p = this.prevCam;
+    this.prevCam = { t: now, lat: f.camLat, lon: f.camLon, h: f.camH };
+    if (this.hooks.busy?.()) return true;
+    if (!p || now - p.t > 3000) return false;
+    const dt = Math.max(0.05, (now - p.t) / 1000);
+    const v = Math.hypot(dist(p.lat, p.lon, f.camLat, f.camLon), f.camH - p.h) / dt;
+    return v > Math.max(3000, f.camH * 1.5);
+  }
+
   scan(now) {
     const f = this.focusPointNow();
     this.focusPoint = f;
+    const transit = this.inTransit(now, f);
+    this.transit = transit;
     const H = f.camH;
     const wanted = new Map();
     if (H < 160000) {
@@ -83,9 +100,13 @@ export class AirportManager {
         if (ap.runways.length) wanted.set(ap.icao, ap);
       }
     }
+    let created = 0;
     for (const ap of wanted.values()) {
       let sc = this.scenes.get(ap.icao);
       if (!sc) {
+        // no new builds mid-transition; at most MAX_NEW per scan once settled (nearest first)
+        if (transit || created >= MAX_NEW_PER_SCAN) continue;
+        created++;
         sc = { scene: new AirportScene(this.viewer, ap), ap, lastWanted: now };
         this.scenes.set(ap.icao, sc);
         const cached = this.layoutStore.get(ap.icao) || this.synthetic.get(ap.icao);
@@ -103,6 +124,7 @@ export class AirportManager {
       if (!wanted.has(icao) && now - sc.lastWanted > 15000) { sc.scene.destroy(); this.scenes.delete(icao); }
     }
     // focused airport (drives the airport panel, METAR and simulated ground ops)
+    if (transit) return; // keep the current focus until the camera settles
     let focus = null;
     if (H < 60000) {
       const n = this.airports.nearest(f.lat, f.lon, Math.max(9000, Math.min(25000, H * 0.8)), 1);
@@ -118,10 +140,10 @@ export class AirportManager {
     // streamed out (destroyed) and rebuilt while the request was in flight
     const current = () => this.scenes.get(ap.icao)?.scene || null;
     const useSynthetic = () => {
+      const sc = current();
+      if (!sc || sc.layout) return; // streamed out (or already laid out): nothing to build
       let lay = this.synthetic.get(ap.icao);
       if (!lay) { lay = buildLayout(ap, null); this.synthetic.set(ap.icao, lay); }
-      const sc = current();
-      if (!sc || sc.layout) return;
       sc.setLayout(lay);
       this.hooks.onLayout?.(ap, lay, false);
     };
@@ -133,6 +155,13 @@ export class AirportManager {
       const res = await fetch(`/api/airport/${ap.icao}/layout?bbox=${bbox.join(",")}`);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
       const osm = await res.json();
+      if (!this.scenes.has(ap.icao)) {
+        // streamed out while the request was in flight: skip the (heavy) layout build; the server
+        // caches the OSM data, so a later visit refetches it cheaply
+        clearTimeout(timer);
+        this.requested.delete(ap.icao);
+        return;
+      }
       const lay = buildLayout(ap, osm);
       clearTimeout(timer);
       if (lay.synthetic) throw new Error("no OSM detail");
@@ -157,6 +186,7 @@ export class AirportManager {
 }
 
 const now = () => Date.now();
+const MAX_NEW_PER_SCAN = 2; // AirportScene construction (runways + lights) per 400 ms scan
 function runwayBBox(ap) {
   let s = ap.lat, n = ap.lat, w = ap.lon, e = ap.lon;
   for (const r of ap.runways) for (const end of r.ends) {

@@ -62,29 +62,10 @@ export function createViewer(container) {
   const base = layers.get(0);
   base.dayAlpha = 1.0;
   base.nightAlpha = 0.12;
-  // Night side: NASA VIIRS "Black Marble" 2016 composite (lossless PNG, moonlit land, crisp point
-  // lights) instead of the 2012 city-lights JPEG whose compression noise and wide halos turned
-  // into beige blotches once brightened. GIBS publishes it down to GoogleMapsCompatible_Level8
-  // (~600 m/px): maximumLevel 8 so Cesium never requests (404) deeper tiles and simply magnifies.
-  // Brightness/gamma/colorToAlpha are driven per frame by Environment (env.js).
-  const nightLights = layers.addImageryProvider(new Cesium.UrlTemplateImageryProvider({
-    url: "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png",
-    maximumLevel: 8, tileWidth: 256, tileHeight: 256,
-    credit: "Night lights: NASA Earth Observatory / GIBS (VIIRS Black Marble 2016)",
-  }));
-  nightLights.dayAlpha = 0.0;
-  nightLights.nightAlpha = 1.0;
-  nightLights.minificationFilter = Cesium.TextureMinificationFilter.LINEAR; // -> mipmapped
-  nightLights.magnificationFilter = Cesium.TextureMagnificationFilter.LINEAR;
-  nightLights.brightness = 1;
-  nightLights.contrast = 1.15;
-  nightLights.gamma = 0.75;
-  nightLights.saturation = 0.65; // Black Marble's moonlit land is strongly blue: keep it a deep navy
-  // Close to the ground (moonlight mode) the unlit background is keyed out so the lights overlay
-  // the dimmed ground; env.js enables this only there - from space the full Black Marble image is
-  // the night side (keying it there left hard-edged, blocky fringes around every lit area).
-  nightLights.colorToAlpha = Cesium.Color.BLACK;
-  nightLights.colorToAlphaThreshold = 0;
+  // No night city-lights layer: the public Black Marble imagery tops out at ~600 m/px and looked
+  // blocky and blurred when zoomed in (removed at the user's request). The night side is the dimmed
+  // satellite base map instead.
+  const nightLights = null;
   return { viewer, layers: { base, nightLights, style: "satellite" } };
 }
 

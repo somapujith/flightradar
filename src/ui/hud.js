@@ -89,7 +89,6 @@ export class HUD {
       } else if (e.key === "Escape") { input.blur(); results.hidden = true; }
     });
     document.addEventListener("pointerdown", e => { if (!e.target.closest(".searchbox")) results.hidden = true; });
-    this.root.querySelectorAll("[data-mode]").forEach(b => b.addEventListener("click", () => this.h.setMode(b.dataset.mode)));
     const chips = $("#quick .qchips");
     chips.innerHTML = QUICK_AIRPORTS.map(c => `<button data-ap="${c}" aria-label="Fly to ${c}">${c}</button>`).join("");
     chips.addEventListener("wheel", e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); chips.scrollLeft += e.deltaY; } }, { passive: false });
@@ -137,9 +136,7 @@ export class HUD {
   bindControls() {
     const toggle = (id, key) => { const el = $(id); el.addEventListener("change", () => this.h.toggle(key, el.checked)); };
     toggle("#t-labels", "labels");
-    toggle("#t-airsim", "airportSim");
     toggle("#t-shadows", "shadows");
-    toggle("#t-lights", "nightLights");
     $("#t-style").addEventListener("change", e => this.h.mapStyle(e.target.value));
     const slider = $("#t-time"), tl = $("#t-time-label");
     slider.addEventListener("input", () => {
@@ -181,7 +178,7 @@ export class HUD {
   }
 
   setControls(s) {
-    $("#t-labels").checked = s.labels; $("#t-airsim").checked = s.airportSim; $("#t-shadows").checked = s.shadows; $("#t-lights").checked = s.nightLights;
+    $("#t-labels").checked = s.labels; $("#t-shadows").checked = s.shadows;
   }
 
   renderLegend() {
@@ -189,27 +186,23 @@ export class HUD {
     $("#legend").innerHTML = `<div class="bar" style="background:linear-gradient(90deg,${stops})"></div><div class="ticks"><span>0</span><span>10k</span><span>20k</span><span>30k</span><span>40k ft</span></div>`;
   }
 
-  setMode(mode) {
-    this.root.querySelectorAll("[data-mode]").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
-    $("#airsim-row").hidden = mode === "sim";
-  }
+  /** Live-only app: there is no traffic-source switch any more (kept for callers). */
+  setMode() {}
+
+  /** Non-blocking feed state pill ("Connecting to live feeds…" etc.); null hides it. */
+  setFeedState(msg) { this.feedMsg = msg || null; }
 
   setStatus(s) {
-    const src = (st, label) => {
-      const disabled = st && !st.ok && /disabled/i.test(st.lastErr || "");
-      const ok = st && st.ok, age = st?.lastOk ? Math.round((Date.now() - st.lastOk) / 10000) * 10 : null;
-      const cls = !st || disabled ? "off" : ok ? "ok" : age != null && age < 120 ? "warn" : "bad";
-      const title = disabled ? `${label}: disabled on the server` : st?.lastErr ? `${label}: ${st.lastErr}` : `${label}${age != null ? ` · updated ${age}s ago` : ""}`;
-      return `<span class="src ${cls}" title="${esc(title)}"><i></i>${label}</span>`;
-    };
-    const html = s.mode === "sim"
-      ? `<span class="src ok sim" title="${s.auto ? "Live data unavailable — automatic simulation fallback" : "Simulated traffic"}"><i></i>${s.auto ? "SIM · fallback" : "Simulation"}</span>`
-      : s.connected ? `${src(s.sources?.fr24, "FR24")}${src(s.sources?.adsb, "adsb.lol")}` : `<span class="src bad" title="Waiting for the radar server"><i></i>offline</span>`;
+    const pills = [];
+    if (this.feedMsg) {
+      const off = !s.connected;
+      pills.push(`<span class="src ${off ? "bad" : "warn"} feed" role="status" title="${esc(off ? `${this.feedMsg} The radar server is not reachable; reconnecting automatically.` : `${this.feedMsg} Connected to the radar server; the first sweep of the live sources is on its way.`)}"><i></i>${esc(this.feedMsg)}</span>`);
+    }
+    if (s.connected) for (const [key, st] of sourceEntries(s.sources)) pills.push(sourcePill(key, st));
+    const html = pills.join("");
     if (html !== this.cache.src) { this.cache.src = html; $("#sources").innerHTML = html; }
     const cnt = s.count.toLocaleString();
     if (cnt !== this.cache.cnt) { this.cache.cnt = cnt; $("#count").textContent = cnt; }
-    const lbl = s.mode === "sim" ? "simulated aircraft" : "aircraft live";
-    if (lbl !== this.cache.lbl) { this.cache.lbl = lbl; $("#count-label").textContent = lbl; }
     const perf = `${s.models} 3D · ${s.fps} fps`;
     if (perf !== this.cache.perf) { this.cache.perf = perf; $("#perf").textContent = perf; }
   }
@@ -363,12 +356,69 @@ function closePanel(el) {
   el._closeT = setTimeout(() => { el.classList.remove("closing"); el.hidden = true; }, 180);
 }
 
+// ------------------------------------------------------------------ source status pills
+// status.sources from the server: { key: { name, ok, lastErr, mode, lastOk, ... } } (or an array of
+// such entries). One pill per traffic source: green ok, amber degraded / quota-limited / stale,
+// red failing, grey disabled. Non-traffic entries (weather) are not shown here.
+const NON_TRAFFIC = new Set(["weather", "owm", "metar"]);
+function sourceEntries(src) {
+  if (!src) return [];
+  const list = Array.isArray(src) ? src.map((st, i) => [st?.id || st?.key || st?.name || String(i), st]) : Object.entries(src);
+  return list.filter(([k, st]) => st && typeof st === "object" && !NON_TRAFFIC.has(String(k).toLowerCase()) && st.kind !== "weather");
+}
+const fmtWait = ms => {
+  const m = Math.max(1, Math.round(ms / 60000));
+  return m >= 60 ? `${Math.floor(m / 60)}h ${pad2(m % 60)}m` : `${m} min`;
+};
+function sourcePill(key, st) {
+  const name = st.name || key;
+  const err = String(st.lastErr || ""), mode = String(st.mode || st.state || "");
+  const text = `${err} ${mode}`;
+  const disabled = st.enabled === false || st.disabled === true || /^(off|disabled)$/i.test(mode) || /\bdisabled\b|not configured/i.test(err);
+  // quota / rate limit (e.g. adsb.lol: ~500 requests/day per IP, then HTTP 429) is expected, not a failure
+  const resumeAt = st.resumeAt || st.retryAt || st.quota?.resetAt || st.quota?.resumeAt || 0;
+  const quota = !disabled && (st.quotaExhausted || st.quota?.exhausted || st.degraded || /quota|429|rate.?limit|too many requests|degraded/i.test(text));
+  const age = st.lastOk ? Math.round((Date.now() - st.lastOk) / 1000) : null;
+  let cls, detail;
+  if (disabled) { cls = "off"; detail = err || mode || "disabled on the server"; }
+  else if (quota) {
+    cls = "warn";
+    const left = resumeAt ? resumeAt - Date.now() : 0;
+    detail = /quota|429/i.test(text) ? "daily quota exhausted" : /rate.?limit|too many/i.test(text) ? "rate-limited" : (err || mode || "degraded");
+    if (left > 0) detail += `, resumes in ${fmtWait(left)}`;
+    else detail += ", resumes automatically";
+    if (st.ok) detail += " (partial data)";
+  } else if (st.ok) { cls = "ok"; detail = [mode && mode !== "ok" ? mode : "", age != null ? `updated ${age < 10 ? "just now" : `${Math.round(age / 10) * 10}s ago`}` : ""].filter(Boolean).join(" · ") || "connected"; }
+  else { cls = age != null && age < 120 ? "warn" : "bad"; detail = err || (age != null ? `no data for ${age}s` : "waiting for first data"); }
+  return `<span class="src ${cls}" title="${esc(`${name} — ${detail}`)}"><i></i>${esc(name)}</span>`;
+}
+
+// Add-ons mount their dock buttons whenever they finish loading, so DOM order varies between
+// loads. Impose a stable visual order with CSS `order`, keyed on each add-on's own button
+// class / id / data attribute (direct child, or a wrapper that contains it). Unknown buttons go last.
+const DOCK_ORDER = [
+  [".wx-dock"],                                   // weather
+  [".aud-wrap", ".aud-btn"],                      // sound
+  [".ill-btn"],                                   // illustrated mode
+  [".dio-btn"],                                   // diorama
+  [".gfx-btn"],                                   // ground ops
+  ["#citylife-toggle"],                           // city life
+  [".rsc-dockbtn"],                               // radar scope
+  [".trx-toggle"],                                // traffic explorer
+  [".atc-dockbtn"],                               // ATC radio
+  ['[data-tour="tour"]'],                         // cinematic tour
+  ['[data-tour="spot"]'],                         // spotter mode
+  ['[data-tour="shot"]'],                         // screenshot
+  [".cl-toggle"],                                 // spotter logbook
+];
+const DOCK_ORDER_CSS = "#addon-dock > * { order: 90; }\n" + DOCK_ORDER.map((sels, i) =>
+  sels.flatMap(s => [`#addon-dock > ${s}`, `#addon-dock > :has(> ${s})`]).join(", ") + ` { order: ${i + 1}; }`).join("\n");
+
 const TEMPLATE = `
 <div id="loading"><div class="logo"><span class="sweep"></span><span class="ring"></span><span class="ring r2"></span><span class="dot"></span></div><div class="brand">AERO<b>SCOPE</b>&nbsp;3D</div><div class="bar" aria-hidden="true"></div><div id="loading-text" role="status">Initialising globe…</div></div>
 <div id="topbar">
   <div class="brand">${ICONS.mark}<div>AERO<b>SCOPE</b></div><span>3D</span></div>
   <div class="searchbox">${ICONS.search}<input id="search" placeholder="Search flight, callsign, registration or airport" autocomplete="off" spellcheck="false" aria-label="Search flights and airports" aria-controls="results"><kbd class="slash">/</kbd><div id="results" role="listbox" hidden></div></div>
-  <div class="modes" role="group" aria-label="Traffic source"><button data-mode="live" class="on" data-tip="Real-time traffic"><i class="live-dot"></i>LIVE</button><button data-mode="sim" data-tip="Simulated worldwide traffic">SIM</button></div>
   <span class="tb-sep"></span>
   <div class="stat"><b id="count">0</b><small id="count-label">aircraft live</small></div>
   <div id="sources"></div>
@@ -383,9 +433,7 @@ const TEMPLATE = `
     <button id="panel-toggle" class="ghost" aria-expanded="false" aria-controls="controls-body">${ICONS.layers}<span>Layers &amp; time</span><i class="chev"></i></button>
     <div class="body" id="controls-body">
       <label class="row"><input type="checkbox" id="t-labels" checked> Flight labels <kbd>L</kbd></label>
-      <label class="row" id="airsim-row"><input type="checkbox" id="t-airsim"> Simulated ground ops at airports</label>
       <label class="row"><input type="checkbox" id="t-shadows" checked> Sun shadows</label>
-      <label class="row"><input type="checkbox" id="t-lights" checked> City lights at night</label>
       <label class="row">Map <select id="t-style"><option value="satellite">Satellite</option><option value="dark">Dark radar</option></select></label>
       <div class="row time"><span>Sun</span><input type="range" id="t-time" min="-12" max="12" step="0.5" value="0"><b id="t-time-label">Live</b></div>
       <div class="row btns"><button id="t-night">Night preview <kbd>N</kbd></button><button id="t-now">Real time</button></div>
@@ -397,6 +445,7 @@ const TEMPLATE = `
   <aside id="airport" class="panel right" hidden></aside>
 </div>
 <div id="addon-dock"></div>
+<style id="addon-dock-order">${DOCK_ORDER_CSS}</style>
 <nav id="quick" aria-label="Quick airports"><span class="qlabel">${ICONS.pin}Airports</span><div class="qchips"></div></nav>
 <div id="legend"></div>
 <div id="perf"></div>
@@ -409,12 +458,12 @@ const TEMPLATE = `
   <h4>Camera</h4>
   <p><kbd>F</kbd> follow · <kbd>C</kbd> chase · <kbd>V</kbd> cockpit · <kbd>T</kbd> tower view · <kbd>O</kbd> cinematic orbit · <kbd>Esc</kbd> release camera / deselect / close</p>
   <h4>View</h4>
-  <p><kbd>/</kbd> search · <kbd>L</kbd> flight labels · <kbd>N</kbd> night preview · <kbd>W</kbd> weather widget · <kbd>?</kbd> this help</p>
+  <p><kbd>/</kbd> search · <kbd>L</kbd> flight labels · <kbd>N</kbd> night preview · <kbd>W</kbd> weather widget · <kbd>Y</kbd> illustrated (ink-outline) mode · <kbd>?</kbd> this help</p>
   <h4>Panels &amp; add-ons</h4>
   <p><kbd>A</kbd> ATC radio · <kbd>B</kbd> traffic explorer · <kbd>D</kbd> diorama · <kbd>G</kbd> ground ops · <kbd>I</kbd> spotter logbook · <kbd>M</kbd> sound on / off · radar scope from its dock button</p>
   <h4>Tour &amp; spotting</h4>
   <p><kbd>K</kbd> cinematic tour · <kbd>J</kbd> runway spotter mode · <kbd>P</kbd> screenshot</p>
   <p>While a tour / spotter runs: <kbd>X</kbd> letterbox · <kbd>→</kbd> next moment / spot · <kbd>←</kbd> previous spot · <kbd>R</kbd> other runway (spotter) · <kbd>Esc</kbd> stop · any click / drag / wheel takes the camera back</p>
   <h4>Data &amp; credits</h4>
-  <p class="dim">Flights: FlightRadar24 via FlightRadarAPI (unofficial; primary, global) merged with adsb.lol (ADS-B, high-rate near your view). Airports: OurAirports + OpenStreetMap. Imagery &amp; maps: Esri, CARTO, NASA GIBS. Weather: Open-Meteo, OpenWeatherMap, RainViewer. Lighting follows FAA/ICAO layouts (ALSF-2 / MALSR, PAPI, TDZ, centreline, edge, taxiway, stop bars). Full list &amp; licences: <a href="https://github.com/somapujith/flightradar/blob/main/ATTRIBUTION.md" target="_blank" rel="noopener noreferrer">ATTRIBUTION.md</a></p>
+  <p class="dim">Flights: FlightRadar24 via FlightRadarAPI (unofficial; primary, global) merged with community ADS-B feeds (adsb.lol, adsb.fi, airplanes.live; high-rate near your view). Live traffic only: the top-bar pills show each source's state (amber = rate-limited or daily quota used up; it resumes automatically). Airports: OurAirports + OpenStreetMap. Imagery &amp; maps: Esri, CARTO, NASA GIBS. Weather: Open-Meteo, OpenWeatherMap, RainViewer. Lighting follows FAA/ICAO layouts (ALSF-2 / MALSR, PAPI, TDZ, centreline, edge, taxiway, stop bars). Full list &amp; licences: <a href="https://github.com/somapujith/flightradar/blob/main/ATTRIBUTION.md" target="_blank" rel="noopener noreferrer">ATTRIBUTION.md</a></p>
 </div></div>`;

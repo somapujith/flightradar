@@ -74,7 +74,7 @@ export class Environment {
     if (base) {
       base.dayAlpha = moon ? 1 - 0.25 * n : 1;
       // night side: readable dimmed ground close up, near-black from space so the lights pop
-      base.nightAlpha = base._styleNight ?? (0.9 - 0.86 * space);
+      base.nightAlpha = base._styleNight ?? (0.9 - 0.62 * space);
     }
     if (nightLights) {
       nightLights.show = lights;

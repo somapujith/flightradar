@@ -32,12 +32,16 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<":
 
 const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><circle cx="12" cy="12" r="4.6" opacity=".5"/><path d="M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2" opacity=".5"/><path class="sw" d="M12 12 18.5 5.5"/><circle cx="15.6" cy="9.4" r="1.3" fill="currentColor" stroke="none"/></svg>`;
 
+const SCAN_DT = 1 / 18; // s between target scans
+
 function loadSettings() {
-  const d = { open: false, min: false, x: null, y: null, size: 360, range: 25, northUp: true, theme: "green", center: "auto", labels: "full", trails: true, sweep: 4.8, follow: false };
+  const d = { open: false, min: false, x: null, y: null, size: 360, range: 25, northUp: true, theme: "green", center: "auto", labels: "full", trails: true, sweep: 4.8, follow: false, moved: false };
   try {
     const s = JSON.parse(localStorage.getItem(LS_KEY) || "{}");
     for (const k of Object.keys(d)) if (s[k] !== undefined && typeof s[k] === typeof d[k]) d[k] = s[k];
-    if (s.x !== undefined) { d.x = s.x; d.y = s.y; }
+    // keep a position the user dragged to; x 394 / no "moved" flag = the old auto default (it sat
+    // exactly where the traffic explorer drawer opens), which is recomputed instead
+    if (Number.isFinite(s.x) && Number.isFinite(s.y) && (s.moved || s.x !== 394)) { d.x = s.x; d.y = s.y; d.moved = true; }
   } catch { /* storage unavailable */ }
   if (!RANGES.includes(d.range)) d.range = 25;
   if (!THEMES[d.theme]) d.theme = "green";
@@ -208,6 +212,8 @@ export class RadarScope {
     const S = this.S = Math.round(clamp(this.s.size, 240, 760));
     this.elBody.style.width = this.elBody.style.height = `${S}px`;
     this.elScope.style.width = this.elScope.style.height = `${S}px`;
+    // pin the panel to the scope's width (tool chips wrap) so it never grows wider than the scope
+    this.el.style.width = `${S + 22}px`;
     this.statKey.S = 0;
     this.clampPos();
   }
@@ -280,23 +286,40 @@ export class RadarScope {
     if (this.el.hidden) return;
     const w = this.el.offsetWidth || this.S + 22, h = this.el.offsetHeight || this.S + 110;
     let { x, y } = this.s;
-    if (x === null || y === null) { x = innerWidth >= 1280 ? 394 : 12; y = innerHeight - h - 96; } // right of the flight card, above the quick bar
-    x = clamp(x, 4 - w * 0.6, innerWidth - w * 0.4);
-    y = clamp(y, 4, innerHeight - 40);
-    this.s.x = Math.round(x); this.s.y = Math.round(y);
-    this.el.style.left = `${this.s.x}px`; this.el.style.top = `${this.s.y}px`;
+    if (x !== null && y !== null) {
+      // user position: may hang partly off-screen, but always keep the header reachable
+      x = clamp(x, 4 - w * 0.6, innerWidth - w * 0.4);
+      y = clamp(y, 4, innerHeight - 40);
+      this.s.x = Math.round(x); this.s.y = Math.round(y);
+    } else ({ x, y } = this.defaultPos(w, h));
+    this.pos = { x: Math.round(x), y: Math.round(y) };
+    this.el.style.left = `${this.pos.x}px`; this.el.style.top = `${this.pos.y}px`;
+  }
+
+  /**
+   * Default spot: bottom-left, in the left HUD column just above the "Layers & time" panel. The
+   * traffic explorer drawer docks to the right of the flight card and the airport / weather column
+   * sits on the right, so this is the one corner neither of them opens into. Fully inside the viewport.
+   */
+  defaultPos(w, h) {
+    const W = innerWidth, H = innerHeight;
+    const r = id => { const el = document.getElementById(id); if (!el || el.hidden) return null; const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 ? b : null; };
+    const ctl = r("controls"), col = r("left-col");
+    const x = ctl?.left ?? col?.left ?? 12;
+    const bottom = ctl ? ctl.top - 10 : H - 104;
+    return { x: clamp(x, 4, Math.max(4, W - w - 4)), y: clamp(bottom - h, 76, Math.max(76, H - h - 4)) };
   }
 
   initDrag(head) {
     let st = null;
     head.addEventListener("pointerdown", e => {
       if (e.button !== 0 || e.target.closest("button")) return;
-      st = { px: e.clientX, py: e.clientY, x: this.s.x, y: this.s.y };
+      st = { px: e.clientX, py: e.clientY, x: this.pos?.x ?? this.s.x ?? 12, y: this.pos?.y ?? this.s.y ?? 76 };
       head.setPointerCapture(e.pointerId);
     });
     head.addEventListener("pointermove", e => {
       if (!st) return;
-      this.s.x = st.x + e.clientX - st.px; this.s.y = st.y + e.clientY - st.py;
+      this.s.x = st.x + e.clientX - st.px; this.s.y = st.y + e.clientY - st.py; this.s.moved = true;
       this.clampPos();
     });
     const end = () => { if (st) { st = null; this.save(); } };
@@ -450,21 +473,52 @@ export class RadarScope {
     const mode = this.R.state?.mode;
     if (mode !== this.lastMode) { this.lastMode = mode; this.tracks.clear(); } // LIVE <-> SIM switch
     this.checkStatic();
-    this.scan(layer.entries, now, sweepD, period);
+    // target scan at ~18 Hz (not every frame) over the in-range candidates only; the sweep wedge
+    // covered since the previous scan is accumulated so no blip is skipped
+    this.scanAcc = (this.scanAcc || 0) + sweepD;
+    if (this.scanFrom === undefined) this.scanFrom = this.swPrev;
+    if (now - (this.lastScanT || 0) >= SCAN_DT || this.scanAcc >= TAU || now < this.lastScanT) {
+      this.lastScanT = now;
+      this.scan(this.candidates(layer.entries, now), layer.entries, now, this.scanFrom, Math.min(TAU, this.scanAcc), period);
+      this.scanFrom = this.sw; this.scanAcc = 0;
+    }
     this.draw(now, period);
     if (tms - this.lastFoot > 500) { this.lastFoot = tms; this.updateFoot(); if (this.mouse) this.updateHover(); }
   }
 
-  scan(entries, now, sweepD, period) {
+  /** Entries within range (+ margin) of the scope centre; full pass over all aircraft at most once a second. */
+  candidates(entries, now) {
+    const c = this.cand || (this.cand = { t: -1e9, lat: NaN, lon: NaN, range: 0, margin: 0, entries: null, list: [] });
+    const range = this.s.range;
+    const moved = Math.hypot((this.cLat - c.lat) * 60, (this.cLon - c.lon) * 60 * Math.cos(this.cLat * D2R));
+    if (now - c.t < 1 && now >= c.t && c.range === range && c.entries === entries && moved < c.margin * 0.5) return c.list;
+    c.t = now; c.lat = this.cLat; c.lon = this.cLon; c.range = range; c.entries = entries;
+    c.margin = Math.max(2, range * 0.15); // NM: far more than anything flies in a second
+    const R = range + c.margin, lat0 = this.cLat, lon0 = this.cLon;
+    const kx = 60 * Math.cos(lat0 * D2R), latSpan = R / 60, lonSpan = R / Math.max(0.5, kx);
+    const list = c.list; list.length = 0;
+    for (const e of entries.values()) {
+      if (e.lat === undefined) continue;
+      const dLat = e.lat - lat0;
+      if (dLat > latSpan || dLat < -latSpan) continue;
+      let dLon = e.lon - lon0;
+      if (dLon > 180) dLon -= 360; else if (dLon < -180) dLon += 360;
+      if (dLon > lonSpan || dLon < -lonSpan) continue;
+      list.push(e);
+    }
+    return list;
+  }
+
+  scan(list, entries, now, from, sweepD, period) {
     const range = this.s.range;
     const lat0 = this.cLat, lon0 = this.cLon;
     const kx = 60 * Math.cos(lat0 * D2R), ky = 60;
     const latSpan = range / ky * 1.03, lonSpan = range / Math.max(0.5, kx) * 1.03;
     const R2 = range * range * 1.0;
     const rr = this.rot * D2R, cr = Math.cos(rr), sr = Math.sin(rr);
-    const p = this.swPrev, stale = period * 1.3;
-    for (const e of entries.values()) {
-      if (e.lat === undefined) continue;
+    const p = from, stale = period * 1.3;
+    for (const e of list) {
+      if (e.lat === undefined || entries.get(e.ac?.id) !== e) continue; // removed since the candidate pass
       const dLat = e.lat - lat0;
       if (dLat > latSpan || dLat < -latSpan) continue;
       let dLon = e.lon - lon0;
