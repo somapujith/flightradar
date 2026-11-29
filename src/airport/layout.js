@@ -105,16 +105,14 @@ function buildSynthetic(ap, lay) {
   const exitXs = [60];
   for (let x = 650; x < Lr - 500; x += big ? 600 : 900) exitXs.push(x);
   exitXs.push(Lr - 60);
-  const parallel = exitXs.map(x => P(x, Yt));
-  lay.taxiways.push({ pts: parallel, w: 23, ref: "A" });
-  g.addWay(exitXs.map(x => `t${x}`), parallel, "twy");
-  exitXs.forEach((x, i) => {
+  const addExit = (x, ref) => {
     const pts = [P(x, 0), P(x, Yt * 0.55), P(x, Yt)];
-    lay.taxiways.push({ pts, w: 23, ref: `A${i + 1}` });
+    lay.taxiways.push({ pts, w: 23, ref });
     g.addWay([`r${x}`, `h${x}`, `t${x}`], pts, "twy");
     g.nodes[g.keyMap.get(`r${x}`)].rwy = true;
     lay.holds.push({ x: P(x, Yt * 0.42)[0], y: P(x, Yt * 0.42)[1], cat: "" });
-  });
+  };
+  exitXs.forEach((x, i) => addExit(x, `A${i + 1}`));
   // apron + stands + terminal
   // apron/terminal span: the longest stretch abeam the runway that no other runway strip crosses
   let x0 = Lr * 0.2, x1 = Lr * 0.8;
@@ -144,13 +142,31 @@ function buildSynthetic(ap, lay) {
   const laneKeys = [`l${x0}`, ...laneXs.map(x => `l${x}`), `l${x1}`];
   lay.taxiways.push({ pts: lanePts, w: 18, ref: "", lane: true });
   g.addWay(laneKeys, lanePts, "lane");
-  // connect lane ends + middle to the parallel taxiway
-  for (const [xl, key] of [[x0 + 30, laneKeys[0]], [x1 - 30, laneKeys.at(-1)]]) {
-    const xt = exitXs.reduce((b, x) => (Math.abs(x - xl) < Math.abs(b - xl) ? x : b), exitXs[0]);
-    const pts = [P(xl, laneY), P(xl, Yt + s * 40), P(xt, Yt)];
+  // connect the lane ends to the parallel taxiway with perpendicular connectors that join it at
+  // their own x (own node on the parallel way), so no route needs a U-turn at a distant exit node.
+  // (No mid-apron connector: stand access nodes must stay plain lane nodes for pushback geometry.)
+  const connectors = [[x0 + 30, laneKeys[0]], [x1 - 30, laneKeys.at(-1)]];
+  const parXs = [...exitXs];
+  for (const [xl, key] of connectors) {
+    // an exit node within 80 m is reused (a second node a few metres from it would make back-to-back
+    // 90-degree turns that the sim's corner fillets can't follow); the connector then jogs over to it
+    const near = exitXs.reduce((b, x) => (Math.abs(x - xl) < Math.abs(b - xl) ? x : b), exitXs[0]);
+    const xt = Math.abs(near - xl) < 80 ? near : xl;
+    if (xt === xl && !parXs.includes(xl)) {
+      parXs.push(xl);
+      // matching runway exit: every parallel-taxiway node is a proper runway junction, so the sim's
+      // exit picker never cuts across the grass toward a connector node
+      addExit(xl, `B${parXs.length - exitXs.length}`);
+    }
+    const pts = [P(xl, laneY), P(xt, Yt + s * 40), P(xt, Yt)];
     lay.taxiways.push({ pts, w: 20, ref: "" });
     g.addWay([key, `c${xl}`, `t${xt}`], pts, "twy");
   }
+  // parallel taxiway through every exit + connector node, ordered along the runway
+  parXs.sort((a, b) => a - b);
+  const parallel = parXs.map(x => P(x, Yt));
+  lay.taxiways.push({ pts: parallel, w: 23, ref: "A" });
+  g.addWay(parXs.map(x => `t${x}`), parallel, "twy");
   const rwHdg = Math.atan2(rw.u[0], rw.u[1]) * 180 / Math.PI;
   const standHdg = ((rwHdg + (s > 0 ? -90 : 90)) + 360) % 360; // nose toward terminal (left of LE->HE)
   laneXs.forEach((x, i) => {
