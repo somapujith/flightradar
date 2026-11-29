@@ -62,6 +62,138 @@ async function latestTime(layer) {
   return iso(end - 40 * 60e3);
 }
 
+// ---------------------------------------------------------------- tile compositing
+// The per-pixel IR -> cloud conversion (65k px per disk per tile, in bursts of up to 8 tiles) runs in
+// two small inline workers on OffscreenCanvas and comes back as an ImageBitmap. Without Worker /
+// OffscreenCanvas / createImageBitmap, or once a worker failed, the same code runs on the main thread.
+// compositeInto() only uses its arguments, so its source is also the worker's copy.
+function compositeInto(D, srcs, sLons, x, y, level, K) {
+  const ALPHA = K.ALPHA_LUT, SHADE = K.SHADE_LUT, COLD = K.SHADE_COLD, FULL = K.DISK_FULL, EDGE = K.DISK_EDGE;
+  const n = 1 << level;
+  const lon0 = -180 + (x / n) * 360, dLon = 360 / n / 256;
+  // per-row cos(latitude) of a WebMercator tile, per-column cos(longitude offset)
+  const cosLat = new Float32Array(256), cosDl = new Float32Array(256);
+  for (let r = 0; r < 256; r++) {
+    const m = Math.PI * (1 - (2 * (y + (r + 0.5) / 256)) / n);
+    cosLat[r] = Math.cos(Math.atan(Math.sinh(m)));
+  }
+  for (let k = 0; k < srcs.length; k++) {
+    const src = srcs[k], sLon = sLons[k];
+    // view-angle weight per pixel: fade the oblique limb of each disk (too cold-looking, smeared)
+    for (let c = 0; c < 256; c++) cosDl[c] = Math.cos((lon0 + (c + 0.5) * dLon - sLon) * Math.PI / 180);
+    for (let i = 0, p = 0; i < 65536; i++, p += 4) {
+      if (src[p + 3] < 8) continue;
+      const cg = cosLat[i >> 8] * cosDl[i & 255]; // cos of great-circle angle from the sub-satellite point
+      if (cg < EDGE) continue; // > ~72° from the sub-satellite point
+      // wide, eased feather (~42° -> 72°): the disks end without a visible line, and the area no
+      // geostationary disk here covers (Europe/Africa/W Asia: GIBS has no Meteosat) fades out
+      // gradually instead of stopping at a straight front
+      let f = 1;
+      if (cg < FULL) { const t = (cg - EDGE) / (FULL - EDGE); f = t * t * (3 - 2 * t); }
+      const wv = f * f;
+      const r = src[p], g = src[p + 1], b = src[p + 2];
+      let a, v;
+      if (Math.abs(r - g) < 7 && Math.abs(g - b) < 7) { a = ALPHA[g]; v = SHADE[g]; }
+      else { a = 255; v = COLD; } // colour-enhanced = very cold cloud tops
+      a = Math.round(a * wv);
+      if (a > D[p + 3]) {
+        // continuous tone ramp (the old +16 step at a > 230 drew contour bands in thick cloud)
+        D[p] = v; D[p + 1] = v + 3; D[p + 2] = v + 8 > 255 ? 255 : v + 8; D[p + 3] = a;
+      }
+    }
+  }
+}
+const LUTS = { ALPHA_LUT, SHADE_LUT, SHADE_COLD, DISK_FULL, DISK_EDGE };
+
+// worker body: {init: LUTS} once, then {id, imgs: ImageBitmap[], lons, x, y, level} -> {id, bmp}.
+// A plain string (with compositeInto bound to a fixed name) so minification cannot break it.
+const WORKER_MAIN = [
+  "let K = null, cv = null, cx = null;",
+  "self.onmessage = ev => {",
+  "  const d = ev.data;",
+  "  if (d.init) { K = d.init; return; }",
+  "  try {",
+  "    if (!cv) { cv = new OffscreenCanvas(256, 256); cx = cv.getContext('2d', { willReadFrequently: true }); }",
+  "    const srcs = d.imgs.map(img => { cx.clearRect(0, 0, 256, 256); cx.drawImage(img, 0, 0, 256, 256); if (img.close) img.close(); return cx.getImageData(0, 0, 256, 256).data; });",
+  "    const out = new ImageData(256, 256);",
+  "    compositeInto(out.data, srcs, d.lons, d.x, d.y, d.level, K);",
+  "    const oc = new OffscreenCanvas(256, 256);",
+  "    oc.getContext('2d').putImageData(out, 0, 0);",
+  "    const bmp = oc.transferToImageBitmap();",
+  "    self.postMessage({ id: d.id, bmp }, [bmp]);",
+  "  } catch (e) { self.postMessage({ id: d.id, err: String((e && e.message) || e) }); }",
+  "};",
+].join("\n");
+
+let work = null, wctx = null;
+function compositeMain(list, x, y, level) {
+  if (!work) { work = document.createElement("canvas"); work.width = work.height = 256; wctx = work.getContext("2d", { willReadFrequently: true }); }
+  const srcs = list.map(({ img }) => {
+    wctx.clearRect(0, 0, 256, 256);
+    wctx.drawImage(img, 0, 0, 256, 256);
+    img.close?.();
+    return wctx.getImageData(0, 0, 256, 256).data;
+  });
+  const out = document.createElement("canvas");
+  out.width = out.height = 256;
+  const octx = out.getContext("2d");
+  const dst = octx.createImageData(256, 256);
+  compositeInto(dst.data, srcs, list.map(e => e.s.lon), x, y, level, LUTS);
+  octx.putImageData(dst, 0, 0);
+  return out;
+}
+
+const compositor = {
+  workers: null, next: 0, seq: 0, jobs: new Map(), broken: false, done: 0, mainDone: 0,
+  available() {
+    return !this.broken && typeof Worker === "function" && typeof OffscreenCanvas === "function" && typeof createImageBitmap === "function";
+  },
+  start() {
+    if (this.workers) return this.workers.length > 0;
+    this.workers = [];
+    try {
+      const src = `const compositeInto = (${compositeInto.toString()});\n${WORKER_MAIN}\n`;
+      const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+      for (let i = 0; i < 2; i++) {
+        const w = new Worker(url, { name: "aeroscope-clouds" });
+        w.onmessage = ev => this.finish(ev.data);
+        w.onerror = ev => { ev.preventDefault?.(); this.fail(ev.message || "worker error"); };
+        w.postMessage({ init: LUTS });
+        this.workers.push(w);
+      }
+    } catch (e) { console.debug("[weather] cloud worker unavailable:", e.message); this.workers = []; this.broken = true; }
+    return this.workers.length > 0;
+  },
+  finish({ id, bmp, err }) {
+    const j = this.jobs.get(id);
+    if (!j) return;
+    this.jobs.delete(id);
+    if (err) { console.debug("[weather] cloud tile:", err); j.ok(emptyTile()); } else { this.done++; j.ok(bmp); }
+  },
+  fail(msg) {
+    // a worker died: stop using workers (later tiles composite on the main thread); the bitmaps of
+    // its in-flight jobs were transferred away, so those few tiles stay empty until the next refresh
+    console.debug("[weather] cloud worker failed, compositing on the main thread:", msg);
+    this.broken = true;
+    for (const w of this.workers || []) w.terminate();
+    this.workers = [];
+    const jobs = [...this.jobs.values()];
+    this.jobs.clear();
+    for (const j of jobs) j.ok(emptyTile());
+  },
+  run(list, x, y, level) {
+    const bitmaps = typeof ImageBitmap === "function" && list.every(e => e.img instanceof ImageBitmap);
+    if (!bitmaps || !this.available() || !this.start()) { this.mainDone++; return Promise.resolve(compositeMain(list, x, y, level)); }
+    return new Promise(ok => {
+      const id = ++this.seq;
+      this.jobs.set(id, { ok });
+      const imgs = list.map(e => e.img);
+      this.workers[this.next++ % this.workers.length].postMessage({ id, imgs, lons: list.map(e => e.s.lon), x, y, level }, imgs);
+    });
+  },
+};
+if (typeof window !== "undefined") window.__cloudCompositor = compositor; // debug / perf handle
+
 /** Imagery provider compositing several geostationary IR disks into white alpha clouds. */
 class GeoIRProvider {
   constructor(times) {
@@ -92,15 +224,16 @@ class GeoIRProvider {
     const sats = SATS.filter(s => this.times[s.id] && tileSeen(x, y, level, s.lon));
     if (!sats.length) return Promise.resolve(emptyTile());
     this.inflight++;
+    // ImageBitmaps decode off the main thread and can be transferred to the compositing worker
+    const bitmaps = compositor.available();
     const loads = sats.map(s =>
-      Cesium.Resource.fetchImage({ url: `${GIBS}/${s.id}/default/${this.times[s.id]}/GoogleMapsCompatible_Level6/${level}/${y}/${x}.png`, preferImageBitmap: false })
+      Cesium.Resource.fetchImage({ url: `${GIBS}/${s.id}/default/${this.times[s.id]}/GoogleMapsCompatible_Level6/${level}/${y}/${x}.png`, preferImageBitmap: bitmaps })
         .then(img => ({ img, s }), () => null));
     return Promise.all(loads).then(res => {
-      this.inflight--;
       const imgs = res.filter(Boolean);
-      if (!imgs.length) { this.failures++; return emptyTile(); }
+      if (!imgs.length) { this.inflight--; this.failures++; return emptyTile(); }
       this.ok++;
-      return composite(imgs, x, y, level);
+      return compositor.run(imgs, x, y, level).then(out => { this.inflight--; return out; }, err => { this.inflight--; throw err; });
     }, err => { this.inflight--; throw err; });
   }
 }
@@ -127,61 +260,6 @@ function emptyTile() {
   return _empty;
 }
 
-const work = document.createElement("canvas");
-work.width = work.height = 256;
-const wctx = work.getContext("2d", { willReadFrequently: true });
-
-// per-row latitude of a WebMercator tile (deg)
-function rowLats(y, level) {
-  const n = 1 << level, out = new Float32Array(256);
-  for (let r = 0; r < 256; r++) {
-    const m = Math.PI * (1 - (2 * (y + (r + 0.5) / 256)) / n);
-    out[r] = Math.atan(Math.sinh(m)) * 180 / Math.PI;
-  }
-  return out;
-}
-
-function composite(list, x, y, level) {
-  const n = 1 << level;
-  const lats = rowLats(y, level);
-  const lon0 = -180 + (x / n) * 360, dLon = 360 / n / 256;
-  const out = document.createElement("canvas");
-  out.width = out.height = 256;
-  const octx = out.getContext("2d");
-  const dst = octx.createImageData(256, 256);
-  const D = dst.data;
-  for (const { img, s } of list) {
-    wctx.clearRect(0, 0, 256, 256);
-    wctx.drawImage(img, 0, 0, 256, 256);
-    const src = wctx.getImageData(0, 0, 256, 256).data;
-    // view-angle weight per pixel: fade the oblique limb of each disk (too cold-looking, smeared)
-    const cosLat = new Float32Array(256);
-    for (let r = 0; r < 256; r++) cosLat[r] = Math.cos(lats[r] * Math.PI / 180);
-    const cosDl = new Float32Array(256);
-    for (let c = 0; c < 256; c++) cosDl[c] = Math.cos((lon0 + (c + 0.5) * dLon - s.lon) * Math.PI / 180);
-    for (let i = 0, p = 0; i < 65536; i++, p += 4) {
-      if (src[p + 3] < 8) continue;
-      const cg = cosLat[i >> 8] * cosDl[i & 255]; // cos of great-circle angle from the sub-satellite point
-      if (cg < DISK_EDGE) continue; // > ~72° from the sub-satellite point
-      // wide, eased feather (~42° -> 72°): the disks end without a visible line, and the area no
-      // geostationary disk here covers (Europe/Africa/W Asia: GIBS has no Meteosat) fades out
-      // gradually instead of stopping at a straight front
-      const f = cg >= DISK_FULL ? 1 : smooth(DISK_EDGE, DISK_FULL, cg);
-      const wv = f * f;
-      const r = src[p], g = src[p + 1], b = src[p + 2];
-      let a, v;
-      if (Math.abs(r - g) < 7 && Math.abs(g - b) < 7) { a = ALPHA_LUT[g]; v = SHADE_LUT[g]; }
-      else { a = 255; v = SHADE_COLD; } // colour-enhanced = very cold cloud tops
-      a = Math.round(a * wv);
-      if (a > D[p + 3]) {
-        // continuous tone ramp (the old +16 step at a > 230 drew contour bands in thick cloud)
-        D[p] = v; D[p + 1] = v + 3; D[p + 2] = Math.min(255, v + 8); D[p + 3] = a;
-      }
-    }
-  }
-  octx.putImageData(dst, 0, 0);
-  return out;
-}
 
 export class GlobalLayers {
   constructor(viewer) {

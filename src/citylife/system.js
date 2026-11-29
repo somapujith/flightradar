@@ -15,6 +15,10 @@ const D2R = Math.PI / 180;
 export const CFG = {
   halfKm: 6, activeDist: 25000, activeCamH: 25000, maxVehicles: 800, boxCap: 6144,
   drawDist: 16000, lightDist: 11000, trainLightCap: 700,
+  // LOD: camera height above the airport plane (m) -> simulate/draw every Nth frame (dt accumulates)
+  lod: [[1500, 1], [4000, 2], [Infinity, 3]],
+  // glows farther than this from the camera only follow their vehicle every 3rd frame (sub-pixel lag)
+  lightNear: 3000,
 };
 
 // countries driving on the left
@@ -42,6 +46,8 @@ export class CityLife {
     this._c = new Cartesian3();
     this._k = new Color();
     this.trainLights = new Float32Array(CFG.trainLightCap * 4);
+    this.frameN = 0;
+    this.acc = 0;
     this.glow = glowTexture();
     this.root.show = this.enabled;
     this.scene.preUpdate.addEventListener(() => {
@@ -200,6 +206,14 @@ export class CityLife {
 
   // ---------------------------------------------------------------- per frame
   update(w, dt) {
+    // far camera: cars are a few px long, so step + rewrite the instance buffer at a lower rate
+    const camE = Matrix4.multiplyByPoint(w.frame.fixedToEnu, this.scene.camera.positionWC, this._cam);
+    let every = 1;
+    for (let i = 0; i < CFG.lod.length; i++) if (camE.z < CFG.lod[i][0]) { every = CFG.lod[i][1]; break; }
+    this.acc = Math.min(1.2, this.acc + dt);
+    if (++this.frameN % every !== 0 && w.drawn) return;
+    dt = this.acc; this.acc = 0;
+    w.drawn = true;
     const t = this.clockSeconds();
     const hour = this.localHour(w.ap);
     const night = this.R.ctx?.env?.night ?? 0;
@@ -212,7 +226,6 @@ export class CityLife {
     tr.step(dt, t);
     const q1 = performance.now();
     tr.pose();
-    const camE = Matrix4.multiplyByPoint(w.frame.fixedToEnu, this.scene.camera.positionWC, this._cam);
     const mesh = w.mesh;
     mesh.begin();
     tr.draw(mesh, camE.x, camE.y, CFG.drawDist);
@@ -228,44 +241,62 @@ export class CityLife {
     s.vehicles = tr.active; s.target = tr.target; s.trains = w.trains.count; s.boxes = mesh.count; s.hour = +hour.toFixed(2);
   }
 
+  /** Night glows. Every vehicle owns two fixed billboard slots (2*idx, 2*idx+1) and train lights use
+   *  the slots after them, so a billboard is only rewritten when its own light moved or changed
+   *  (Cesium re-uploads dirty billboards only); far glows follow at 1/3 rate. */
   updateLights(w, night, camE) {
     const on = night > 0.12;
     w.lightsOn = on;
     w.lights.show = on;
+    const bbs = w.bbs;
+    const last = w.lightPos || (w.lightPos = new Float64Array(bbs.length * 3));
+    const vis = w.lightVis || (w.lightVis = new Uint8Array(bbs.length));
     if (!on) {
-      if (w.used) { for (let i = 0; i < w.used; i++) w.bbs[i].show = false; w.used = 0; }
+      if (w.used) { for (let i = 0; i < bbs.length; i++) if (vis[i]) { vis[i] = 0; bbs[i].show = false; } w.used = 0; }
       return;
     }
-    const M = w.frame.enuToFixed, P = this._p, C = this._c, bbs = w.bbs;
+    const M = w.frame.enuToFixed, P = this._p, C = this._c, K = this._k;
     const a = Math.min(1, (night - 0.12) / 0.3);
-    let n = 0;
-    const ld2 = CFG.lightDist * CFG.lightDist;
-    const put = (x, y, z, r, g, b, al, sc) => {
-      const bb = bbs[n++];
-      P.x = x; P.y = y; P.z = z;
-      bb.position = Matrix4.multiplyByPoint(M, P, C);
+    const ld2 = CFG.lightDist * CFG.lightDist, nd2 = CFG.lightNear * CFG.lightNear;
+    const phase = this.frameN % 3;
+    let lit = 0;
+    const put = (i, x, y, z, r, g, b, al, sc, near) => {
+      const bb = bbs[i];
+      lit++;
+      const j = i * 3, fresh = !vis[i];
+      const dx = x - last[j], dy = y - last[j + 1], dz = z - last[j + 2];
+      if (fresh || ((near || (i % 3) === phase) && dx * dx + dy * dy + dz * dz > 0.0004)) {
+        last[j] = x; last[j + 1] = y; last[j + 2] = z;
+        P.x = x; P.y = y; P.z = z;
+        bb.position = Matrix4.multiplyByPoint(M, P, C);
+      }
       const col = bb.color;
-      if (col.red !== r || col.green !== g || col.blue !== b || col.alpha !== al) { const k = this._k; k.red = r; k.green = g; k.blue = b; k.alpha = al; bb.color = k; }
+      if (col.red !== r || col.green !== g || col.blue !== b || col.alpha !== al) { K.red = r; K.green = g; K.blue = b; K.alpha = al; bb.color = K; }
       if (bb.scale !== sc) bb.scale = sc;
-      if (!bb.show) bb.show = true;
+      if (fresh) { vis[i] = 1; bb.show = true; }
     };
-    for (const o of w.traffic.v) {
-      if (!o.on || o.hidden) continue;
-      const dx = o.x - camE.x, dy = o.y - camE.y;
-      if (dx * dx + dy * dy > ld2) continue;
-      const h = o.len * 0.5 + 0.3;
-      put(o.x + o.fx * h, o.y + o.fy * h, o.z + 0.7, 1, 0.96, 0.84, 0.95 * a, 0.13);
-      put(o.x - o.fx * h, o.y - o.fy * h, o.z + 0.8, 1, 0.12, 0.08, (o.braking ? 1 : 0.75) * a, o.braking ? 0.12 : 0.09);
+    const off = i => { if (vis[i]) { vis[i] = 0; bbs[i].show = false; } };
+    const vs = w.traffic.v;
+    for (let k = 0; k < vs.length; k++) {
+      const o = vs[k], i = o.idx * 2;
+      const dx = o.x - camE.x, dy = o.y - camE.y, d2 = dx * dx + dy * dy;
+      if (!o.on || o.hidden || d2 > ld2) { off(i); off(i + 1); continue; }
+      const h = o.len * 0.5 + 0.3, near = d2 < nd2;
+      put(i, o.x + o.fx * h, o.y + o.fy * h, o.z + 0.7, 1, 0.96, 0.84, 0.95 * a, 0.13, near);
+      put(i + 1, o.x - o.fx * h, o.y - o.fy * h, o.z + 0.8, 1, 0.12, 0.08, (o.braking ? 1 : 0.75) * a, o.braking ? 0.12 : 0.09, near);
     }
-    const L = this.trainLights;
-    for (let i = 0; i < w.trains.nLights && n < bbs.length; i++) {
-      const k = L[i * 4 + 3];
-      if (k === 0) put(L[i * 4], L[i * 4 + 1], L[i * 4 + 2], 1, 0.97, 0.88, a, 0.2);
-      else if (k === 1) put(L[i * 4], L[i * 4 + 1], L[i * 4 + 2], 1, 0.15, 0.1, 0.8 * a, 0.12);
-      else put(L[i * 4], L[i * 4 + 1], L[i * 4 + 2], 1, 0.84, 0.55, 0.5 * a, 0.3);
+    const L = this.trainLights, t0 = vs.length * 2;
+    const nT = Math.min(w.trains.nLights, bbs.length - t0);
+    for (let q = 0; q < nT; q++) {
+      const k = L[q * 4 + 3], x = L[q * 4], y = L[q * 4 + 1], z = L[q * 4 + 2];
+      const dx = x - camE.x, dy = y - camE.y, near = dx * dx + dy * dy < nd2;
+      if (k === 0) put(t0 + q, x, y, z, 1, 0.97, 0.88, a, 0.2, near);
+      else if (k === 1) put(t0 + q, x, y, z, 1, 0.15, 0.1, 0.8 * a, 0.12, near);
+      else put(t0 + q, x, y, z, 1, 0.84, 0.55, 0.5 * a, 0.3, near);
     }
-    for (let i = n; i < w.used; i++) bbs[i].show = false;
-    w.used = n;
-    this.stats.lights = n;
+    for (let i = t0 + nT; i < t0 + (w.usedT || 0); i++) off(i);
+    w.usedT = nT;
+    w.used = lit;
+    this.stats.lights = lit;
   }
 }

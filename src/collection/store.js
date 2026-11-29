@@ -42,14 +42,44 @@ export function migrate(doc) {
 export function load() {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    return raw ? migrate(JSON.parse(raw)) : emptyBook();
+    return raw ? migrate(unpack(JSON.parse(raw))) : emptyBook();
   } catch { return emptyBook(); }
 }
 
+/** Serialise for localStorage. regs (up to 6000 records, ~85% of the document) are stored as
+ *  positional rows instead of keyed objects, roughly halving the payload and stringify time. */
 export function save(book) {
   trim(book);
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(book)); return true; }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(pack(book))); return true; }
   catch { return false; }
+}
+
+// packed reg row: [reg, t, al, cs, n, first, last - first, ap, live, extra?]
+const REG_KEYS = new Set(["t", "al", "cs", "n", "first", "last", "ap", "live"]);
+function pack(book) {
+  const rows = [];
+  for (const reg in book.regs) {
+    const r = book.regs[reg];
+    if (!r) continue;
+    const first = r.first || 0;
+    const row = [reg, r.t || "", r.al || "", r.cs || "", r.n || 0, first, (r.last || first) - first, r.ap || "", r.live ? 1 : 0];
+    let extra = null;
+    for (const k in r) if (!REG_KEYS.has(k) && r[k] != null) (extra ||= {})[k] = r[k];
+    if (extra) row.push(extra);
+    rows.push(row);
+  }
+  return { ...book, regs: {}, regsPacked: rows };
+}
+function unpack(doc) {
+  if (!doc || !Array.isArray(doc.regsPacked)) return doc;
+  const regs = {};
+  for (const row of doc.regsPacked) {
+    if (!Array.isArray(row) || typeof row[0] !== "string") continue;
+    const [reg, t, al, cs, n, first, dl, ap, live, extra] = row;
+    regs[reg] = { t, al, cs, n, first, ap: ap || null, last: first + (dl || 0), live, ...(extra && typeof extra === "object" ? extra : {}) };
+  }
+  const { regsPacked, ...rest } = doc;
+  return { ...rest, regs: { ...(doc.regs || {}), ...regs } };
 }
 
 function trim(book) {

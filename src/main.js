@@ -40,7 +40,7 @@ async function boot() {
     onFocus: ap => onFocusAirport(ap),
     busy: () => !!camCtl.blend, // camera-mode transition in progress: defer airport builds / focus
     onLayout: (ap, lay, osm) => { if (osm) sim.onLayout(ap.icao, lay); },
-    onStatus: msg => hud.toast(msg, 3500, "osm"), // one updating toast, not one per airport
+    onStatus: () => {}, // build stats are developer detail: no toast for users
   });
   Object.assign(ctx, { airports, fleet, heights, env, layoutStore, sim, live, layer, camCtl, apMgr });
   SRC.sim.push(sim); SRC.live.push(live); SRC.both.push(live, sim);

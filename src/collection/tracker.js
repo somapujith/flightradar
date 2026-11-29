@@ -6,6 +6,11 @@ import { load, save, emptyBook, mergeInto, exportJson } from "./store.js";
 import { ACHIEVEMENTS, EGGS, XP, levelOf, continentOf, isHeavyType, isCargo } from "./catalog.js";
 
 const SPOT_R2 = 3000 * 3000, CLOSE_R2 = 400 * 400;
+// The 1 Hz spot check only looks at a short candidate list (aircraft within model range of the camera,
+// drawn as models, selected or golden); the full fleet is swept every SWEEP_MS or as soon as the
+// camera has moved SWEEP_MOVE since the last sweep. Saves are batched (SAVE_MS, idle callback).
+const CAND_R2 = 80000 * 80000, SWEEP_MS = 5000, SWEEP_MOVE2 = 5000 * 5000, HIST_MS = 10000, SAVE_MS = 30000;
+const idle = (fn, timeout) => (typeof requestIdleCallback === "function" ? requestIdleCallback(fn, { timeout }) : setTimeout(fn, 1));
 
 export class Logbook {
   constructor(R) {
@@ -22,9 +27,13 @@ export class Logbook {
     this.lastSel = null; this.selDetailsSeen = null;
     this.lastFocus = null;
     this.goldChance = 1 / 140;
+    this.cands = [];                // ids worth checking at 1 Hz (refreshed by sweep())
+    this.sweepT = 0; this.sweepPos = null;
+    this.saveQueued = false;
     this.timer = setInterval(() => this.tick(), 1000);
     const flush = () => { if (this.dirty) this.flush(); };
     window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
     // events from the main app's add-on API when available (polling below covers older builds)
     const api = R.api;
@@ -71,31 +80,60 @@ export class Logbook {
       this.lastSel = sel;
       if (sel) { B.stats.selects++; this.touch(); }
     }
-    if (now - this.histT > 10000) this.buildHist(layer.entries);
-    for (const [id, e] of layer.entries) {
-      const m = e.ac?.meta;
-      if (!m) continue;
-      if (m.sq === "7700" || m.sq === "7600") {
-        const f = m.sq === "7700" ? "sq7700" : "sq7600";
-        if (!B.flags[f]) this.flag(f, `${m.cs || m.fl || id} squawking ${m.sq}`);
-      }
+    const entries = layer.entries;
+    if (force || now - this.sweepT > SWEEP_MS || this.camMoved()) this.sweep(entries, now, sel);
+    for (const id of this.cands) {
+      const e = entries.get(id);
+      if (!e?.ac?.meta) continue;
       if (e.model && this.goldIds.has(id)) this.paintGold(e);
       if (this.session.has(id)) continue;
       const close = !!e.model || e.d2 < SPOT_R2 || id === sel;
       if (close) this.spot(id, e, id === sel);
     }
+    if (sel != null && !this.session.has(sel)) { const e = entries.get(sel); if (e?.ac?.meta) this.spot(sel, e, true); }
     // richer details (registration / photo) once the main app fetched them for the selection
     const d = st.selectedDetails;
     if (sel && d && d !== this.selDetailsSeen) { this.selDetailsSeen = d; this.enrich(sel, d); }
     if (new Date().getHours() === 0 && new Date().getMinutes() === 0) this.egg("midnight");
     this.evaluate();
-    if (this.dirty && (force || now - this.lastSave > 5000)) this.flush();
+    if (this.dirty && now - this.lastSave > SAVE_MS) this.queueSave();
   }
 
-  buildHist(entries) {
-    const h = new Map(); let n = 0;
-    for (const e of entries.values()) { const t = e.ac?.meta?.type; if (t) { h.set(t, (h.get(t) || 0) + 1); n++; } }
-    this.hist = h; this.histN = n; this.histT = Date.now();
+  camPos() { return this.R.viewer?.camera?.positionWC || null; }
+  camMoved() {
+    const p = this.camPos(), q = this.sweepPos;
+    if (!p || !q) return !q;
+    const dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+    return dx * dx + dy * dy + dz * dz > SWEEP_MOVE2;
+  }
+
+  /** Full-fleet pass: emergency squawks, type histogram (every HIST_MS) and the candidate list. */
+  sweep(entries, now, sel) {
+    const B = this.book, cands = this.cands;
+    const p = this.camPos();
+    this.sweepT = now; this.sweepPos = p ? { x: p.x, y: p.y, z: p.z } : null;
+    cands.length = 0;
+    const wantSq = !B.flags.sq7700 || !B.flags.sq7600;
+    const hist = now - this.histT > HIST_MS ? new Map() : null;
+    let hn = 0;
+    for (const [id, e] of entries) {
+      const m = e.ac?.meta;
+      if (!m) continue;
+      if (wantSq && (m.sq === "7700" || m.sq === "7600")) {
+        const f = m.sq === "7700" ? "sq7700" : "sq7600";
+        if (!B.flags[f]) this.flag(f, `${m.cs || m.fl || id} squawking ${m.sq}`);
+      }
+      if (hist && m.type) { hist.set(m.type, (hist.get(m.type) || 0) + 1); hn++; }
+      if (e.model || e.d2 < CAND_R2 || id === sel || this.goldIds.has(id)) cands.push(id);
+    }
+    if (hist) { this.hist = hist; this.histN = hn; this.histT = now; }
+  }
+
+  /** Persist on the next idle period, so stringify + the localStorage write stay off busy frames. */
+  queueSave() {
+    if (this.saveQueued) return;
+    this.saveQueued = true;
+    idle(() => { this.saveQueued = false; if (this.dirty) this.flush(); }, 5000);
   }
 
   nearestAirport(lat, lon) {

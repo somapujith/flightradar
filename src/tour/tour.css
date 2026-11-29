@@ -110,12 +110,55 @@ body.tour-lb .tr-spot { top: calc(var(--lbh) + 12px); }
 #tour-dock > button:hover, #tour-dock > button.on { color: var(--accent, #5ee7ff); border-color: rgba(94, 231, 255, 0.55); }
 .tour-dock-btn.on { box-shadow: 0 0 14px rgba(94, 231, 255, 0.35); }
 
+/* drone cam lower third (bottom centre, between the HUD columns) */
+.tr-drone { position: absolute; left: 50%; bottom: 26px; transform: translate(-50%, 8px); width: min(560px, calc(100vw - 32px)); box-sizing: border-box; padding: 9px 10px 9px 16px; border-radius: 14px;
+  background: var(--bg, rgba(9, 13, 20, 0.72)); border: 1px solid var(--line, rgba(140, 170, 210, 0.16)); backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); opacity: 0; visibility: hidden; transition: opacity 0.4s, transform 0.4s, bottom 0.95s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s 0.4s; }
+.tr-drone::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: linear-gradient(180deg, var(--accent, #5ee7ff), var(--accent2, #ffd166)); }
+.tr-drone.live { opacity: 1; visibility: visible; transform: translate(-50%, 0); transition: opacity 0.4s, transform 0.4s, bottom 0.95s cubic-bezier(0.2, 0.8, 0.2, 1); }
+body.tour-lb .tr-drone { bottom: calc(var(--lbh) + 14px); }
+.tr-dr-h { display: flex; align-items: center; gap: 7px; font: 700 10px var(--mono, monospace); letter-spacing: 0.18em; color: var(--dim, #8c9bb0); min-width: 0; }
+.tr-dr-badge { color: #06121a; background: var(--accent, #5ee7ff); padding: 2px 6px 2px 7px; border-radius: 4px; letter-spacing: 0.2em; font-weight: 800; }
+.tr-dr-route { flex: 1; min-width: 0; color: var(--accent2, #ffd166); letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tr-dr-pre { display: flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(255, 255, 255, 0.05); }
+#tour-root .tr-dr-pre button { height: 24px; padding: 0 8px 0 6px; border-radius: 999px; border: 1px solid transparent; background: none; color: var(--dim, #8c9bb0); font: 600 10.5px var(--sans, sans-serif); letter-spacing: 0.02em; display: flex; align-items: center; gap: 5px; transition: color 0.15s, background 0.15s, border-color 0.15s; }
+#tour-root .tr-dr-pre button kbd { font: 700 9px var(--mono, monospace); color: inherit; opacity: 0.7; }
+#tour-root .tr-dr-pre button:hover { color: var(--text, #e8eef7); }
+#tour-root .tr-dr-pre button.on { color: var(--accent, #5ee7ff); background: rgba(94, 231, 255, 0.1); border-color: rgba(94, 231, 255, 0.45); }
+#tour-root .tr-dr-ib { width: 26px; height: 26px; flex: none; border-radius: 50%; border: 1px solid transparent; background: rgba(255, 255, 255, 0.05); color: var(--text, #e8eef7); display: grid; place-items: center; padding: 0; transition: background 0.15s, border-color 0.15s, color 0.15s; }
+#tour-root .tr-dr-ib:hover { border-color: rgba(94, 231, 255, 0.55); color: var(--accent, #5ee7ff); background: rgba(94, 231, 255, 0.08); }
+.tr-dr-t { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; min-width: 0; white-space: nowrap; }
+.tr-dr-t b { font: 800 22px/1.1 var(--mono, monospace); color: #fff; letter-spacing: 0.02em; }
+.tr-dr-t em { font: 600 12px var(--mono, monospace); font-style: normal; color: rgba(232, 238, 247, 0.65); }
+.tr-dr-t em:empty { display: none; }
+.tr-dr-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 500; color: rgba(240, 244, 250, 0.92); }
+.tr-dr-below { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12.5px; font-weight: 600; color: var(--accent2, #ffd166); white-space: nowrap; overflow: hidden; }
+.tr-dr-below svg { flex: none; }
+.tr-dr-below span { overflow: hidden; text-overflow: ellipsis; }
+.tr-dr-c { margin-top: 5px; font: 600 11.5px var(--mono, monospace); letter-spacing: 0.08em; color: rgba(214, 222, 234, 0.86); font-variant-numeric: tabular-nums; }
+.tr-dr-keys { margin-top: 5px; font: 500 10px var(--sans, sans-serif); letter-spacing: 0.04em; color: var(--dim, #8c9bb0); }
+
+/* while the drone cam flies: hide the map chrome that would sit under / behind the lower third */
+body.drone-on #quick, body.drone-on #legend, body.drone-on #perf { opacity: 0 !important; pointer-events: none !important; transition: opacity 0.5s; }
+body.drone-on .tr-vignette { opacity: 0.7; }
+
+/* flight card: one Drone / Overview toggle (full width, above the camera buttons); the lit word is the current view */
+.fc-cams > .fc-view { grid-column: 1 / -1; order: -1; display: flex; align-items: center; justify-content: center; gap: 7px; }
+.fc-cams > .fc-view b { font-weight: 600; color: var(--dim, #8c9bb0); transition: color 0.15s; }
+.fc-cams > .fc-view i { font-style: normal; color: var(--line, rgba(140, 170, 210, 0.35)); }
+.fc-cams > .fc-view.on b:first-child, .fc-cams > .fc-view:not(.on) b:nth-of-type(2) { color: var(--accent, #5ee7ff); }
+.fc-cams > .fc-view:not(.on) { border-color: var(--line, rgba(140, 170, 210, 0.16)); color: inherit; background: rgba(255, 255, 255, 0.04); }
+.fc-cams > .fc-view:not(.on):hover { border-color: rgba(94, 231, 255, 0.6); }
+
 @media (max-width: 720px) {
   .tr-cap { left: 18px; right: 18px; }
   .tr-t b { font-size: 26px; }
   .tr-title b { font-size: 30px; letter-spacing: 0.2em; }
   .tr-tag { left: 14px; } .tr-clock { right: 14px; }
   .tr-spot { min-width: 0; width: calc(100% - 32px); }
+  .tr-drone { bottom: 16px; padding-left: 14px; }
+  .tr-dr-route, .tr-dr-keys { display: none; }
+  .tr-dr-t b { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tr-cap.show > *, .tr-cap.show::before { animation-duration: 0.01s; }

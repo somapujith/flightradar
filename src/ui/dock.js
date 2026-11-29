@@ -416,7 +416,10 @@ class Dock {
     else if (!ap && wasNear) this.leave();
 
     // 3) reconcile
-    const busyCam = document.body.classList.contains("tour-on") || document.body.classList.contains("spot-on");
+    const drone = !!R.tour?.droneId;
+    const busyCam = drone || document.body.classList.contains("tour-on") || document.body.classList.contains("spot-on");
+    // the drone cam rides the selected aircraft: an auto-entered tabletop diorama would fight it
+    if (drone && window.__diorama?.on && this.modes.dio.manual === undefined) { this.set("dio", false); this.dioArmed = true; }
     for (const id of ["gfx", "city"]) {
       const api = this.mode(id), m = this.modes[id];
       if (!api || m.manual !== undefined) continue;

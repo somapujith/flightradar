@@ -152,7 +152,9 @@ export class LogbookUI {
   markViewed() { if (this.open || this.tab) { this.book.book.viewed[this.tab] = Date.now(); this.book.touch(); } }
 
   refresh() {
-    this.updateDot();
+    if (document.hidden) return;
+    // the NEW-badge counts walk every collected record: only recount when the logbook changed
+    if (this.dotV !== this.book.version) { this.dotV = this.book.version; this.updateDot(); }
     if (!this.open) return;
     this.layout();
     if (this.book.version !== this.renderedV && !this.sheet && performance.now() - (this.renderT || 0) > 2500) this.renderAll(true);

@@ -6,6 +6,7 @@ import { CATS, CAT_SHORT, CAT_COLOR, EMERG, KT, catIcon, catName, esc, fmtAlt, f
 import { computeStats, renderStats } from "./stats.js";
 
 const ROW = 30; // px per list row
+const NO_META = Object.freeze({});
 const OVERSCAN = 6;
 const STORE = "aeroscope.traffic.v1";
 const BANDS = [
@@ -300,14 +301,43 @@ export class TrafficExplorer {
     this.tick();
     clearInterval(this.timer);
     this.timer = setInterval(() => this.tick(), 1000);
+    this.watchLayout(true);
+  }
+
+  /** Re-layout when the panels we dock between change size / appear (ResizeObserver + childList
+   *  MutationObserver, coalesced to one rAF) instead of polling getBoundingClientRect, which forced a
+   *  synchronous layout every 400 ms. A slow 2 s pass picks up elements the HUD creates later. */
+  watchLayout(on) {
     clearInterval(this.layoutTimer);
-    this.layoutTimer = setInterval(() => this.layout(), 400);
+    this._ro?.disconnect();
+    this._mo?.disconnect();
+    this._watched = null; this._moCol = null;
+    if (!on) return;
+    if (!window.ResizeObserver || !window.MutationObserver) { this.layoutTimer = setInterval(() => this.layout(), 400); return; }
+    this._ro ||= new ResizeObserver(() => this.queueLayout());
+    this._mo ||= new MutationObserver(() => { this.observeLayoutTargets(); this.queueLayout(); });
+    this._watched = new WeakSet();
+    this.observeLayoutTargets();
+    this.layoutTimer = setInterval(() => { this.observeLayoutTargets(); this.queueLayout(); }, 2000);
+  }
+  observeLayoutTargets() {
+    const ro = this._ro, seen = this._watched;
+    if (!ro || !seen) return;
+    const col = document.getElementById("right-col");
+    const els = ["addon-dock", "airport", "flight", "cam-mode"].map(id => document.getElementById(id));
+    if (col) els.push(col, ...col.children);
+    if (col && this._moCol !== col) { this._moCol = col; this._mo.observe(col, { childList: true }); }
+    for (const el of els) if (el && !seen.has(el)) { seen.add(el); ro.observe(el); }
+  }
+  queueLayout() {
+    if (this._lq || !this.s.open) return;
+    this._lq = requestAnimationFrame(() => { this._lq = 0; this.layout(); });
   }
   close() {
     this.s.open = false;
     this.save();
     clearInterval(this.timer);
-    clearInterval(this.layoutTimer);
+    this.watchLayout(false);
     this.setHover(null);
     this.$.pop.hidden = true;
     this.el.classList.add("leave");
@@ -363,10 +393,9 @@ export class TrafficExplorer {
     } catch (e) { console.error("[traffic]", e); }
     this.lastCost = performance.now() - t0;
     this.paintFoot();
-    const live = this.$.live;
-    live.classList.remove("beat");
-    void live.offsetWidth;
-    live.classList.add("beat");
+    // LIVE pulse via the Web Animations API (restarting a CSS animation needed a forced reflow)
+    const dot = this.$.live.firstElementChild;
+    if (dot?.animate) dot.animate([{ opacity: 1, transform: "scale(1.5)" }, { opacity: 0.45, transform: "scale(1)" }], { duration: 900, easing: "ease-out" });
   }
 
   collect() {
@@ -380,32 +409,37 @@ export class TrafficExplorer {
       if (!this._sph) this._sph = new C.BoundingSphere(new C.Cartesian3(), 40);
     } catch { cv = null; }
     const sph = this._sph, OUT = C.Intersect.OUTSIDE;
+    // in-view flags only matter for the "In view" scope (switching scope re-collects)
+    const wantView = this.s.scope === "view";
     const gen = ++this.gen;
     for (const [id, e] of layer.entries) {
       const ac = e.ac;
       if (!ac || e.lat == null) continue;
       let r = this.rows.get(id);
-      if (!r) { r = { id: String(id) }; this.rows.set(id, r); }
-      const m = ac.meta || {};
+      if (!r) { r = { id: String(id), _m: null }; this.rows.set(id, r); }
+      const m = ac.meta || NO_META;
       r.gen = gen; r.e = e; r.kind = ac.kind; r.cat = ac.category || "narrow";
-      r.cs = m.cs || m.fl || m.reg || r.id.toUpperCase();
-      r.fl = m.fl && m.fl !== r.cs ? m.fl : "";
-      r.reg = m.reg || "";
-      let al = m.al || "";
-      if (!al && m.cs && /^[A-Z]{3}\d/.test(m.cs)) al = m.cs.slice(0, 3);
-      r.al = al;
-      r.alName = AIRLINE_NAMES[al] || al;
-      r.type = m.type || "";
-      r.from = m.from || ""; r.to = m.to || "";
-      r.route = r.from || r.to ? `${r.from || "···"} → ${r.to || "···"}` : "";
-      r.gnd = !!e.gnd; r.altFt = e.altFt || 0; r.kt = (e.gs || 0) * KT; r.vs = e.vs || 0; r.hdg = e.hdg || 0;
-      r.phase = e.phase_ || ""; r.d2 = e.d2;
-      r.sq = m.sq || "";
-      r.emerg = EMERG[r.sq] ? r.sq : "";
-      if (r._hk !== (r._hk = `${r.cs}|${m.fl}|${r.reg}|${r.type}|${al}|${r.from}|${r.to}|${r.sq}`)) {
+      // text fields (and the search haystack) only when the flight's metadata changed
+      if (r._m !== m || r._cs !== m.cs || r._fl !== m.fl || r._reg !== m.reg || r._type !== m.type || r._al !== m.al || r._from !== m.from || r._to !== m.to || r._sq !== m.sq) {
+        r._m = m; r._cs = m.cs; r._fl = m.fl; r._reg = m.reg; r._type = m.type; r._al = m.al; r._from = m.from; r._to = m.to; r._sq = m.sq;
+        r.cs = m.cs || m.fl || m.reg || r.id.toUpperCase();
+        r.fl = m.fl && m.fl !== r.cs ? m.fl : "";
+        r.reg = m.reg || "";
+        let al = m.al || "";
+        if (!al && m.cs && /^[A-Z]{3}\d/.test(m.cs)) al = m.cs.slice(0, 3);
+        r.al = al;
+        r.alName = AIRLINE_NAMES[al] || al;
+        r.type = m.type || "";
+        r.from = m.from || ""; r.to = m.to || "";
+        r.route = r.from || r.to ? `${r.from || "···"} → ${r.to || "···"}` : "";
+        r.sq = m.sq || "";
+        r.emerg = EMERG[r.sq] ? r.sq : "";
         r.hay = `${r.cs} ${m.fl || ""} ${r.reg} ${r.reg.replace(/-/g, "")} ${r.type} ${al} ${r.alName} ${r.from} ${r.to} ${r.sq} ${r.id}`.toUpperCase();
       }
-      if (cv) { sph.center = e.pos; r.inView = cv.computeVisibility(sph) !== OUT && occ.isPointVisible(e.pos); }
+      r.gnd = !!e.gnd; r.altFt = e.altFt || 0; r.kt = (e.gs || 0) * KT; r.vs = e.vs || 0; r.hdg = e.hdg || 0;
+      r.phase = e.phase_ || ""; r.d2 = e.d2;
+      if (!wantView) r.inView = true;
+      else if (cv) { sph.center = e.pos; r.inView = cv.computeVisibility(sph) !== OUT && occ.isPointVisible(e.pos); }
       else r.inView = true;
     }
     for (const [id, r] of this.rows) if (r.gen !== gen) this.rows.delete(id);

@@ -15,6 +15,15 @@ const store = {
   set(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
 const lineDur = l => 1.4 + l.t.length / 15; // seconds of air time
+// telephony() (regex + table lookups) memoised per callsign / registration; no wake suffix is
+// requested here, so the type does not change the result
+const telCache = new Map();
+const tel = (cs, reg) => {
+  const k = `${cs || ""}|${reg || ""}`;
+  let v = telCache.get(k);
+  if (!v) { if (telCache.size > 5000) telCache.clear(); v = telephony(cs, reg); telCache.set(k, v); }
+  return v;
+};
 
 export class AtcEngine {
   constructor(R) {
@@ -461,7 +470,7 @@ export class AtcEngine {
       const agl = (e.altFt || 0) - (ap.elevFt || 0);
       if (e.gnd ? d > 6000 : (d > 55000 || agl > 15000)) continue;
       const m = a.meta || {};
-      if (!telephony(m.cs, m.reg, m.type).ok) continue;
+      if (!tel(m.cs, m.reg).ok) continue;
       seen.add(a.id);
       let st = this.live.get(a.id);
       if (!st) { st = { ev: new Set(), first: now, gnd: e.gnd, parkedSince: e.gnd && e.gs / KT < 1.5 ? now : 0, taxied: false, landed: false, rolled: false }; this.live.set(a.id, st); }
@@ -554,26 +563,34 @@ export class AtcEngine {
     const nextDep = [], nextArr = [];
     const t = now / 1000;
     if (simOn && this.ctx.sim?.flights) {
+      // pick the next 5 each way by time first; names / phases only for the rows actually shown
+      const deps = [], arrs = [];
       for (const f of this.ctx.sim.flights.values()) {
-        if (f.origin === ap && f.tTakeoff > t) nextDep.push({ id: f.id, cs: telephony(f.meta.cs, f.meta.reg).t || f.meta.cs, fl: f.meta.fl, t: f.tTakeoff * 1000, rwy: f.depEnd?.ident, other: f.dest?.iata || f.dest?.icao, status: PHASE_NAMES[f.phaseAt(t)] });
-        if (f.dest === ap) { const td = f.tArr + (f.arr?.tTouch ?? 0); if (td > t) nextArr.push({ id: f.id, cs: telephony(f.meta.cs, f.meta.reg).t || f.meta.cs, fl: f.meta.fl, t: td * 1000, rwy: f.arrEnd?.ident, other: f.origin?.iata || f.origin?.icao, status: PHASE_NAMES[f.phaseAt(t)] }); }
+        if (f.origin === ap && f.tTakeoff > t) deps.push({ f, t: f.tTakeoff * 1000 });
+        if (f.dest === ap) { const td = f.tArr + (f.arr?.tTouch ?? 0); if (td > t) arrs.push({ f, t: td * 1000 }); }
       }
+      deps.sort((a, b) => a.t - b.t); arrs.sort((a, b) => a.t - b.t);
+      for (const { f, t: ms } of deps.slice(0, 5)) nextDep.push({ id: f.id, cs: tel(f.meta.cs, f.meta.reg).t || f.meta.cs, fl: f.meta.fl, t: ms, rwy: f.depEnd?.ident, other: f.dest?.iata || f.dest?.icao, status: PHASE_NAMES[f.phaseAt(t)] });
+      for (const { f, t: ms } of arrs.slice(0, 5)) nextArr.push({ id: f.id, cs: tel(f.meta.cs, f.meta.reg).t || f.meta.cs, fl: f.meta.fl, t: ms, rwy: f.arrEnd?.ident, other: f.origin?.iata || f.origin?.icao, status: PHASE_NAMES[f.phaseAt(t)] });
     }
     if (mode !== "sim" && this.ctx.layer?.entries) {
-      // live: inbound aircraft by time-to-go, outbound = taxiing / holding at the airport
+      // live: inbound aircraft by time-to-go, outbound = taxiing / holding at the airport.
+      // Cheap lat/lon box + distance/phase tests first; the radio name only for the survivors.
+      const dLat = 0.85, dLon = 0.85 / Math.max(0.2, Math.cos(ap.lat * Math.PI / 180));
       for (const e of this.ctx.layer.entries.values()) {
         const a = e.ac;
         if (!a || a.kind === "sim" || e.lat == null) continue;
+        if (Math.abs(e.lat - ap.lat) > dLat || Math.abs(e.lon - ap.lon) > dLon) continue;
         const d = dist(e.lat, e.lon, ap.lat, ap.lon);
         const m = a.meta || {};
-        const name = telephony(m.cs, m.reg).t || m.cs || m.reg;
-        if (!name) continue;
         const toHere = m.to && (m.to === ap.iata || m.to === ap.icao);
-        if (!e.gnd && d < 90000 && (toHere || (e.vs < -1 && d < 50000 && (e.altFt - ap.elevFt) < 12000))) {
-          nextArr.push({ id: a.id, cs: name, fl: m.fl, t: now + (d / Math.max(70, e.gs || 70)) * 1000 + 60e3, rwy: this.live.get(a.id)?.finEnd || "", other: m.from || "", status: e.phase_ || "", est: true });
-        } else if (e.gnd && d < 5000 && (e.gs / KT) > 2 && !this.live.get(a.id)?.landed) {
-          nextDep.push({ id: a.id, cs: name, fl: m.fl, t: null, rwy: this.live.get(a.id)?.depEnd || "", other: m.to || "", status: e.phase_ || "Taxiing" });
-        }
+        const arr = !e.gnd && d < 90000 && (toHere || (e.vs < -1 && d < 50000 && (e.altFt - ap.elevFt) < 12000));
+        const dep = !arr && e.gnd && d < 5000 && (e.gs / KT) > 2 && !this.live.get(a.id)?.landed;
+        if (!arr && !dep) continue;
+        const name = tel(m.cs, m.reg).t || m.cs || m.reg;
+        if (!name) continue;
+        if (arr) nextArr.push({ id: a.id, cs: name, fl: m.fl, t: now + (d / Math.max(70, e.gs || 70)) * 1000 + 60e3, rwy: this.live.get(a.id)?.finEnd || "", other: m.from || "", status: e.phase_ || "", est: true });
+        else nextDep.push({ id: a.id, cs: name, fl: m.fl, t: null, rwy: this.live.get(a.id)?.depEnd || "", other: m.to || "", status: e.phase_ || "Taxiing" });
       }
     }
     nextDep.sort((a, b) => (a.t ?? 0) - (b.t ?? 0));

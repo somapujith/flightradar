@@ -1,5 +1,5 @@
-// Selected-flight card: header, livery illustration (or FR24 photo), route with times & progress,
-// live data, ATC transcript for this flight (from window.__atc), aircraft / airline facts, sim timeline.
+// Selected-flight card: header, aircraft photo, route with times & progress,
+// aircraft / airline facts.
 // Built once per selection; update() runs at the HUD tick (≤4 Hz) and only touches changed fields.
 import { AIRLINE_NAMES, AIRLINE_IATA, TYPE_NAMES, CATEGORY_INFO, liveryOf } from "../data/aircraftTypes.js";
 import { aircraftIcon } from "../render/textures.js";
@@ -9,7 +9,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const pad2 = n => String(n).padStart(2, "0");
 const hhmm = ms => { const d = new Date(ms); return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`; };
 const UNIT_NAMES = { DEL: "Delivery", GND: "Ground", TWR: "Tower", APP: "Approach", DEP: "Departure", ATIS: "ATIS" };
-const SRC_NAMES = { fr24: "FlightRadar24", adsb: "ADS-B · adsb.lol" };
+const SRC_NAMES = { fr24: "FlightRadar24", adsb: "ADS-B", adsbfi: "ADS-B · adsb.fi", airplaneslive: "ADS-B · airplanes.live", adsblol: "ADS-B · adsb.lol" };
 
 const ICON = {
   back: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>`,
@@ -34,65 +34,7 @@ export function flightTitle(f) {
   return { title: name && num ? `${name} ${num}` : fallback, airline: full, al };
 }
 
-// ------------------------------------------------------------------ livery illustration
-// Prefer the livery engine's liveryThumb() when that module exists; otherwise tint our top-down icon.
-const liveryMods = import.meta.glob("../render/livery*.js");
-let thumbFnP = null;
-function liveryThumbFn() {
-  if (!thumbFnP) thumbFnP = (async () => {
-    for (const load of Object.values(liveryMods)) {
-      try { const mod = await load(); if (typeof mod.liveryThumb === "function") return mod.liveryThumb; } catch { /* optional module */ }
-    }
-    return null;
-  })();
-  return thumbFnP;
-}
 const css = c => `rgb(${c.map(v => Math.round(v * 255)).join(",")})`;
-const artCache = new Map();
-function fallbackArt(al, seed, category) {
-  const key = `${al}|${al ? "" : seed}|${category}`;
-  if (artCache.has(key)) return artCache.get(key);
-  const p = new Promise(resolve => {
-    const kind = CATEGORY_INFO[category]?.icon || "narrow";
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const [c1, c2] = liveryOf(al, seed);
-        const s = document.createElement("canvas"); s.width = s.height = 64;
-        const g = s.getContext("2d");
-        g.drawImage(img, 0, 0);
-        g.globalCompositeOperation = "source-atop";
-        const gr = g.createLinearGradient(0, 4, 0, 62);
-        gr.addColorStop(0, "#f8fafc"); gr.addColorStop(0.55, "#dfe6ee"); gr.addColorStop(0.66, css(c1)); gr.addColorStop(1, css(c1));
-        g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-        g.fillStyle = css(c2); g.globalAlpha = 0.85; g.fillRect(31, 10, 2, 40); // cheat line
-        g.globalAlpha = 0.35; g.fillStyle = "#0a1220"; g.fillRect(30.4, 4.5, 3.2, 3.2); // cockpit glazing
-        const W = 640, H = 280, c = document.createElement("canvas"); c.width = W; c.height = H;
-        const x = c.getContext("2d");
-        x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
-        x.translate(W / 2, H / 2 - 6); x.rotate(Math.PI * 0.27); x.scale(3.1, 3.1);
-        x.shadowColor = "rgba(0,0,0,0.55)"; x.shadowBlur = 22; x.shadowOffsetX = 18; x.shadowOffsetY = 30;
-        x.drawImage(s, -32, -32);
-        resolve(c.toDataURL("image/png"));
-      } catch { resolve(""); }
-    };
-    img.onerror = () => resolve("");
-    img.src = aircraftIcon(kind);
-  });
-  artCache.set(key, p);
-  return p;
-}
-// 3D livery viewer (three.js, lazy): the aircraft's real model with its baked livery
-const viewerMods = import.meta.glob("../render/liveryViewer.js");
-function loadViewer() {
-  const load = Object.values(viewerMods)[0];
-  return load ? load().catch(() => null) : Promise.resolve(null);
-}
-async function liveryArt(al, seed, category) {
-  const fn = await liveryThumbFn();
-  if (fn) { try { const u = await fn(al, category); if (u) return u; } catch { /* fall back */ } }
-  return fallbackArt(al, seed, category);
-}
 
 // ------------------------------------------------------------------ time helpers
 const tzLabel = off => { if (!Number.isFinite(off)) return ""; const m = Math.round(off / 60), s = m < 0 ? "−" : "+", a = Math.abs(m); return `UTC${s}${Math.floor(a / 60)}${a % 60 ? ":" + pad2(a % 60) : ""}`; };
@@ -169,9 +111,8 @@ export class FlightCard {
       </header>
       <div class="fc-scroll">
       <div class="fc-hero" style="--c1:${css(c1)};--c2:${css(c2)}">
-        <div class="fc-art"${tab === "photo" && img ? " hidden" : ""}><img id="fc-art" alt="${esc(`${airline || "Aircraft"} ${model || type} illustration`)}" hidden></div>
-        ${img ? `<div class="fc-photo"${tab === "photo" ? "" : " hidden"} role="img" aria-label="Photo of ${esc(reg || "the aircraft")}" style="background-image:url('${esc(img)}')"><span>${esc(d.imageCredit ? `© ${d.imageCredit}` : "")}</span></div>
-          <div class="fc-seg" role="tablist" aria-label="Aircraft image"><button role="tab" data-tab="art" aria-selected="${tab !== "photo"}">Livery</button><button role="tab" data-tab="photo" aria-selected="${tab === "photo"}">Photo</button></div>` : ""}
+        ${img ? `<div class="fc-photo" role="img" aria-label="Photo of ${esc(reg || "the aircraft")}" style="background-image:url('${esc(img)}')"><span>${esc(d.imageCredit ? `© ${d.imageCredit}` : "")}</span></div>`
+          : `<div class="fc-art"><img id="fc-art" class="fc-sil" alt="${esc(`${model || type || "Aircraft"} silhouette`)}" src="${esc(aircraftIcon(CATEGORY_INFO[f.category]?.icon || "narrow"))}"></div>`}
         <div class="fc-hero-tag">${esc(model || CATEGORY_INFO[f.category]?.name || "")}</div>
       </div>
 
@@ -186,20 +127,6 @@ export class FlightCard {
         <div class="fc-prog"><div class="fc-bar"><i id="f-prog"></i><em id="f-plane">${ICON.plane}</em></div>
           <div class="fc-prog-l"><span id="f-pct"></span><span id="f-dist"></span></div></div>
       </section>` : `<div class="fc-noroute">Route not broadcast by this aircraft</div>`}
-
-      <section class="fc-live" aria-label="Live data">
-        <div><label>Altitude</label><span id="f-alt">—</span></div>
-        <div><label>Ground speed</label><span id="f-gs">—</span></div>
-        <div><label>Vertical</label><span id="f-vs">—</span></div>
-        <div><label>Track</label><span id="f-hdg">—</span></div>
-        <div><label>Squawk</label><span id="f-sq">—</span></div>
-        <div class="ph"><label>Phase</label><span id="f-phase">—</span></div>
-      </section>
-
-      <section class="fc-sec fc-atc">
-        <h3>${ICON.radio}ATC transcript<small id="f-atc-st"></small></h3>
-        <div class="fc-log" id="f-atc" role="log" aria-live="polite" aria-label="Radio transcript for ${esc(title)}" tabindex="0"></div>
-      </section>
 
       ${sim ? `<section class="fc-sec"><h3>Flight timeline</h3><ol class="fc-tl" id="f-tl"></ol></section>` : ""}
 
@@ -227,6 +154,7 @@ export class FlightCard {
 
       <div class="fc-cams" role="group" aria-label="Camera">
         ${["follow", "chase", "cockpit", "tower"].map(c => `<button data-cam="${c}" class="${camMode === c ? "on" : ""}" aria-pressed="${camMode === c}">${{ follow: "Follow", chase: "Chase", cockpit: "Cockpit", tower: "Tower" }[c]}<kbd>${{ follow: "F", chase: "C", cockpit: "V", tower: "T" }[c]}</kbd></button>`).join("")}
+        ${(dr => `<button class="fc-view${dr ? " on" : ""}" data-view="toggle" data-drone="${esc(f.id)}" aria-pressed="${dr}" title="Toggle the view: Drone (ride above this aircraft) or Overview (plain follow camera)"><b>Drone</b><i>/</i><b>Overview</b><kbd>K</kbd></button>`)(window.__radar?.tour?.droneId === f.id)}
       </div>
       </div>
       <footer class="fc-foot"><span id="f-upd">${sim ? "Simulated position · live" : "Location updated —"}</span><span>${esc(sim ? "Simulation" : SRC_NAMES[m.src] || m.src || "Live")}</span></footer>`;
@@ -246,25 +174,7 @@ export class FlightCard {
       else if (b.dataset.cam) this.h.camera(b.dataset.cam);
       else if (b.dataset.tab) this.setTab(b.dataset.tab);
     });
-    // illustration: 2D livery art right away, replaced by the live 3D model once it has loaded
-    // (async; ignore if the card was rebuilt meanwhile)
-    const artEl = this.el.art;
-    const box = artEl.parentElement;
-    const vkey = `${al || ""}|${m.type || type || ""}|${f.category || ""}`;
-    if (this.viewer && this.viewer.key === vkey) { box.appendChild(this.viewer.canvas); artEl.hidden = true; }
-    else {
-      this.viewer?.dispose(); this.viewer = null;
-      liveryArt(al, reg || f.id, f.category).then(url => { if (url && artEl.isConnected && !this.viewer) { artEl.src = url; artEl.hidden = false; } });
-      const token = (this.artToken = (this.artToken || 0) + 1);
-      loadViewer()
-        .then(mod => (mod?.mountLiveryViewer ? mod.mountLiveryViewer(box, { al, type: m.type || type, category: f.category }) : null))
-        .then(v => {
-          if (!v) return;
-          if (token !== this.artToken || !box.isConnected) { v.dispose(); return; }
-          this.viewer = v; artEl.hidden = true;
-        })
-        .catch(e => console.warn("3D livery viewer unavailable", e));
-    }
+    // hero: the aircraft's photo only (FR24 details); a plain silhouette until/unless one exists
     this.renderAtc(true);
   }
 
@@ -305,7 +215,7 @@ export class FlightCard {
     const sq = s.sq || "";
     if (this.c.sq !== sq) {
       this.set("sq", el.sq, sq || "—");
-      el.sq.classList.toggle("emerg", /^(7500|7600|7700)$/.test(sq));
+      el.sq?.classList.toggle("emerg", /^(7500|7600|7700)$/.test(sq));
     }
     this.set("phase", el.phase, s.phase || (s.gnd ? "On ground" : "Airborne"));
     if (el.prog) {

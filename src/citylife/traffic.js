@@ -1,7 +1,9 @@
 // Road traffic: pooled vehicles doing a weighted random walk over the directed road graph with
 // IDM car-following (queues behind leaders and at red lights), lane offsets on the correct side
 // of the road for the country, turn slow-downs, U-turns at dead ends and respawn at the area edge.
-// No allocations in the per-frame path.
+// No allocations in the per-frame path. Per-edge buckets are maintained incrementally (only vehicles
+// that changed edge since the last step are re-filed, then each bucket gets one insertion-sort pass,
+// O(n) because it is nearly sorted already); pose() skips vehicles that have not moved.
 import { segAt, signalRed } from "./graph.js";
 
 const LANE_W = 3.4;
@@ -54,12 +56,15 @@ export class RoadTraffic {
     const nDe = g.nDe;
     this.buckets = new Array(nDe);
     this.bucketN = new Int32Array(nDe);
-    this.touched = new Int32Array(this.max + 8);
+    this.touched = new Int32Array(this.max + 8); // directed edges with a non-empty bucket
     this.nTouched = 0;
+    this.bucketPos = new Int32Array(nDe).fill(-1); // de -> index in touched
+    this.dirtyQ = [];                              // vehicles whose edge / on-state changed
     this.v = [];
     for (let i = 0; i < this.max; i++) {
-      this.v.push({ on: false, t: 0, len: 4.5, wid: 1.8, c0: [0, 0, 0], c1: [0, 0, 0], c2: [0, 0, 0], v0f: 1, v: 0, a: 1.5, maxV: 40,
-        de: 0, s: 0, lane: 0, nde: -1, nTurn: 0, stuck: 0, x: 0, y: 0, z: 0, fx: 1, fy: 0, hidden: false, braking: 0 });
+      this.v.push({ idx: i, on: false, t: 0, len: 4.5, wid: 1.8, c0: [0, 0, 0], c1: [0, 0, 0], c2: [0, 0, 0], v0f: 1, v: 0, a: 1.5, maxV: 40,
+        de: 0, s: 0, lane: 0, nde: -1, nTurn: 0, stuck: 0, x: 0, y: 0, z: 0, fx: 1, fy: 0, hidden: false, braking: 0,
+        bde: -1, dq: false, pde: -1, ps: NaN, plane: -1 });
     }
     this.active = 0;
     this.target = 0;
@@ -134,6 +139,7 @@ export class RoadTraffic {
     const lanes = e.lanes[de & 1];
     o.lane = lanes > 1 ? (this.rand() * lanes) | 0 : 0;
     this.setNext(o);
+    this.mark(o);
   }
 
   spawn(initial) {
@@ -168,26 +174,59 @@ export class RoadTraffic {
     return true;
   }
 
-  despawn(o) { o.on = false; this.active--; }
+  despawn(o) { o.on = false; this.active--; this.mark(o); }
 
-  fill() { for (let i = 0; i < this.target * 2 && this.active < this.target; i++) this.spawn(true); }
+  fill() { for (let i = 0; i < this.target * 2 && this.active < this.target; i++) this.spawn(true); this.rebuildBuckets(); }
 
   // ---------------------------------------------------------------- per-frame
+  /** queue a vehicle whose directed edge or on-state changed for re-filing at the next rebuild */
+  mark(o) { if (!o.dq) { o.dq = true; this.dirtyQ.push(o); } }
+
+  bucketAdd(de, o) {
+    let b = this.buckets[de];
+    if (!b) b = this.buckets[de] = [];
+    const n = this.bucketN[de];
+    if (n === b.length) b.push(o); else b[n] = o;
+    this.bucketN[de] = n + 1;
+    if (n === 0) { this.bucketPos[de] = this.nTouched; this.touched[this.nTouched++] = de; }
+  }
+
+  bucketRemove(de, o) {
+    const b = this.buckets[de], n = this.bucketN[de];
+    let i = 0;
+    while (i < n && b[i] !== o) i++;
+    if (i === n) return;
+    for (; i < n - 1; i++) b[i] = b[i + 1];
+    b[n - 1] = null;
+    this.bucketN[de] = n - 1;
+    if (n === 1) {
+      const p = this.bucketPos[de], last = this.touched[--this.nTouched];
+      this.touched[p] = last; this.bucketPos[last] = p; this.bucketPos[de] = -1;
+    }
+  }
+
+  /** incremental: re-file changed vehicles, then one insertion-sort pass per bucket (s descending, front first) */
   rebuildBuckets() {
-    for (let i = 0; i < this.nTouched; i++) this.bucketN[this.touched[i]] = 0;
-    this.nTouched = 0;
-    for (const o of this.v) {
-      if (!o.on) continue;
-      let b = this.buckets[o.de];
-      if (!b) b = this.buckets[o.de] = [];
-      const n = this.bucketN[o.de];
-      if (n === 0) this.touched[this.nTouched++] = o.de;
-      // insertion sort by s descending (front first)
-      let i = n;
-      if (n === b.length) b.push(o);
-      while (i > 0 && b[i - 1].s < o.s) { b[i] = b[i - 1]; i--; }
-      b[i] = o;
-      this.bucketN[o.de] = n + 1;
+    const q = this.dirtyQ;
+    for (let i = 0; i < q.length; i++) {
+      const o = q[i];
+      o.dq = false;
+      const want = o.on ? o.de : -1;
+      if (want === o.bde) continue;
+      if (o.bde >= 0) this.bucketRemove(o.bde, o);
+      if (want >= 0) this.bucketAdd(want, o);
+      o.bde = want;
+    }
+    q.length = 0;
+    for (let bi = 0; bi < this.nTouched; bi++) {
+      const de = this.touched[bi], b = this.buckets[de], n = this.bucketN[de];
+      for (let i = 1; i < n; i++) {
+        const o = b[i];
+        if (b[i - 1].s >= o.s) continue;
+        let j = i;
+        while (j > 0 && b[j - 1].s < o.s) { b[j] = b[j - 1]; j--; }
+        b[j] = o;
+      }
     }
   }
 
@@ -272,6 +311,7 @@ export class RoadTraffic {
         // U-turn at a dead end
         o.de ^= 1; o.s = Math.min(o.s - L, 1); o.v *= 0.3; o.lane = 0;
         this.setNext(o);
+        this.mark(o);
         return;
       }
       this.respawn(o);
@@ -281,6 +321,7 @@ export class RoadTraffic {
     const lanes = ne.lanes[o.nde & 1];
     const oldLanes = g.edges[o.de >> 1].lanes[o.de & 1];
     o.s -= L; o.de = o.nde;
+    this.mark(o);
     if (lanes !== oldLanes) o.lane = lanes > 1 ? (this.rand() * lanes) | 0 : 0;
     if (o.lane >= lanes) o.lane = lanes - 1;
     // merging: if another vehicle already occupies our entry spot, take a free lane or tuck in behind
@@ -313,6 +354,9 @@ export class RoadTraffic {
     const g = this.g, side = this.side;
     for (const o of this.v) {
       if (!o.on) continue;
+      // stationary (queued / at a red light): pose unchanged since last frame
+      if (o.s === o.ps && o.de === o.pde && o.lane === o.plane) continue;
+      o.ps = o.s; o.pde = o.de; o.plane = o.lane;
       const e = g.edges[o.de >> 1], fwd = (o.de & 1) === 0;
       const u = fwd ? o.s : e.len - o.s;
       const p = e.pts;

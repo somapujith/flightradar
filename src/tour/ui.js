@@ -10,6 +10,8 @@ const ICONS = {
   prev: `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" style="transform:scaleX(-1)"><path d="M5 5.5v13l9-6.5-9-6.5Zm10 0h2.6v13H15z"/></svg>`,
   lb: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M3 16h18"/></svg>`,
   stop: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>`,
+  pin: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>`,
+  reset: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5"/></svg>`,
   rwy: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 3 7 21M15 3l2 18M12 5v2M12 10v2M12 15v2"/></svg>`,
 };
 
@@ -51,6 +53,22 @@ export class TourUI {
   <div class="tr-spot-n"><span class="tr-spot-k"></span><b class="tr-spot-cs"></b><span class="tr-spot-ty"></span><span class="tr-spot-eta"></span></div>
   <div class="tr-spot-bar"><i></i></div>
   <div class="tr-spot-q"></div>
+</div>
+<div class="tr-drone" aria-live="off">
+  <div class="tr-dr-h"><i class="tr-rec"></i><b class="tr-dr-badge">DRONE</b><span class="tr-dr-route"></span>
+    <span class="tr-dr-pre" role="group" aria-label="Drone framing">
+      <button data-a="d1" title="Map: straight down (1)"><kbd>1</kbd>Map</button>
+      <button data-a="d2" title="Drone: 45° above and behind (2)"><kbd>2</kbd>Drone</button>
+      <button data-a="d3" title="Chase: low beside the wing (3)"><kbd>3</kbd>Chase</button>
+    </span>
+    <button data-a="dreset" class="tr-dr-ib" title="Reset framing (R / double-click)">${ICONS.reset}</button>
+    <button data-a="lb" class="tr-dr-ib" title="Letterbox (X)">${ICONS.lb}</button>
+    <button data-a="dstop" class="tr-dr-ib" title="Exit drone cam (Esc / K)">${ICONS.stop}</button>
+  </div>
+  <div class="tr-dr-t"><b class="tr-dr-cs"></b><em class="tr-dr-fl"></em><span class="tr-dr-sub"></span></div>
+  <div class="tr-dr-below">${ICONS.pin}<span></span></div>
+  <div class="tr-dr-c"></div>
+  <div class="tr-dr-keys">Drag to orbit · wheel for height · R reset · X letterbox · Esc exit</div>
 </div>`;
     document.body.appendChild(root);
     this.root = root;
@@ -59,6 +77,8 @@ export class TourUI {
       shot: q(".tr-shot"), clock: q(".tr-clock"), title: q(".tr-title"), cap: q(".tr-cap"), kick: q(".tr-kick"),
       t: q(".tr-t b"), t2: q(".tr-t em"), s: q(".tr-s"), r: q(".tr-r"), c: q(".tr-c"), fade: q(".tr-fade"), flash: q(".tr-flash"),
       ctl: q(".tr-ctl"), prog: q(".tr-prog i"), spot: q(".tr-spot"), spotWhere: q(".tr-spot-where"), spotK: q(".tr-spot-k"),
+      drone: q(".tr-drone"), drCs: q(".tr-dr-cs"), drFl: q(".tr-dr-fl"), drSub: q(".tr-dr-sub"), drRoute: q(".tr-dr-route"),
+      drBelow: q(".tr-dr-below span"), drC: q(".tr-dr-c"), drPre: [...root.querySelectorAll(".tr-dr-pre button")],
       spotCs: q(".tr-spot-cs"), spotTy: q(".tr-spot-ty"), spotEta: q(".tr-spot-eta"), spotBar: q(".tr-spot-bar i"), spotQ: q(".tr-spot-q"),
     };
     root.addEventListener("click", e => {
@@ -92,7 +112,7 @@ export class TourUI {
       dock.appendChild(b);
       return b;
     };
-    this.btnTour = mk("tour", "Cinematic tour (K)", ICONS.tour);
+    this.btnTour = mk("tour", "Cinematic: drone cam on the selected aircraft, otherwise auto tour (K)", ICONS.tour);
     this.btnSpot = mk("spot", "Spotter mode at this airport (J)", ICONS.spot);
     this.btnShot = mk("shot", "Screenshot (P)", ICONS.shot);
   }
@@ -110,6 +130,22 @@ export class TourUI {
     this.btnSpot?.classList.toggle("on", on);
     if (!on) this.el.spot.classList.remove("live");
   }
+  setDrone(on, preset) {
+    document.body.classList.toggle("drone-on", !!on);
+    this.btnTour?.classList.toggle("on", !!on || document.body.classList.contains("tour-on"));
+    this.el.drone.classList.toggle("live", !!on);
+    if (on && preset) this.dronePreset(preset);
+  }
+  droneInfo(s) {
+    const el = this.el;
+    this.setText(el.drCs, s.cs || "");
+    this.setText(el.drFl, s.fl || "");
+    this.setText(el.drSub, s.sub || "");
+    this.setText(el.drRoute, s.route || "");
+  }
+  droneChips(s) { this.setText(this.el.drC, s || ""); }
+  dronePlace(s) { this.setText(this.el.drBelow, s || ""); }
+  dronePreset(n) { this.el.drPre.forEach((b, i) => { const on = i + 1 === n; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }); }
   setLetterbox(on) { document.body.classList.toggle("tour-lb", on); }
   get letterbox() { return document.body.classList.contains("tour-lb"); }
 
