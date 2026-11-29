@@ -3,8 +3,9 @@
 // plus the selected aircraft's flown trail and planned route.
 import * as Cesium from "cesium";
 import { D2R, clamp, hashStr } from "../core/geo.js";
-import { CATEGORY_INFO, liveryOf } from "../data/aircraftTypes.js";
-import { aircraftIcon, glowTexture, flareTexture, ringTexture } from "./textures.js";
+import { CATEGORY_INFO } from "../data/aircraftTypes.js";
+import { aircraftIcon, glowTexture, flareTexture, ringTexture, leaderTexture } from "./textures.js";
+import { createLiveryShader, applyLivery, shaderHandle } from "./livery.js";
 
 const { Cartesian3, Color, Matrix4, HeadingPitchRoll, Transforms, NearFarScalar, Ellipsoid } = Cesium;
 const MODEL_RANGE = 70000;
@@ -12,15 +13,18 @@ const MAX_MODELS = 70;
 const LIGHT_RANGE = 45000;
 const MAX_PER_TYPE = 40;
 const MODEL_RANGE_OUT2 = (MODEL_RANGE * 1.1) ** 2;
-// on-screen size (px) of a category-1.0 icon: 64px sprite * 0.5 scale, art spans ~58/64 of it
-const ICON_PX = 29;
+// on-screen size (px) of a category-1.0 icon: 96px sprite * ICON_SCALE, art spans ~72/96 of it
+const ICON_SCALE = 0.44;
+const ICON_PX = 32;
+const BLOB_RANGE = 5000; // contact shadows under ground traffic closer than this (m)
+const MAX_BLOBS = 40;
 const FADE_MS = 650; // icon -> model cross-fade
 const TOPBAR_PX = 70; // HUD top bar height
 const LABEL_NEAR = 400; // parked aircraft closer than this (m) still get a label
 
 const ALT_STOPS = [
-  [0, [1.0, 0.36, 0.22]], [1500, [1.0, 0.55, 0.16]], [5000, [1.0, 0.8, 0.2]], [10000, [0.72, 0.93, 0.3]],
-  [18000, [0.25, 0.9, 0.62]], [26000, [0.2, 0.78, 1.0]], [34000, [0.42, 0.55, 1.0]], [42000, [0.72, 0.45, 1.0]],
+  [0, [1.0, 0.3, 0.16]], [1500, [1.0, 0.52, 0.08]], [5000, [1.0, 0.8, 0.1]], [10000, [0.64, 0.96, 0.16]],
+  [18000, [0.1, 0.93, 0.58]], [26000, [0.1, 0.76, 1.0]], [34000, [0.36, 0.48, 1.0]], [42000, [0.74, 0.36, 1.0]],
 ];
 const altColorCache = new Map();
 export function altitudeColor(ft, gnd) {
@@ -39,32 +43,48 @@ export function altitudeColor(ft, gnd) {
 }
 export const ALT_LEGEND = ALT_STOPS;
 
-const SHADER = `
+// Ground contact shadow: a unit quad (glTF XZ plane) shaded as a soft cross-shaped blob
+// (fuselage + wings footprint), scaled to length x span under parked / taxiing aircraft.
+function blobGltf() {
+  const pos = new Float32Array([-0.5, 0, -0.5, 0.5, 0, -0.5, 0.5, 0, 0.5, -0.5, 0, 0.5]);
+  const uv = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+  const idx = new Uint16Array([0, 2, 1, 0, 3, 2]);
+  const bytes = new Uint8Array(pos.byteLength + uv.byteLength + idx.byteLength + 4);
+  bytes.set(new Uint8Array(pos.buffer), 0);
+  bytes.set(new Uint8Array(uv.buffer), pos.byteLength);
+  bytes.set(new Uint8Array(idx.buffer), pos.byteLength + uv.byteLength);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return {
+    asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1] }, alphaMode: "BLEND", doubleSided: true }],
+    buffers: [{ byteLength: bytes.length, uri: `data:application/octet-stream;base64,${btoa(bin)}` }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: pos.byteLength }, { buffer: 0, byteOffset: pos.byteLength, byteLength: uv.byteLength },
+      { buffer: 0, byteOffset: pos.byteLength + uv.byteLength, byteLength: idx.byteLength }],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 4, type: "VEC3", min: [-0.5, 0, -0.5], max: [0.5, 0, 0.5] },
+      { bufferView: 1, componentType: 5126, count: 4, type: "VEC2" },
+      { bufferView: 2, componentType: 5123, count: 6, type: "SCALAR" },
+    ],
+  };
+}
+const BLOB_SHADER = `
 void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
-  float part = fsInput.attributes.texCoord_0.x;
-  float z = fsInput.attributes.texCoord_0.y;
-  vec2 yx = fsInput.attributes.texCoord_1;
-  if (abs(part - 1.0) < 0.5) {
-    material.diffuse = u_tail;
-    material.emissive += u_tail * u_logo * 0.35;
-  } else if (abs(part - 4.0) < 0.5) {
-    material.diffuse = u_accent;
-  } else if (abs(part - 5.0) < 0.5) {
-    material.diffuse = vec3(0.015, 0.02, 0.03);
-    material.specular = vec3(0.75);
-    material.roughness = 0.06;
-    material.emissive = vec3(0.04, 0.09, 0.07) * u_night;
-  } else if (part < 0.5) {
-    float inBand = step(u_win.x, z) * step(z, u_win.y) * step(abs(yx.x - u_win.z), u_win.w) * step(u_winX, abs(yx.y));
-    float pitch = 0.53;
-    float f = fract(z / pitch);
-    float w = inBand * step(0.3, f) * step(f, 0.72);
-    if (w > 0.5) {
-      material.diffuse = vec3(0.025, 0.03, 0.045);
-      material.specular = vec3(0.4);
-      material.emissive = vec3(1.0, 0.8, 0.52) * u_night * 0.85;
-    }
+  vec2 q = fsInput.attributes.texCoord_0 * 2.0 - 1.0; // x across the span, y along the length
+  if (u_sel > 0.5) {
+    // selection: pulsing accent ring on the ground
+    float r = length(q);
+    float ring = exp(-pow((r - 0.86 - 0.04 * sin(u_t * 3.6)) / 0.05, 2.0));
+    material.diffuse = vec3(0.37, 0.91, 1.0) * (1.0 + ring);
+    material.alpha = clamp(ring * 0.9 + (1.0 - smoothstep(0.3, 0.9, r)) * 0.1, 0.0, 1.0);
+    return;
   }
+  material.diffuse = vec3(0.0);
+  float fus = length(vec2(q.x / 0.2, q.y / 0.95));
+  float wing = length(vec2(q.x / 0.98, (q.y - 0.06) / 0.26));
+  float d = min(fus, wing);
+  material.alpha = (1.0 - smoothstep(0.25, 1.0, d)) * 0.42 + (1.0 - smoothstep(0.0, 1.2, length(q))) * 0.12;
 }`;
 
 export class AircraftLayer {
@@ -80,6 +100,7 @@ export class AircraftLayer {
     // discs / domes (halo darkening the scene behind them) in testing
     this.lightsBB = P.add(new Cesium.BillboardCollection());
     this.labels = P.add(new Cesium.LabelCollection());
+    this.selGlow = this.icons.add({ image: glowTexture(), show: false, scale: 1, color: Color.fromCssColorString("#5ee7ff").withAlpha(0.3), disableDepthTestDistance: 2e6 });
     this.ring = this.icons.add({ image: ringTexture(), show: false, scale: 0.55, color: Color.fromCssColorString("#5ee7ff"), disableDepthTestDistance: 2e6 });
     this.entries = new Map();
     this.frame = 0;
@@ -104,6 +125,14 @@ export class AircraftLayer {
     this._sc = new Cesium.Cartesian2();
     this.web = null;
     this.webBroken = new Set();
+    this.blobs = [];
+    this.blobCreating = 0;
+    this.selBlob = null;
+    this.leaders = [];
+    this.leader = leaderTexture();
+    this._rim = new Cartesian3();
+    this._bm = new Matrix4();
+    this._bs = new Cartesian3();
     this.loadWebManifest();
   }
 
@@ -161,27 +190,18 @@ export class AircraftLayer {
       this.total[type]--;
       if (meta.web) this.webBroken.add(type.slice(4)); // fall back to the procedural model
     };
-    // procedural models are painted by part id; web models keep their own materials
-    const shader = meta.web ? null : new Cesium.CustomShader({
-      uniforms: {
-        u_tail: { type: Cesium.UniformType.VEC3, value: new Cartesian3(0.8, 0.1, 0.1) },
-        u_accent: { type: Cesium.UniformType.VEC3, value: new Cartesian3(0.5, 0.5, 0.5) },
-        u_night: { type: Cesium.UniformType.FLOAT, value: 0 },
-        u_logo: { type: Cesium.UniformType.FLOAT, value: 0 },
-        u_win: { type: Cesium.UniformType.VEC4, value: new Cesium.Cartesian4(meta.cabin[0], meta.cabin[1], meta.cabin[2], meta.cabin[3]) },
-        u_winX: { type: Cesium.UniformType.FLOAT, value: meta.cabin[4] },
-      },
-      lightingModel: Cesium.LightingModel.PBR,
-      fragmentShaderText: SHADER,
-    });
+    // airline livery painted from model-space masks on procedural AND web models (see livery.js)
+    let shader = null;
+    try { shader = createLiveryShader(this.scene, type, meta); } catch (e) { console.warn("livery shader", e); }
     try {
       const m = await Cesium.Model.fromGltfAsync({
         url: meta.glb || `/models/${type}.glb`, show: false, minimumPixelSize: 0,
         ...(shader ? { customShader: shader } : {}),
         shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false,
       });
-      // add-ons call m._shader.setUniform(...) on pooled models: web models get a no-op stub
-      m._shader = shader || { setUniform() {} };
+      // add-ons call m._shader.setUniform(...) on pooled models (e.g. the collection's gold livery)
+      m._cs = shader;
+      m._shader = shader ? shaderHandle(shader) : { setUniform() {} };
       m._paintable = !!shader;
       m._type = type;
       this.scene.primitives.add(m);
@@ -298,6 +318,7 @@ export class AircraftLayer {
         this.icons.remove(e.bb);
         this.releaseModel(e);
         if (e.label) { this.labels.remove(e.label); e.label = null; }
+        this.dropLeader(e);
         this.entries.delete(id);
       }
     }
@@ -316,6 +337,9 @@ export class AircraftLayer {
         if (e.color) e.bb.color = e.color;
       }
     }
+    // rim light: cool sky tint by day, faint warm rim at night
+    const nt = this.night;
+    this._rim.x = 0.11 * (1 - nt) + 0.05 * nt; this._rim.y = 0.15 * (1 - nt) + 0.032 * nt; this._rim.z = 0.21 * (1 - nt) + 0.018 * nt;
     let lightIdx = 0, models = 0;
     for (const e of want) {
       if (!e.model) {
@@ -323,11 +347,7 @@ export class AircraftLayer {
         if (!m) continue;
         e.model = m;
         m.id = e.bb.id;
-        if (m._shader) {
-          const [tail, acc] = liveryOf(e.ac.meta.al, e.ac.meta.reg || e.ac.id);
-          m._shader.setUniform("u_tail", new Cartesian3(...tail));
-          m._shader.setUniform("u_accent", new Cartesian3(...acc));
-        }
+        if (m._cs) applyLivery(m._cs, e.ac.meta.al || "", e.ac.meta.reg || e.ac.id);
         e.lastGear = -1;
         e.modelT = now;
       }
@@ -335,13 +355,22 @@ export class AircraftLayer {
       lightIdx = this.placeModel(e, now, lightIdx);
     }
     for (let i = lightIdx; i < this.lightPool.length; i++) this.lightPool[i].show = false;
+    this.updateBlobs(want, sel, now);
     this.updateLabels(labelCands, now);
-    // selection ring
+    // selection ring (pulsing) + soft accent glow around the icon
     if (sel) {
-      this.ring.show = true;
+      const pulse = 0.5 + 0.5 * Math.sin(now / 1000 * 3.6);
+      const base = 0.62 * (CATEGORY_INFO[sel.ac.category]?.scale || 1);
+      const hide = sel.model && sel.silOn;
+      this.ring.show = !hide;
       this.ring.position = sel.pos;
-      this.ring.scale = sel.model && sel.silOn ? 0.0 : 0.62 * (CATEGORY_INFO[sel.ac.category]?.scale || 1);
-    } else this.ring.show = false;
+      this.ring.scale = base * (1 + 0.07 * pulse);
+      this.ring.color = Color.clone(SEL_COLOR, scratchRing).withAlpha(0.65 + 0.35 * pulse, scratchRing);
+      this.selGlow.show = !hide && !sel.model;
+      this.selGlow.position = sel.pos;
+      this.selGlow.scale = base * (1.5 + 0.25 * pulse);
+      this.selGlow.color = SEL_COLOR.withAlpha(0.22 + 0.12 * pulse, scratchGlow);
+    } else { this.ring.show = false; this.selGlow.show = false; }
     this.stats.icons = n;
     this.stats.models = models;
   }
@@ -350,8 +379,8 @@ export class AircraftLayer {
     const info = CATEGORY_INFO[ac.category] || CATEGORY_INFO.narrow;
     const id = { type: "aircraft", id: ac.id };
     const bb = this.icons.add({
-      image: aircraftIcon(info.icon), scale: 0.5 * info.scale, id,
-      scaleByDistance: new NearFarScalar(1.5e5, 1.0, 1.4e7, 0.32),
+      image: aircraftIcon(info.icon), scale: ICON_SCALE * info.scale, id,
+      scaleByDistance: ICON_SBD,
       alignedAxis: Cartesian3.UNIT_Z, disableDepthTestDistance: 0,
     });
     const e = { ac, bb, id, pos: new Cartesian3(), d2: 1e20, frame: 0, ck: null, model: null, label: null, phase: hashStr(ac.id) % 3, seed: (hashStr(ac.id) % 1000) / 1000 };
@@ -391,9 +420,10 @@ export class AircraftLayer {
     // inflated (distant) models don't need to cast shadows; hysteresis avoids toggling
     if (s > 1.6 && m.shadows !== Cesium.ShadowMode.DISABLED) m.shadows = Cesium.ShadowMode.DISABLED;
     else if (s < 1.25 && m.shadows !== Cesium.ShadowMode.ENABLED) m.shadows = Cesium.ShadowMode.ENABLED;
-    if (m._shader) {
-      m._shader.setUniform("u_night", this.night);
-      m._shader.setUniform("u_logo", e.lights?.logo ? this.night : 0);
+    if (m._cs) {
+      m._cs.setUniform("u_night", this.night);
+      m._cs.setUniform("u_logo", e.lights?.logo ? this.night : 0);
+      m._cs.setUniform("u_rim", this._rim);
     }
     if (m._gear && e.lastGear !== e.gear) { m._gear.show = !!e.gear; e.lastGear = e.gear; }
     // cross-fade: the icon fades out over the freshly shown model
@@ -495,18 +525,20 @@ export class AircraftLayer {
     const hov = this.hoverId != null && this.entries.get(this.hoverId);
     if (hov && show) top.add(hov);
     for (const e of this.entries.values()) {
-      if (e.label && !top.has(e)) { this.labels.remove(e.label); e.label = null; }
+      if (e.label && !top.has(e)) { this.labels.remove(e.label); e.label = null; this.dropLeader(e); }
     }
     for (const e of top) {
       if (!e.label) {
         e.label = this.labels.add({
-          font: "600 12.5px Inter, system-ui, sans-serif", fillColor: Color.WHITE, outlineColor: Color.fromBytes(4, 8, 14, 230),
-          outlineWidth: 3.2, style: Cesium.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new Cesium.Cartesian2(16, -14),
-          horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-          disableDepthTestDistance: 0, showBackground: false, id: e.id,
-          scaleByDistance: new NearFarScalar(2e4, 1.0, 8e5, 0.75),
+          font: "600 12px Inter, system-ui, sans-serif", fillColor: Color.WHITE, style: Cesium.LabelStyle.FILL,
+          pixelOffset: LABEL_OFFSET, horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          disableDepthTestDistance: 0, showBackground: true, backgroundColor: LABEL_BG, backgroundPadding: LABEL_PAD, id: e.id,
+          scaleByDistance: LABEL_SBD,
         });
         e.labelT = 0;
+        e.leader = this.leaders.pop() || this.icons.add({ image: this.leader, horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM, scaleByDistance: LABEL_SBD, color: LEADER_COLOR });
+        e.leader.show = true;
+        e.leader.id = e.id;
       }
       // Anchor on top of the 3D model (not at its wheels) and nudge it a little toward the camera so
       // its own model doesn't swallow it, while other aircraft/buildings in front still occlude it.
@@ -522,23 +554,99 @@ export class AircraftLayer {
         Ellipsoid.WGS84.geodeticSurfaceNormal(e.pos, scratchUp);
         e.label.position = Cartesian3.add(e.pos, Cartesian3.multiplyByScalar(scratchUp, lift, scratchUp), scratchUp);
       } else e.label.position = e.pos;
+      if (e.leader) {
+        e.leader.position = e.label.position;
+        if (e.leader.disableDepthTestDistance !== ddtOf(isSel)) e.leader.disableDepthTestDistance = ddtOf(isSel);
+        if (e.leaderPull !== pull) { e.leaderPull = pull; scratchLabelEye.z = pull; e.leader.eyeOffset = scratchLabelEye; }
+      }
       if (e.labelPull !== pull) { e.labelPull = pull; scratchLabelEye.z = pull; e.label.eyeOffset = scratchLabelEye; }
       const ddt = isSel ? Number.POSITIVE_INFINITY : 0;
       if (e.label.disableDepthTestDistance !== ddt) e.label.disableDepthTestDistance = ddt;
       // the HUD top bar covers the top ~70 px: hide labels whose text would sit underneath it
       const win = Cesium.SceneTransforms.worldToWindowCoordinates(this.scene, e.label.position, this._sc);
       const vis = !win || win.y - 14 - 16 > TOPBAR_PX;
-      if (e.label.show !== vis) e.label.show = vis;
+      if (e.label.show !== vis) { e.label.show = vis; if (e.leader) e.leader.show = vis; }
       if (now - e.labelT > 1000 || e.labelSel !== isSel) {
         e.labelSel = isSel;
         e.labelT = now;
         const m = e.ac.meta;
         const name = m.cs || m.fl || m.reg || e.ac.id.toUpperCase();
         const alt = e.gnd ? "GND" : e.altFt >= 18000 ? `FL${String(Math.round(e.altFt / 100)).padStart(3, "0")}` : `${Math.round(e.altFt / 50) * 50} ft`;
-        const text = `${name}\n${alt} · ${Math.round(e.gs / 0.514444)} kt`;
+        const kt = String(Math.round(e.gs / 0.514444)).padStart(3, "\u2007");
+        const text = `${name}\n${alt} · ${kt} kt`;
         if (e.label.text !== text) e.label.text = text;
-        e.label.fillColor = isSel ? SEL_COLOR : Color.WHITE;
+        e.label.fillColor = isSel ? SEL_TEXT : Color.WHITE;
+        e.label.backgroundColor = isSel ? LABEL_BG_SEL : LABEL_BG;
+        if (e.leader) e.leader.color = isSel ? SEL_COLOR : LEADER_COLOR;
       }
+    }
+  }
+
+  dropLeader(e) {
+    if (!e.leader) return;
+    e.leader.show = false;
+    this.leaders.push(e.leader);
+    e.leader = null;
+  }
+
+  // ------------------------------------------------------- contact shadows
+  async createBlob(sel) {
+    this.blobCreating++;
+    try {
+      if (!this.blobShader) {
+        const mk = v => new Cesium.CustomShader({
+          uniforms: { u_sel: { type: Cesium.UniformType.FLOAT, value: v }, u_t: { type: Cesium.UniformType.FLOAT, value: 0 } },
+          lightingModel: Cesium.LightingModel.UNLIT, translucencyMode: Cesium.CustomShaderTranslucencyMode.TRANSLUCENT,
+          fragmentShaderText: BLOB_SHADER,
+        });
+        this.blobShader = mk(0);
+        this.selShader = mk(1);
+      }
+      const m = await Cesium.Model.fromGltfAsync({
+        gltf: blobGltf(), show: false, customShader: sel ? this.selShader : this.blobShader,
+        shadows: Cesium.ShadowMode.DISABLED, cull: false,
+      });
+      this.scene.primitives.add(m);
+      m.readyEvent.addEventListener(() => { if (sel) this.selBlob = m; else this.blobs.push(m); this.blobCreating--; });
+      m.errorEvent.addEventListener(() => { this.blobCreating--; this.blobFailed = true; });
+    } catch (err) {
+      this.blobCreating--;
+      this.blobFailed = true;
+      console.warn("contact shadow", err);
+    }
+  }
+
+  placeBlob(b, e, k) {
+    const meta = this.fleet[e.model._type];
+    this._hpr.heading = (e.hdg - 90) * D2R; this._hpr.pitch = 0; this._hpr.roll = 0;
+    Cartesian3.fromDegrees(e.lon, e.lat, e.h + 0.15, Ellipsoid.WGS84, this._p);
+    Transforms.headingPitchRollToFixedFrame(this._p, this._hpr, Ellipsoid.WGS84, undefined, this._bm);
+    const s = e.s || 1;
+    this._bs.x = meta.length * 1.06 * s * k; this._bs.y = meta.span * 1.02 * s * k; this._bs.z = 1;
+    Matrix4.multiplyByScale(this._bm, this._bs, this._bm);
+    Matrix4.clone(this._bm, b.modelMatrix);
+    b.show = true;
+  }
+
+  updateBlobs(want, sel, now) {
+    let n = 0;
+    if (!this.blobFailed) {
+      for (const e of want) {
+        if (!e.model || !e.model.show || !e.gnd || e.d2 > BLOB_RANGE * BLOB_RANGE || (e.s || 1) > 2.5) continue;
+        if (n >= this.blobs.length) {
+          if (this.blobs.length + this.blobCreating < MAX_BLOBS && this.blobCreating < 4) this.createBlob(false);
+          continue;
+        }
+        this.placeBlob(this.blobs[n++], e, 1);
+      }
+    }
+    for (let i = n; i < this.blobs.length; i++) this.blobs[i].show = false;
+    // selected aircraft on the ground at true size: pulsing accent ring around it
+    const showSel = !!(sel && sel.model && sel.model.show && sel.gnd && sel.silOn);
+    if (showSel && !this.selBlob && !this.blobCreating && !this.blobFailed) this.createBlob(true);
+    if (this.selBlob) {
+      if (showSel) { this.selShader.setUniform("u_t", (now % 100000) / 1000); this.placeBlob(this.selBlob, sel, 1.25); }
+      else this.selBlob.show = false;
     }
   }
 
@@ -575,6 +683,17 @@ export class AircraftLayer {
 
 const RED = [1, 0.1, 0.06], GREEN = [0.12, 1, 0.35], WHITE = [1, 1, 1], STROBE = [0.92, 0.96, 1], BEACON = [1, 0.08, 0.04], LANDING = [1, 0.96, 0.86];
 const SEL_COLOR = Color.fromCssColorString("#5ee7ff");
+const SEL_TEXT = Color.fromCssColorString("#e6fbff");
+const LEADER_COLOR = Color.fromBytes(220, 232, 242, 150);
+const LABEL_BG = Color.fromBytes(8, 13, 20, 178);
+const LABEL_BG_SEL = Color.fromBytes(6, 52, 66, 225);
+const LABEL_PAD = new Cesium.Cartesian2(7, 4);
+const LABEL_OFFSET = new Cesium.Cartesian2(16, -14);
+const LABEL_SBD = new NearFarScalar(2e4, 1.0, 8e5, 0.8);
+const ICON_SBD = new NearFarScalar(6e4, 1.08, 1.2e7, 0.36);
+const ddtOf = sel => (sel ? Number.POSITIVE_INFINITY : 0);
+const scratchRing = new Color();
+const scratchGlow = new Color();
 const scratch4 = new Cesium.Cartesian4();
 const scratchLocal = new Cartesian3();
 const scratchW = new Cartesian3();

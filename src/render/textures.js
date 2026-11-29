@@ -85,14 +85,17 @@ export const airportDot = () => make("apdot", 32, (g, s) => {
   g.beginPath(); g.arc(r, r, 6, 0, Math.PI * 2); g.fill(); g.stroke();
 });
 
-// Top-down aircraft silhouettes, nose up. White fill so billboard colour tints them.
+// Top-down aircraft silhouettes, nose up (96 px, art drawn in a 64-unit space scaled 1.25x). White fill so
+// the billboard colour tints them; a soft dark halo + crisp dark outline keep them readable on bright
+// imagery and on the night globe; a faint centreline highlight gives some volume.
 export function aircraftIcon(kind) {
-  return make(`ac:${kind}`, 64, (g) => {
-    g.translate(32, 32);
+  return make(`ac2:${kind}`, 96, (g) => {
+    g.translate(48, 48);
+    g.scale(1.25, 1.25);
     g.lineJoin = "round";
     g.fillStyle = "#ffffff";
-    g.strokeStyle = "rgba(5,8,14,0.85)";
-    g.lineWidth = 2.6;
+    g.strokeStyle = "rgba(4,7,12,0.92)";
+    g.lineWidth = 2.2;
     const P = pts => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); };
     const shapes = [];
     const body = (w, top, bot) => shapes.push(() => { g.beginPath(); g.ellipse(0, (top + bot) / 2, w, (bot - top) / 2, 0, 0, Math.PI * 2); });
@@ -143,7 +146,29 @@ export function aircraftIcon(kind) {
       g.lineWidth = 1.2; shapes[0](); g.stroke(); g.lineWidth = 2.6;
       shapes.shift();
     }
+    // halo (drop shadow) under everything
+    g.save();
+    g.shadowColor = "rgba(0,0,0,0.75)"; g.shadowBlur = 7; g.shadowOffsetY = 1.2;
+    g.fillStyle = "rgba(0,0,0,0.55)";
+    for (const s of shapes) { s(); g.fill(); }
+    g.restore();
     for (const s of shapes) { s(); g.stroke(); }
     for (const s of shapes) { s(); g.fill(); }
+    // subtle shading: darker trailing edges, lighter spine
+    g.save();
+    g.globalCompositeOperation = "source-atop";
+    const sh = g.createLinearGradient(0, -30, 0, 30);
+    sh.addColorStop(0, "rgba(255,255,255,0)"); sh.addColorStop(1, "rgba(0,0,0,0.16)");
+    g.fillStyle = sh; g.fillRect(-40, -40, 80, 80);
+    g.restore();
   });
 }
+
+/** Label leader line: 16x14 px diagonal from the aircraft (bottom-left) to the label corner (top-right). */
+export const leaderTexture = () => make("leader", 16, (g) => {
+  g.strokeStyle = "rgba(255,255,255,1)";
+  g.lineWidth = 1.4;
+  g.lineCap = "round";
+  g.beginPath(); g.moveTo(1.5, 15); g.lineTo(15, 2.5); g.stroke();
+  g.fillStyle = "#fff"; g.beginPath(); g.arc(2, 14.2, 1.6, 0, Math.PI * 2); g.fill();
+});

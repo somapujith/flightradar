@@ -1,4 +1,5 @@
 // ICAO type designator -> rendering category / model, plus airline paint colours.
+import { schemeFor, hexToRgb } from "../render/liveryData.js";
 
 const CAT = {};
 const add = (cat, list) => list.split(/\s+/).filter(Boolean).forEach(t => (CAT[t] = cat));
@@ -29,66 +30,27 @@ export function categoryOf(type, adsbCat) {
 }
 
 export const CATEGORY_INFO = {
-  heavy: { model: "heavy", icon: "heavy", scale: 1.3, name: "Heavy (4 engines)" },
-  wide: { model: "wide", icon: "wide", scale: 1.18, name: "Wide-body" },
+  heavy: { model: "heavy", icon: "heavy", scale: 1.42, name: "Heavy (4 engines)" },
+  wide: { model: "wide", icon: "wide", scale: 1.27, name: "Wide-body" },
   narrow: { model: "narrow", icon: "narrow", scale: 1.0, name: "Narrow-body" },
-  regional: { model: "regional", icon: "narrow", scale: 0.88, name: "Regional jet" },
-  turboprop: { model: "turboprop", icon: "prop", scale: 0.85, name: "Turboprop" },
-  bizjet: { model: "bizjet", icon: "bizjet", scale: 0.75, name: "Business jet" },
-  light: { model: "light", icon: "light", scale: 0.62, name: "Light aircraft" },
-  heli: { model: "heli", icon: "heli", scale: 0.7, name: "Helicopter" },
+  regional: { model: "regional", icon: "narrow", scale: 0.86, name: "Regional jet" },
+  turboprop: { model: "turboprop", icon: "prop", scale: 0.8, name: "Turboprop" },
+  bizjet: { model: "bizjet", icon: "bizjet", scale: 0.72, name: "Business jet" },
+  light: { model: "light", icon: "light", scale: 0.6, name: "Light aircraft" },
+  heli: { model: "heli", icon: "heli", scale: 0.66, name: "Helicopter" },
 };
 
-// Approximate tail colours of well-known airlines (main, accent). Others get a stable hashed colour.
-const LIVERY = {
-  AAL: ["#b6bcc4", "#c8102e"], DAL: ["#0b2a5b", "#c8102e"], UAL: ["#1e3a8a", "#0b1f4b"], SWA: ["#304cb2", "#e2231a"],
-  JBU: ["#0033a0", "#7ab8e8"], ASA: ["#0b3d64", "#33b5e5"], FFT: ["#0d6b3d", "#76bc21"], NKS: ["#ffec00", "#111111"],
-  ACA: ["#1b1b1b", "#d22630"], WJA: ["#00a3ad", "#1b365d"], AMX: ["#0b2341", "#b7a46b"],
-  BAW: ["#0b2a5b", "#c8102e"], VIR: ["#c8102e", "#5c0b2e"], EZY: ["#ff6600", "#ffffff"], RYR: ["#073590", "#f1c933"],
-  DLH: ["#05164d", "#f9b000"], AFR: ["#ffffff", "#002157"], KLM: ["#00a1de", "#ffffff"], IBE: ["#d7192d", "#ffcc00"],
-  SWR: ["#e20613", "#ffffff"], AUA: ["#e20613", "#ffffff"], SAS: ["#000f9f", "#c8102e"], FIN: ["#0b1560", "#ffffff"],
-  TAP: ["#00a14b", "#e4002b"], ITY: ["#0b2d6b", "#2e9cdb"], AZA: ["#00843d", "#c8102e"], EIN: ["#00805a", "#ffffff"],
-  WZZ: ["#c6007e", "#24206e"], VLG: ["#ffcc00", "#333333"], EWG: ["#a5027d", "#0b1560"], NAX: ["#d81939", "#ffffff"],
-  THY: ["#c70a0c", "#ffffff"], PGT: ["#fdb913", "#7d7d7d"], AEE: ["#003b7a", "#5fa8d3"], LOT: ["#11397e", "#ffffff"],
-  UAE: ["#d71921", "#00873e"], ETD: ["#bd8b13", "#5b4a3a"], QTR: ["#5c0632", "#a6a6a6"], SVA: ["#006c35", "#0b2f6b"],
-  ELY: ["#0b2a5b", "#ffffff"], MSR: ["#0b2a5b", "#d4af37"], RJA: ["#8a1538", "#b0a26a"], GFA: ["#c8102e", "#b7a46b"],
-  SIA: ["#0b1f4b", "#f7b52c"], CPA: ["#00645a", "#a6a6a6"], CRK: ["#7a1f3d", "#ffffff"], ANA: ["#0b2a7a", "#00a1e9"],
-  JAL: ["#ffffff", "#c8102e"], KAL: ["#7ab8e8", "#0b2a5b"], AAR: ["#4d4d4f", "#c8102e"], CCA: ["#c8102e", "#ffffff"],
-  CES: ["#0b2a5b", "#c8102e"], CSN: ["#0b4ea2", "#c8102e"], HDA: ["#00645a", "#ffffff"], CAL: ["#e8a0b4", "#0b2a5b"],
-  EVA: ["#00645a", "#f7941d"], THA: ["#4b1e74", "#c69214"], MAS: ["#0b2a7a", "#c8102e"], GIA: ["#007a8a", "#6bb9c4"],
-  QFA: ["#e0001b", "#ffffff"], VOZ: ["#c8102e", "#5c0b2e"], ANZ: ["#111111", "#ffffff"], JST: ["#ff6600", "#111111"],
-  AIC: ["#c8102e", "#f7a800"], IGO: ["#1c1c6e", "#ffffff"], VTI: ["#6b1d48", "#c9a227"], AXB: ["#c8102e", "#f47920"],
-  TAM: ["#1b1464", "#e6007e"], GLO: ["#ff6600", "#ffffff"], AZU: ["#0b3d91", "#00a1de"], ARG: ["#5fa8d3", "#0b2a5b"],
-  AVA: ["#c8102e", "#111111"], CMP: ["#0b2a5b", "#c4a35a"], LAN: ["#1b1464", "#e6007e"],
-  ETH: ["#078930", "#fcdd09"], KQA: ["#c8102e", "#111111"], SAA: ["#0b2a5b", "#00843d"], RAM: ["#c8102e", "#00643c"],
-  FDX: ["#4d148c", "#ff6600"], UPS: ["#351c15", "#ffb500"], GTI: ["#0b2a5b", "#c8102e"], CLX: ["#0b2a5b", "#c8102e"],
-  DHK: ["#ffcc00", "#d40511"], BOX: ["#ffcc00", "#d40511"], ABW: ["#0b2a5b", "#f7941d"], CKS: ["#c8102e", "#ffffff"],
-  EJA: ["#c9c9c9", "#0b2a5b"], VJT: ["#c8102e", "#ffffff"],
-};
-
+// Tail colours (main, accent) as sRGB 0..1 triples, derived from the full livery table
+// (src/render/liveryData.js). Unknown airlines get a stable generated scheme.
 const cache = new Map();
 export function liveryOf(airlineIcao, seed = "") {
   const key = airlineIcao || seed;
-  if (cache.has(key)) return cache.get(key);
-  let v;
-  if (LIVERY[airlineIcao]) v = LIVERY[airlineIcao].map(hexToRgb);
-  else {
-    let h = 0;
-    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
-    const hue = (h % 360) / 360;
-    v = [hsl(hue, 0.55, 0.36), hsl((hue + 0.08) % 1, 0.6, 0.55)];
-  }
+  let v = cache.get(key);
+  if (v) return v;
+  const s = schemeFor(airlineIcao || "", airlineIcao ? "" : seed);
+  v = [hexToRgb(s.t), hexToRgb(s.t2 !== s.t ? s.t2 : s.e !== s.f ? s.e : s.t3)];
   cache.set(key, v);
   return v;
-}
-
-function hexToRgb(h) {
-  const n = parseInt(h.slice(1), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
-}
-function hsl(h, s, l) {
-  const f = n => { const k = (n + h * 12) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
-  return [f(0), f(8), f(4)];
 }
 
 // Airlines used by the simulator, by country of departure.

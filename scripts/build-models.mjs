@@ -217,6 +217,14 @@ function propeller(m, R, blades, chord) {
   }
 }
 
+// Model-frame geometry the runtime livery shader uses for its paint masks (see src/render/livery.js).
+// R/W: fuselage vertical/horizontal radius; zt/zn: tail/nose z; fin: [yRoot, yTip, leRoot, leTip, teRoot,
+// teTip, halfThickness]; eng: [[|x|, y, z(centre), radius, halfLength], ...] (mirrored to both sides).
+function paintMeta(Rv, W, L, fin, eng) {
+  const r = v => Math.round(v * 100) / 100;
+  return { R: r(Rv), W: r(W), zt: r(-L / 2), zn: r(L / 2), fin: fin.map(r), eng: eng.map(e => e.map(r)) };
+}
+
 // --------------------------------------------------------------- aircraft defs
 function jet(cfg) {
   const body = new Mesh(), gear = new Mesh();
@@ -232,7 +240,9 @@ function jet(cfg) {
   fin(body, { y: R * 0.3, zLE: tz + cfg.finRoot * 0.6, rootChord: cfg.finRoot, tipChord: cfg.finRoot * 0.4, height: cfg.finH, sweepDeg: cfg.sweep + 10 });
   // engines
   const sw = Math.tan(cfg.sweep * Math.PI / 180), dh = Math.tan((cfg.dihedral ?? 5) * Math.PI / 180);
+  const eng = [];
   for (const ex of cfg.engines || []) {
+    eng.push([ex, wy + (ex - R * 0.7) * dh - cfg.engR * 1.15, cfg.wingZ - (ex - R * 0.7) * sw + cfg.engLen * 0.15, cfg.engR, cfg.engLen * 0.5]);
     for (const side of [1, -1]) {
       const x = side * ex;
       const leZ = cfg.wingZ - (ex - R * 0.7) * sw;
@@ -242,6 +252,7 @@ function jet(cfg) {
     }
   }
   if (cfg.rearEngines) {
+    eng.push([R + cfg.engR * 1.25, R * 0.35, -L / 2 + L * 0.27, cfg.engR, cfg.engLen * 0.5]);
     for (const side of [1, -1]) {
       const x = side * (R + cfg.engR * 1.25);
       nacelle(body, x, R * 0.35, -L / 2 + L * 0.27, cfg.engR, cfg.engLen);
@@ -259,7 +270,9 @@ function jet(cfg) {
     taxi: [L / 2 - L * 0.11, 0, groundY + cfg.gearH * 0.9], logo: [-L / 2 + L * 0.12, 0, R * 0.8],
   };
   const cabin = [-L / 2 + L * 0.3, L / 2 - L * 0.16, R * 0.3, Math.max(0.13, R * 0.085), R * 0.55];
-  return { nodes: [{ name: "body", mesh: body }, { name: "gear", mesh: gear }], groundOffset: -groundY, len: L, span: cfg.span, lights, cabin };
+  const finLE = tz + cfg.finRoot * 0.6, finTipLE = finLE - cfg.finH * Math.tan((cfg.sweep + 10) * Math.PI / 180);
+  const paint = paintMeta(R * 1.06, R, L, [R * 0.3, R * 0.3 + cfg.finH, finLE, finTipLE, finLE - cfg.finRoot, finTipLE - cfg.finRoot * 0.4, Math.max(0.3, cfg.finRoot * 0.08)], eng);
+  return { nodes: [{ name: "body", mesh: body }, { name: "gear", mesh: gear }], groundOffset: -groundY, len: L, span: cfg.span, lights, cabin, paint };
 }
 
 function turboprop(cfg) {
@@ -271,8 +284,9 @@ function turboprop(cfg) {
   const tz = -L / 2 + L * 0.08;
   fin(body, { y: R * 0.4, zLE: tz + cfg.finRoot * 0.55, rootChord: cfg.finRoot, tipChord: cfg.finRoot * 0.55, height: cfg.finH, sweepDeg: 30 });
   wing(body, { span: cfg.hsSpan, rootChord: cfg.hsRoot, tipChord: cfg.hsRoot * 0.6, sweepDeg: 10, dihedralDeg: 0, zLE: tz + cfg.finRoot * 0.25 - cfg.finH * 0.55, y: R * 0.4 + cfg.finH * 0.97, thick: 0.1, x0: 0.05, part: PART.TAIL });
-  const props = [];
+  const props = [], eng = [];
   for (const ex of cfg.engines) {
+    eng.push([ex, wy - cfg.engR * 0.2, cfg.wingZ - cfg.engLen * 0.12, cfg.engR, cfg.engLen * 0.5]);
     for (const side of [1, -1]) {
       const x = side * ex, y = wy - cfg.engR * 0.2, z = cfg.wingZ - cfg.engLen * 0.12;
       nacelle(body, x, y, z, cfg.engR, cfg.engLen, { spinner: true });
@@ -290,7 +304,9 @@ function turboprop(cfg) {
     taxi: [L / 2 - L * 0.1, 0, groundY + cfg.gearH * 0.9], logo: [-L / 2 + 2, 0, R],
   };
   const cabin = [-L / 2 + L * 0.33, L / 2 - L * 0.17, R * 0.25, Math.max(0.13, R * 0.1), R * 0.55];
-  return { nodes: [{ name: "body", mesh: body }, { name: "gear", mesh: gear }, ...props], groundOffset: -groundY, len: L, span: cfg.span, lights, cabin };
+  const finLE = tz + cfg.finRoot * 0.55, finTipLE = finLE - cfg.finH * Math.tan(30 * Math.PI / 180);
+  const paint = paintMeta(R * 1.06, R, L, [R * 0.4, R * 0.4 + cfg.finH, finLE, finTipLE, finLE - cfg.finRoot, finTipLE - cfg.finRoot * 0.55, 0.3], eng);
+  return { nodes: [{ name: "body", mesh: body }, { name: "gear", mesh: gear }, ...props], groundOffset: -groundY, len: L, span: cfg.span, lights, cabin, paint };
 }
 
 function lightSingle() {
@@ -311,7 +327,8 @@ function lightSingle() {
     beaconTop: [-L / 2 + 0.9, 0, R * 0.3 + 1.45], beaconBot: [-0.5, 0, -R * 0.95],
     landL: [L / 2 - 0.4, 0.25, -0.15], landR: [L / 2 - 0.4, -0.25, -0.15], taxi: [1.1, 3.2, R * 1.1], logo: [-L / 2 + 1, 0, R],
   };
-  return { nodes: [{ name: "body", mesh: body }, { name: "gear", mesh: gear }, { name: "prop0", mesh: pm, t: [0, 0, L / 2 + 0.2], spin: [0, 0, 1], period: 0.1 }], groundOffset: -groundY, len: L, span: 11, lights };
+  const paint = paintMeta(R * 1.15, R, L, [R * 0.3, R * 0.3 + 1.4, -L / 2 + 1.6, -L / 2 + 1.6 - 1.4 * Math.tan(35 * Math.PI / 180), -L / 2 + 0.1, -L / 2 + 0.1, 0.15], []);
+  return { nodes: [{ name: "body", mesh: body }, { name: "gear", mesh: gear }, { name: "prop0", mesh: pm, t: [0, 0, L / 2 + 0.2], spin: [0, 0, 1], period: 0.1 }], groundOffset: -groundY, len: L, span: 11, lights, paint };
 }
 
 function helicopter() {
@@ -351,6 +368,7 @@ function helicopter() {
       { name: "rotor", mesh: rotor, t: [0, R * 1.15 + 0.52, 0.3], spin: [0, 1, 0], period: 0.28 },
       { name: "tailrotor", mesh: tr, t: [0.28, 0.75, -6.75], spin: [1, 0, 0], period: 0.09 }],
     groundOffset: -groundY, len: 13, span: 11,
+    paint: { R: 1.2, W: 1.05, zt: -7, zn: 3, fin: [0.45, 1.75, -6.1, -7.01, -7.1, -7.4, 0.15], eng: [] },
     lights: {
       navL: [0.6, 1.1, -0.2], navR: [0.6, -1.1, -0.2], tail: [-6.95, 0, 0.5], beaconTop: [-1.2, 0, R * 1.2],
       beaconBot: [0, 0, -R * 1.25], landL: [2.4, 0.3, -R * 0.95], landR: [2.4, -0.3, -R * 0.95], taxi: [2.4, 0, -R * 0.95], logo: [-6, 0, 1.2],
@@ -453,7 +471,7 @@ for (const [name, make] of Object.entries(FLEET)) {
   const file = path.join(OUT_DIR, `${name}.glb`);
   writeGLB(file, model);
   const r2 = a => a.map(v => Math.round(v * 100) / 100);
-  meta[name] = { groundOffset: +model.groundOffset.toFixed(2), length: model.len, span: model.span, radius: +model.radius.toFixed(2), lights: Object.fromEntries(Object.entries(model.lights).map(([k, v]) => [k, r2(v)])), cabin: r2(model.cabin || [0, 0, 0, 0, 99]) };
+  meta[name] = { groundOffset: +model.groundOffset.toFixed(2), length: model.len, span: model.span, radius: +model.radius.toFixed(2), lights: Object.fromEntries(Object.entries(model.lights).map(([k, v]) => [k, r2(v)])), cabin: r2(model.cabin || [0, 0, 0, 0, 99]), ...(model.paint ? { paint: model.paint } : {}) };
   console.log(`${name.padEnd(10)} ${(fs.statSync(file).size / 1024).toFixed(0)} KB  tris=${model.nodes.reduce((s, n) => s + n.mesh.p.length / 9, 0)}`);
 }
 fs.writeFileSync(path.join(OUT_DIR, "fleet.json"), JSON.stringify(meta, null, 1));
