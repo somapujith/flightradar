@@ -207,12 +207,13 @@ export class AircraftLayer {
     if (typeof document === "undefined" || document.getElementById("model-credits")) return;
     const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const href = u => (/^https?:\/\//.test(u || "") ? esc(u) : "");
-    const rows = Object.entries(man.aircraft || {}).map(([key, a]) => {
+    const list = group => Object.entries(group || {}).map(([key, a]) => {
       const t = href(a.url) ? `<a href="${href(a.url)}" target="_blank" rel="noopener">${esc(a.title || key)}</a>` : esc(a.title || key);
       const au = href(a.authorUrl) ? `<a href="${href(a.authorUrl)}" target="_blank" rel="noopener">${esc(a.author)}</a>` : esc(a.author || "unknown");
       const lic = href(a.licenseUrl) ? `<a href="${href(a.licenseUrl)}" target="_blank" rel="noopener">${esc(a.license)}</a>` : esc(a.license || "");
       return `<li><b>${t}</b> by ${au} · ${lic}${a.source ? `<br><small>${esc(a.source)}</small>` : ""}</li>`;
     }).join("");
+    const rows = list(man.aircraft), props = list(man.props);
     const root = document.createElement("div");
     root.id = "model-credits";
     root.innerHTML = `
@@ -226,11 +227,13 @@ export class AircraftLayer {
 #model-credits h4{margin:0 0 6px;font-size:12px;color:#5ee7ff;display:flex;justify-content:space-between}
 #model-credits h4 button{all:unset;cursor:pointer;opacity:.7}
 #model-credits ul{margin:0;padding-left:16px;line-height:1.45}#model-credits li{margin:0 0 5px}
-#model-credits a{color:#9fdcf0}#model-credits small{opacity:.6}
+#model-credits h5{margin:8px 0 4px;font-size:11px;color:#5ee7ff}#model-credits a{color:#9fdcf0}#model-credits small{opacity:.6}
 </style>
 <button type="button" aria-expanded="false">3D models: credits</button>
 <div class="panel" role="dialog" aria-label="3D model credits"><h4>3D aircraft models <button type="button" aria-label="Close">✕</button></h4>
-<ul>${rows}</ul><p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation. Procedural fallbacks © AeroScope.</p></div>`;
+<ul>${rows}</ul>${props ? `<h5>Airport vehicles</h5><ul>${props}</ul>` : ""}
+<p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation. Procedural fallbacks © AeroScope.</p>
+<p style="margin:4px 0 0"><a href="https://github.com/somapujith/flightradar/blob/main/ATTRIBUTION.md" target="_blank" rel="noopener">Full attribution (ATTRIBUTION.md)</a></p></div>`;
     const [btn, panel] = [root.querySelector(":scope>button"), root.querySelector(".panel")];
     const toggle = open => { root.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
     btn.addEventListener("click", () => toggle(!root.classList.contains("open")));
