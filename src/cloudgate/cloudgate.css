@@ -1,0 +1,24 @@
+/* cloud gate overlay: above the globe, below the HUD (z 10); never intercepts input */
+#cloudgate {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 5;
+  pointer-events: none;
+  display: none;
+}
+/* DOM aircraft markers drawn over the globe by other add-ons stay hidden behind the clouds too */
+body.cloudgate-on .nm-bracket { visibility: hidden !important; }
+
+/* While the clouds are closed no flight data shows anywhere: panels that list or describe
+   aircraft fade out with the curtain and come back with it (layout and state untouched). */
+#airport, #flight, #trx, .rsc-panel, #nm-panel, #nm-banner, #atc-root, #topbar .stat {
+  transition: opacity 0.45s ease;
+}
+body.cloudgate-on #airport, body.cloudgate-on #flight, body.cloudgate-on #trx,
+body.cloudgate-on .rsc-panel, body.cloudgate-on #nm-panel, body.cloudgate-on #nm-banner,
+body.cloudgate-on #atc-root, body.cloudgate-on #topbar .stat {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
