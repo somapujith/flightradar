@@ -34,8 +34,10 @@ export function createViewer(container) {
   // keep the day/night shading at every zoom level (defaults switch it off below 10,000 km)
   globe.lightingFadeOutDistance = 1;
   globe.lightingFadeInDistance = 2;
-  globe.nightFadeOutDistance = 1;
-  globe.nightFadeInDistance = 2;
+  // ground-atmosphere "night darkness" would paint over the night side (and the city lights) when
+  // seen from altitude: push its fade range beyond any camera distance so the imagery stays visible
+  globe.nightFadeOutDistance = 1e9;
+  globe.nightFadeInDistance = 1.1e9;
   globe.atmosphereLightIntensity = 11;
   globe.baseColor = Cesium.Color.fromBytes(8, 14, 24);
   scene.fog.enabled = true;
@@ -65,19 +67,28 @@ export function createViewer(container) {
   }));
   nightLights.dayAlpha = 0.0;
   nightLights.nightAlpha = 1.0;
-  nightLights.brightness = 1.6;
-  nightLights.gamma = 0.9;
-  return { viewer, layers: { base, nightLights } };
+  nightLights.brightness = 2.6; // the night side is shaded to ~30%: compensate so cities glow
+  nightLights.gamma = 1.25;
+  // black (unlit) pixels become transparent so the lights overlay the dimmed ground instead of
+  // painting it black when the layer is blended in close to the ground
+  nightLights.colorToAlpha = Cesium.Color.BLACK;
+  nightLights.colorToAlphaThreshold = 0.035;
+  return { viewer, layers: { base, nightLights, style: "satellite" } };
 }
 
 export function setMapStyle(viewer, layersRef, style) {
   const layers = viewer.imageryLayers;
   const old = layersRef.base;
+  if (!MAP_STYLES[style] || layersRef.style === style) return;
   const nl = new Cesium.ImageryLayer(MAP_STYLES[style]());
   nl.dayAlpha = 1;
   nl.nightAlpha = style === "dark" ? 1 : 0.12;
-  if (style === "dark") nl.brightness = 1.25;
-  layers.add(nl, 0);
+  // the dark map is already a night palette: keep it fully visible on the night side
+  // (Environment reads _styleNight; undefined = automatic satellite dimming)
+  nl._styleNight = style === "dark" ? 1 : undefined;
+  if (style === "dark") nl.brightness = 1.35;
+  layers.add(nl, 0); // always below the city-lights layer
   layers.remove(old, true);
   layersRef.base = nl;
+  layersRef.style = style;
 }
