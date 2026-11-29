@@ -100,10 +100,10 @@ export class HUD {
       controls.classList.toggle("collapsed");
       store.set("hud.controls", controls.classList.contains("collapsed") ? "closed" : "open");
     });
+    const typing = t => t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName || ""));
     document.addEventListener("keydown", e => {
-      const t = e.target;
-      if (e.ctrlKey || e.metaKey || e.altKey || t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable) return;
-      const k = e.key.toLowerCase();
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || typing(e.target) || typing(document.activeElement)) return;
+      const k = (e.key || "").toLowerCase();
       if (k === "escape") { if (!$("#help").hidden) $("#help").hidden = true; else this.h.escape(); }
       else if (k === "f") this.h.camera("follow");
       else if (k === "c") this.h.camera("chase");
@@ -116,7 +116,8 @@ export class HUD {
       else if (k === "?") $("#help").hidden = !$("#help").hidden;
     });
     $("#help-btn").addEventListener("click", () => ($("#help").hidden = !$("#help").hidden));
-    $("#help").addEventListener("click", () => ($("#help").hidden = true));
+    // click anywhere closes, except on a link (credits) so it can open
+    $("#help").addEventListener("click", e => { if (!e.target.closest("a")) $("#help").hidden = true; });
   }
 
   setControls(s) {
@@ -373,8 +374,17 @@ const TEMPLATE = `
 <div id="toasts"></div>
 <div id="help" hidden><div class="card">
   <h3>Controls</h3>
-  <p><kbd>Click</kbd> aircraft / airport to inspect · <kbd>Esc</kbd> release camera / deselect · <kbd>/</kbd> search</p>
-  <p><kbd>F</kbd> follow · <kbd>C</kbd> chase · <kbd>V</kbd> cockpit · <kbd>T</kbd> tower view · <kbd>O</kbd> cinematic orbit</p>
-  <p><kbd>L</kbd> labels · <kbd>N</kbd> night preview · mouse: left-drag rotate, right-drag / wheel zoom, middle-drag tilt</p>
-  <p class="dim">Live data: FlightRadar24 (primary, global) merged with adsb.lol (ADS-B, high-rate near your view). Airports: OurAirports + OpenStreetMap. Lighting follows FAA/ICAO layouts (ALSF-2 / MALSR, PAPI, TDZ, centreline, edge, taxiway, stop bars).</p>
+  <h4>Mouse</h4>
+  <p><kbd>Click</kbd> aircraft / airport to inspect · <kbd>Left-drag</kbd> rotate · <kbd>Right-drag</kbd> / <kbd>Wheel</kbd> zoom · <kbd>Middle-drag</kbd> / <kbd>Ctrl</kbd>+drag tilt</p>
+  <h4>Camera</h4>
+  <p><kbd>F</kbd> follow · <kbd>C</kbd> chase · <kbd>V</kbd> cockpit · <kbd>T</kbd> tower view · <kbd>O</kbd> cinematic orbit · <kbd>Esc</kbd> release camera / deselect / close</p>
+  <h4>View</h4>
+  <p><kbd>/</kbd> search · <kbd>L</kbd> flight labels · <kbd>N</kbd> night preview · <kbd>W</kbd> weather widget · <kbd>?</kbd> this help</p>
+  <h4>Panels &amp; add-ons</h4>
+  <p><kbd>A</kbd> ATC radio · <kbd>B</kbd> traffic explorer · <kbd>D</kbd> diorama · <kbd>G</kbd> ground ops · <kbd>I</kbd> spotter logbook · <kbd>M</kbd> sound on / off · radar scope from its dock button</p>
+  <h4>Tour &amp; spotting</h4>
+  <p><kbd>K</kbd> cinematic tour · <kbd>J</kbd> runway spotter mode · <kbd>P</kbd> screenshot</p>
+  <p>While a tour / spotter runs: <kbd>X</kbd> letterbox · <kbd>→</kbd> next moment / spot · <kbd>←</kbd> previous spot · <kbd>R</kbd> other runway (spotter) · <kbd>Esc</kbd> stop · any click / drag / wheel takes the camera back</p>
+  <h4>Data &amp; credits</h4>
+  <p class="dim">Flights: FlightRadar24 via FlightRadarAPI (unofficial; primary, global) merged with adsb.lol (ADS-B, high-rate near your view). Airports: OurAirports + OpenStreetMap. Imagery &amp; maps: Esri, CARTO, NASA GIBS. Weather: Open-Meteo, OpenWeatherMap, RainViewer. Lighting follows FAA/ICAO layouts (ALSF-2 / MALSR, PAPI, TDZ, centreline, edge, taxiway, stop bars). Full list &amp; licences: <a href="https://github.com/somapujith/flightradar/blob/main/ATTRIBUTION.md" target="_blank" rel="noopener noreferrer">ATTRIBUTION.md</a></p>
 </div></div>`;

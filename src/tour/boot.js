@@ -77,16 +77,20 @@ function install(R) {
   // another camera mode (follow / chase / cockpit / tower / orbit) takes over the camera
   D.camCtl.on(mode => { if (mode !== "free" && anyActive()) stopAll(true); });
 
+  // Keys: K tour · J spotter · P screenshot · Esc stop; while active: X letterbox, ←/→ skip, R runway.
+  // (Letterbox is X, not B: B belongs to the traffic explorer, whose document-level listener runs
+  // before this window-level one, so B would always toggle both.)
+  const typing = t => t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName || ""));
   window.addEventListener("keydown", e => {
-    const t = e.target;
-    if (e.ctrlKey || e.metaKey || e.altKey || (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable))) return;
-    const k = e.key.toLowerCase();
+    if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || typing(document.activeElement)) return;
+    const k = (e.key || "").toLowerCase();
+    if (e.repeat && k !== "arrowright" && k !== "arrowleft") return;
     if (k === "k") toggleTour();
     else if (k === "j") toggleSpotter();
     else if (k === "p") screenshot();
     else if (k === "escape") { if (anyActive()) stopAll(); }
     else if (!anyActive()) return;
-    else if (k === "b") act("lb");
+    else if (k === "x") act("lb");
     else if (k === "arrowright") { e.preventDefault(); if (director.active) director.skip(); else spotter.nextSpot(1); }
     else if (k === "arrowleft") { e.preventDefault(); if (spotter.active) spotter.nextSpot(-1); }
     else if (k === "r" && spotter.active) spotter.nextRunway();

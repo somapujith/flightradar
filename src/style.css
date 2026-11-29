@@ -186,8 +186,12 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .toast.out { opacity: 0; transform: translateY(8px); }
 @keyframes toastin { from { opacity: 0; transform: translateY(8px); } }
 #help { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,0.45); }
-#help .card { max-width: 620px; background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; font-size: 13px; line-height: 1.6; }
+#help .card { max-width: 620px; max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; margin: 0 16px; background: var(--bg2); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; font-size: 13px; line-height: 1.6; }
 #help h3 { margin: 0 0 8px; }
+#help h4 { margin: 12px 0 2px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
+#help p { margin: 0 0 4px; }
+#help kbd { margin-left: 0; }
+#help a { color: var(--accent); }
 
 /* --------------------------------------------------------------- loading */
 #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: radial-gradient(circle at 50% 45%, #0b1626, #02050a 70%); z-index: 50; transition: opacity 0.9s; }

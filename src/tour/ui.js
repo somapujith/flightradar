@@ -35,7 +35,7 @@ export class TourUI {
 <div class="tr-ctl" role="toolbar">
   <span class="tr-ctl-name">CINEMATIC TOUR</span>
   <button data-a="next" title="Next moment (→)">${ICONS.next}</button>
-  <button data-a="lb" title="Letterbox (B)">${ICONS.lb}</button>
+  <button data-a="lb" title="Letterbox (X)">${ICONS.lb}</button>
   <button data-a="shot" title="Screenshot (P)">${ICONS.shot}</button>
   <button data-a="stop" title="Stop (Esc)">${ICONS.stop}</button>
   <i class="tr-prog"><i></i></i>
@@ -45,7 +45,7 @@ export class TourUI {
     <button data-a="sprev" title="Previous spot (←)">${ICONS.prev}</button>
     <button data-a="snext" title="Next spot (→)">${ICONS.next}</button>
     <button data-a="srwy" title="Other runway (R)">${ICONS.rwy}</button>
-    <button data-a="lb" title="Letterbox (B)">${ICONS.lb}</button>
+    <button data-a="lb" title="Letterbox (X)">${ICONS.lb}</button>
     <button data-a="stop" title="Exit spotter (Esc / J)">${ICONS.stop}</button>
   </div>
   <div class="tr-spot-n"><span class="tr-spot-k"></span><b class="tr-spot-cs"></b><span class="tr-spot-ty"></span><span class="tr-spot-eta"></span></div>
