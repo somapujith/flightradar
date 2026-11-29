@@ -204,10 +204,9 @@ void main() {
   vec3 outC = cl.rgb + (1.0 - cl.a) * col;
   // ------------------------------------------------------------ grade
   float l = dot(outC, vec3(0.299, 0.587, 0.114));
-  // The materials already carry the miniature palette. Keep cream roofs neutral and glazing blue.
-  vec3 g = mix(vec3(l), outC, 1.025);
-  g = (g - 0.5) * 1.015 + 0.5;
-  g *= mix(vec3(1.0), vec3(1.008, 1.0, 0.99), smoothstep(0.45, 1.0, l) * (1.0 - u_night));
+  vec3 g = mix(vec3(l), outC, 1.12);
+  g = (g - 0.5) * 1.05 + 0.5;
+  g *= mix(vec3(1.0), vec3(1.035, 1.0, 0.95), smoothstep(0.45, 1.0, l) * (1.0 - u_night));
   g = mix(g, g * vec3(0.86, 0.93, 1.12), u_night * 0.45);
   out_FragColor = vec4(mix(scene.rgb, clamp(g, 0.0, 1.0), u_strength), scene.a);
 }
@@ -223,8 +222,8 @@ void main() {
   vec4 base = texture(colorTexture, uv);
   if (u_strength <= 0.001) { out_FragColor = base; return; }
   vec2 d = uv - vec2(0.5, 0.5);
-  // Keep most of the airport sharp; only the outer rim gets a restrained miniature softness.
-  float band = smoothstep(0.28, 0.64, abs(d.y) + 0.18 * abs(d.x));
+  // focus band through the middle; blur grows toward the top/bottom and the far corners
+  float band = smoothstep(0.16, 0.5, abs(d.y) * 1.05 + 0.3 * abs(d.x));
   float rad = band * u_amount * u_strength;
   vec3 c = base.rgb;
   if (rad > 0.25) {
@@ -240,7 +239,7 @@ void main() {
   }
   // vignette
   float v = smoothstep(0.42, 1.05, length(d * vec2(1.15, 1.0)) * 1.25);
-  c *= 1.0 - 0.1 * v * u_strength;
+  c *= 1.0 - 0.3 * v * u_strength;
   out_FragColor = vec4(c, base.a);
 }`;
 
@@ -248,7 +247,7 @@ export class DioramaPost {
   constructor(viewer) {
     this.viewer = viewer;
     this.state = {
-      R: 4000, time: 0, strength: 0, night: 0, dusk: 0, cloudH: 1200, cover: 0.5, maskHalf: 8000, tilt: 0,
+      R: 4000, time: 0, strength: 0, night: 0, dusk: 0, cloudH: 1200, cover: 0.5, maskHalf: 8000, tilt: 3.2,
       c: new Cesium.Cartesian3(), e: new Cesium.Cartesian3(1, 0, 0), n: new Cesium.Cartesian3(0, 1, 0), u: new Cesium.Cartesian3(0, 0, 1),
     };
     const S = this.state;
