@@ -321,8 +321,15 @@ export class WeatherSystem {
     look.bright = clamp(1 - 0.25 * storm - 0.55 * night + flash, 0.15, 1);
 
     const windDir = wx?.windDir ?? 240, windMs = (wx?.windKt ?? 6) * KT;
+    // keep the focused airport visible from above: clearing in decks/puffs around it
+    let hole = null;
+    const fap = this.radar.state?.focusAirport;
+    if (fap && camH < 40000) {
+      const dAp = distM(camLat, camLon, fap.lat, fap.lon);
+      if (dAp < 30000) { const r = clamp(2500 + 0.25 * Math.hypot(dAp, camH), 2500, 7000); hole = { lat: fap.lat, lon: fap.lon, r, key: `${fap.icao}|${Math.round(r / 250)}` }; }
+    }
     this.tickRescue();
-    if (!this.quarantined && !this.disabled3d) this.guard("clouds", () => this.clouds.update({ camLat, camLon, camH, dt, windDir, windMs, look, now, flashing: flash > 0.01 || this._wasFlash }));
+    if (!this.quarantined && !this.disabled3d) this.guard("clouds", () => this.clouds.update({ camLat, camLon, camH, dt, windDir, windMs, look, now, hole, flashing: flash > 0.01 || this._wasFlash }));
     if (!this.quarantined && !this.disabled3d) this.guard("precip", () => this.precip.update({ dt, camH, windDir, windMs, ceilingM: this.ceiling, night: night > 0.5 }));
     this.guard("global", () => this.global.update(camH, dt));
 

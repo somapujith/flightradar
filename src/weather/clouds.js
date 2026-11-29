@@ -54,7 +54,9 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float edge = 1.0 - smoothstep(0.62, 0.98, r);
   float shade = mix(0.72, 1.08, smoothstep(0.25, 0.85, n + detail * 0.25));
   material.diffuse = u_color.rgb * shade;
-  material.alpha = clamp(d, 0.0, 1.0) * edge * u_color.a;
+  vec2 pm = (st - 0.5) * u_size;
+  float hole = u_hole.z > 0.0 ? smoothstep(u_hole.z * 0.55, u_hole.z, length(pm - u_hole.xy)) : 1.0;
+  material.alpha = clamp(d, 0.0, 1.0) * edge * hole * u_color.a;
   return material;
 }`;
 
@@ -69,7 +71,7 @@ class Deck {
     this.material = new Cesium.Material({
       translucent: true,
       fabric: {
-        uniforms: { u_off: new Cesium.Cartesian2(), u_size: new Cesium.Cartesian2(1, 1), u_feat: 9000, u_cov: 0.8, u_stretch: 1, u_seed: seed, u_color: new Cesium.Color(1, 1, 1, 0.9) },
+        uniforms: { u_off: new Cesium.Cartesian2(), u_size: new Cesium.Cartesian2(1, 1), u_feat: 9000, u_cov: 0.8, u_stretch: 1, u_seed: seed, u_color: new Cesium.Color(1, 1, 1, 0.9), u_hole: new Cesium.Cartesian3(0, 0, 0) },
         source: DECK_GLSL,
       },
     });
@@ -195,7 +197,7 @@ export class CloudSystem {
       for (const L of this.layers) if (L.spec) this.rebuildCells(L, f, R);
     }
     // puff positions/colours: ~8 Hz is plenty for slow wind drift and keeps the frame cost tiny
-    if (moved || f.now - (this.lastPuffs || 0) > 120 || this.dirtyLook || f.flashing) { this.lastPuffs = f.now; this.dirtyLook = false; this.updatePuffs(f, R); }
+    if (moved || f.now - (this.lastPuffs || 0) > 120 || this.dirtyLook || f.flashing || (f.hole?.key !== this.holeKey && ((this.holeKey = f.hole?.key), true))) { this.lastPuffs = f.now; this.dirtyLook = false; this.updatePuffs(f, R); }
     this.updateDecks(f);
   }
 
@@ -302,7 +304,11 @@ export class CloudSystem {
           const dy = (lat - f.camLat) * M_PER_DEG, dx = (lon - f.camLon) * M_PER_DEG * cosLat;
           const dz = q.h - f.camH;
           const d = Math.sqrt(dx * dx + dy * dy);
-          const a = (1 - smooth(fadeStart, R, d)) * vis;
+          let a = (1 - smooth(fadeStart, R, d)) * vis;
+          if (f.hole && q.h < f.camH) {
+            const hy = (lat - f.hole.lat) * M_PER_DEG, hx = (lon - f.hole.lon) * M_PER_DEG * cosLat;
+            a *= smooth(f.hole.r * 0.55, f.hole.r + q.w * 0.5, Math.sqrt(hx * hx + hy * hy));
+          }
           const c = q.cloud;
           c.position = Cesium.Cartesian3.fromDegrees(lon, lat, q.h, undefined, this._pos);
           // shade: bases darker than tops, whole cloud tinted by the time of day / storminess
@@ -344,7 +350,12 @@ export class CloudSystem {
         u.u_stretch = s.kind === "high" ? 0.35 : 1;
         const below = f.camH < h;
         const base = s.kind === "high" ? f.look.deckAbove : below ? f.look.deckBelow : f.look.deckAbove;
-        const alpha = (s.kind === "high" ? 0.5 * s.cover : deck === L.deckTop ? 0.92 : 0.86) * L.vis * (1 - smooth(50000, 80000, f.camH));
+        const alpha = (s.kind === "high" ? 0.5 * s.cover : (deck === L.deckTop ? 0.6 : 0.55) + 0.35 * s.cover) * L.vis * (1 - smooth(50000, 80000, f.camH));
+        // looking down through the layer at the focused airport: open a clearing so it stays visible
+        if (f.hole && f.camH > h) {
+          const hx = (f.hole.lon - deck.center[1]) * M_PER_DEG * Math.cos(deck.center[0] * D2R), hy = (f.hole.lat - deck.center[0]) * M_PER_DEG;
+          u.u_hole = setC3(u.u_hole, hx, hy, f.hole.r);
+        } else u.u_hole = setC3(u.u_hole, 0, 0, 0);
         const uc = u.u_color; uc.red = base.red; uc.green = base.green; uc.blue = base.blue; uc.alpha = alpha; u.u_color = uc;
       }
       if (s.kind !== "high" && s.cover >= 0.7) {
@@ -373,4 +384,5 @@ function thicknessFor(s, convective) {
   if (s.cover >= 0.62) return 650;
   return convective ? 1500 : 800;
 }
+function setC3(c, x, y, z) { c = c || new Cesium.Cartesian3(); c.x = x; c.y = y; c.z = z; return c; }
 function setC2(c, x, y) { c = c || new Cesium.Cartesian2(); c.x = x; c.y = y; return c; }
