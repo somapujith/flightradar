@@ -11,6 +11,11 @@ const MODEL_RANGE = 70000;
 const MAX_MODELS = 70;
 const LIGHT_RANGE = 45000;
 const MAX_PER_TYPE = 40;
+const MODEL_RANGE_OUT2 = (MODEL_RANGE * 1.1) ** 2;
+// on-screen size (px) of a category-1.0 icon: 64px sprite * 0.5 scale, art spans ~58/64 of it
+const ICON_PX = 29;
+const FADE_MS = 650; // icon -> model cross-fade
+const LABEL_NEAR = 400; // parked aircraft closer than this (m) still get a label
 
 const ALT_STOPS = [
   [0, [1.0, 0.36, 0.22]], [1500, [1.0, 0.55, 0.16]], [5000, [1.0, 0.8, 0.2]], [10000, [0.72, 0.93, 0.3]],
@@ -70,7 +75,9 @@ export class AircraftLayer {
     this.trailPrim = null;
     this.routeLines = P.add(new Cesium.PolylineCollection());
     this.icons = P.add(new Cesium.BillboardCollection());
-    this.lightsBB = P.add(new Cesium.BillboardCollection({ blendOption: Cesium.BlendOption.TRANSLUCENT }));
+    // default OPAQUE_AND_TRANSLUCENT: with TRANSLUCENT-only the glow sprites rendered as dark
+    // discs / domes (halo darkening the scene behind them) in testing
+    this.lightsBB = P.add(new Cesium.BillboardCollection());
     this.labels = P.add(new Cesium.LabelCollection());
     this.ring = this.icons.add({ image: ringTexture(), show: false, scale: 0.55, color: Color.fromCssColorString("#5ee7ff"), disableDepthTestDistance: 2e6 });
     this.entries = new Map();
@@ -182,9 +189,10 @@ export class AircraftLayer {
         if (ck !== e.ck || e.staleShown !== st.stale) {
           e.ck = ck; e.staleShown = st.stale;
           const c = altitudeColor(st.altFt, st.gnd);
-          bb.color = st.stale ? c.withAlpha(0.45) : c;
+          e.color = st.stale ? c.withAlpha(0.45) : c;
+          bb.color = e.color;
         }
-        if (e.d2 < MODEL_RANGE * MODEL_RANGE) near.push(e);
+        if (e.d2 < (e.model ? MODEL_RANGE_OUT2 : MODEL_RANGE * MODEL_RANGE)) near.push(e);
         if (e.d2 < labelRange2) labelCands.push(e);
         n++;
       }
@@ -200,10 +208,19 @@ export class AircraftLayer {
     }
     // 3D models for the nearest aircraft
     near.sort((a, b) => a.d2 - b.d2);
+    // nearest MAX_MODELS get a model; a few extra that already have one keep it (hysteresis, so
+    // aircraft near the cut-off don't flip between icon and model every frame)
     const want = new Set(near.slice(0, MAX_MODELS));
+    for (let i = MAX_MODELS; i < Math.min(near.length, MAX_MODELS + 8); i++) if (near[i].model) want.add(near[i]);
     const sel = this.entries.get(this.selectedId);
     if (sel && sel.d2 < (MODEL_RANGE * 3) ** 2) want.add(sel);
-    for (const e of this.entries.values()) if (e.model && !want.has(e)) { this.releaseModel(e); e.bb.show = true; }
+    for (const e of this.entries.values()) {
+      if (e.model && !want.has(e)) {
+        this.releaseModel(e);
+        e.bb.show = true;
+        if (e.color) e.bb.color = e.color;
+      }
+    }
     let lightIdx = 0, models = 0;
     for (const e of want) {
       if (!e.model) {
@@ -216,6 +233,7 @@ export class AircraftLayer {
         m._shader.setUniform("u_tail", new Cartesian3(...tail));
         m._shader.setUniform("u_accent", new Cartesian3(...acc));
         e.lastGear = -1;
+        e.modelT = now;
       }
       models++;
       lightIdx = this.placeModel(e, now, lightIdx);
@@ -248,24 +266,44 @@ export class AircraftLayer {
   placeModel(e, now, li) {
     const m = e.model;
     const meta = this.fleet[m._type];
+    const info = CATEGORY_INFO[e.ac.category] || CATEGORY_INFO.narrow;
     const d = Math.sqrt(e.d2);
-    const s = Math.max(1, (34 * this.mpp * d) / (2 * meta.radius));
+    // Real size up close; beyond that the model is inflated so it never gets smaller on screen than
+    // the icon it replaces (parked/taxiing traffic may shrink a bit further so aprons don't merge).
+    const size = Math.max(meta.length, meta.span);
+    const minPx = ICON_PX * info.scale * (e.gnd ? 0.6 : 1);
+    const s = Math.max(1, (minPx * this.mpp * d) / size);
     this._hpr.heading = (e.hdg - 90) * D2R;
     this._hpr.pitch = e.pitch * D2R;
     this._hpr.roll = e.roll * D2R;
     Cartesian3.fromDegrees(e.lon, e.lat, e.h + meta.groundOffset * s, Ellipsoid.WGS84, this._p);
     Transforms.headingPitchRollToFixedFrame(this._p, this._hpr, Ellipsoid.WGS84, undefined, this._m);
-    m.modelMatrix = this._m;
+    // Model.modelMatrix is a plain field compared/cloned during update: copy into the model's own
+    // matrix instead of handing every model the same scratch instance.
+    Matrix4.clone(this._m, m.modelMatrix);
     m.scale = s;
+    e.s = s;
     m.show = e.ac.id !== this.hideId;
-    m.silhouetteColor = Color.fromCssColorString("#5ee7ff");
-    m.silhouetteSize = e.ac.id === this.selectedId ? 2.2 : 0;
+    const isSel = e.ac.id === this.selectedId;
+    if (isSel) m.silhouetteColor = SEL_COLOR;
+    m.silhouetteSize = isSel ? 2.2 : 0;
+    // inflated (distant) models don't need to cast shadows; hysteresis avoids toggling
+    if (s > 1.6 && m.shadows !== Cesium.ShadowMode.DISABLED) m.shadows = Cesium.ShadowMode.DISABLED;
+    else if (s < 1.25 && m.shadows !== Cesium.ShadowMode.ENABLED) m.shadows = Cesium.ShadowMode.ENABLED;
     m._shader.setUniform("u_night", this.night);
     m._shader.setUniform("u_logo", e.lights?.logo ? this.night : 0);
     if (m._gear && e.lastGear !== e.gear) { m._gear.show = !!e.gear; e.lastGear = e.gear; }
-    e.bb.show = false;
-    if (d > LIGHT_RANGE || !e.lights) return li;
-    // ---------------- aircraft lights
+    // cross-fade: the icon fades out over the freshly shown model
+    const f = clamp((now - (e.modelT ?? 0)) / FADE_MS, 0, 1);
+    if (f >= 1 || !m.show) e.bb.show = false;
+    else if (e.color) {
+      e.bb.show = true;
+      Color.clone(e.color, scratchIcon);
+      scratchIcon.alpha *= 1 - f;
+      e.bb.color = scratchIcon;
+    }
+    if (d > LIGHT_RANGE || !e.lights || !m.show) return li;
+    // ---------------- aircraft lights (anchors are model-frame metres, scaled with the model)
     const L = meta.lights, M = this._m, night = this.night;
     const t = now / 1000 + e.seed * 7;
     const fwd = Matrix4.getColumn(M, 0, scratch4);
@@ -273,58 +311,86 @@ export class AircraftLayer {
     Cartesian3.normalize(this._v, this._v);
     const facing = Math.max(0, fwd.x * this._v.x + fwd.y * this._v.y + fwd.z * this._v.z);
     const base = 0.35 + 0.65 * night;
-    const put = (anchor, color, alpha, size, img) => {
+    // sprite sizes are in screen pixels, tied to the aircraft's on-screen size so lights never
+    // swamp a small/distant aircraft (cores are ~20% of the sprite)
+    const mPerPx = Math.max(1e-6, this.mpp * d);
+    const planePx = (size * s) / mPerPx;
+    const put = (anchor, color, alpha, px, img) => {
       if (alpha <= 0.01) return;
       let bb = this.lightPool[li];
       if (!bb) {
-        bb = this.lightsBB.add({ image: this.glow, scaleByDistance: new NearFarScalar(40, 1.0, 30000, 0.14), disableDepthTestDistance: 0, eyeOffset: new Cartesian3(0, 0, -1.2) });
+        bb = this.lightsBB.add({ image: this.glow, disableDepthTestDistance: 0, eyeOffset: new Cartesian3(0, 0, -1.2) });
         this.lightPool.push(bb);
       }
       li++;
-      scratchLocal.x = anchor[0]; scratchLocal.y = anchor[1]; scratchLocal.z = anchor[2];
+      scratchLocal.x = anchor[0] * s; scratchLocal.y = anchor[1] * s; scratchLocal.z = anchor[2] * s;
       Matrix4.multiplyByPoint(M, scratchLocal, scratchW);
       bb.position = scratchW;
+      // pull the sprite toward the camera by ~its own radius so the ground / own wing doesn't clip
+      // it into a half-disc ("dome"), without letting it show through the fuselage
+      scratchEye.z = -Math.min(1.2 * s + 1.25 * px * mPerPx, 80);
+      bb.eyeOffset = scratchEye;
       if (bb._img !== img) { bb.image = img; bb._img = img; }
       scratchColor.red = color[0]; scratchColor.green = color[1]; scratchColor.blue = color[2]; scratchColor.alpha = clamp(alpha, 0, 1);
       bb.color = scratchColor;
-      bb.scale = size;
+      bb.scale = px / (img === this.flare ? 128 : 64);
       bb.show = true;
     };
+    const glow = this.glow, flare = this.flare;
     const lt = e.lights;
     if (lt.nav) {
-      put(L.navL, RED, base, 0.42, this.glow);
-      put(L.navR, GREEN, base, 0.42, this.glow);
-      put(L.tail, WHITE, base * 0.9, 0.36, this.glow);
+      const px = clamp(planePx * 0.3, 7, 30) * (0.75 + 0.25 * night);
+      put(L.navL, RED, base, px, glow);
+      put(L.navR, GREEN, base, px, glow);
+      put(L.tail, WHITE, base * 0.9, px * 0.85, glow);
     }
     if (lt.beacon) {
       const ph = (t % 1.05) / 1.05;
       const on = ph < 0.1 ? 1 - ph / 0.1 : 0;
       const ph2 = ((t + 0.5) % 1.05) / 1.05;
       const on2 = ph2 < 0.1 ? 1 - ph2 / 0.1 : 0;
-      put(L.beaconTop, BEACON, on * (0.5 + 0.5 * night), 0.75 * (0.6 + on), this.flare);
-      put(L.beaconBot, BEACON, on2 * (0.5 + 0.5 * night), 0.75 * (0.6 + on2), this.flare);
+      const px = clamp(planePx * 0.5, 12, 48);
+      put(L.beaconTop, BEACON, on * (0.5 + 0.5 * night), px * (0.6 + on), flare);
+      put(L.beaconBot, BEACON, on2 * (0.5 + 0.5 * night), px * (0.6 + on2), flare);
     }
     if (lt.strobe) {
       const ph = t % 1.25;
       const on = (ph < 0.05 || (ph > 0.12 && ph < 0.17)) ? 1 : 0;
-      if (on) { put(L.navL, STROBE, 1, 1.15, this.flare); put(L.navR, STROBE, 1, 1.15, this.flare); put(L.tail, STROBE, 0.9, 0.8, this.flare); }
+      if (on) {
+        const px = clamp(planePx * 0.9, 18, 90);
+        put(L.navL, STROBE, 1, px, flare); put(L.navR, STROBE, 1, px, flare); put(L.tail, STROBE, 0.9, px * 0.7, flare);
+      }
     }
     if (lt.landing) {
-      const k = 0.25 + 1.6 * facing * facing;
-      put(L.landL, LANDING, (0.55 + 0.45 * night) * (0.4 + facing), 0.9 * k * (0.7 + night * 0.6), this.flare);
-      put(L.landR, LANDING, (0.55 + 0.45 * night) * (0.4 + facing), 0.9 * k * (0.7 + night * 0.6), this.flare);
+      const px = clamp(planePx * (0.3 + 1.3 * facing * facing), 10, 120) * (0.7 + night * 0.5);
+      const a = (0.55 + 0.45 * night) * (0.4 + facing);
+      put(L.landL, LANDING, a, px, flare);
+      put(L.landR, LANDING, a, px, flare);
     }
-    if (lt.taxi) put(L.taxi, LANDING, (0.4 + 0.6 * night) * (0.3 + facing), 0.55 + facing * 0.6, this.flare);
-    if (lt.logo && night > 0.3) put(L.logo, WHITE, night * 0.35, 1.1, this.glow);
+    if (lt.taxi) put(L.taxi, LANDING, (0.4 + 0.6 * night) * (0.3 + facing), clamp(planePx * (0.25 + 0.5 * facing), 8, 60), flare);
+    if (lt.logo && night > 0.3) put(L.logo, WHITE, night * 0.18, clamp(planePx * 0.35, 0, 36), glow);
     return li;
   }
 
   updateLabels(cands, now) {
     const show = this.showLabels;
-    cands.sort((a, b) => a.d2 - b.d2);
-    const top = new Set(show ? cands.slice(0, 60) : []);
+    // Declutter: parked / stationary ground traffic (a wall of "GND · 0 kt" on every apron) is only
+    // labelled when very close to the camera; selected and hovered aircraft are always labelled.
+    const near2 = LABEL_NEAR * LABEL_NEAR;
+    const pick = [];
+    if (show) {
+      cands.sort((a, b) => a.d2 - b.d2);
+      for (const e of cands) {
+        if (e.gnd && e.gs < 1.0 && e.d2 > near2) continue;
+        pick.push(e);
+        if (pick.length >= 60) break;
+      }
+    }
+    const top = new Set(pick);
     const sel = this.entries.get(this.selectedId);
     if (sel) top.add(sel);
+    const hov = this.hoverId != null && this.entries.get(this.hoverId);
+    if (hov && show) top.add(hov);
     for (const e of this.entries.values()) {
       if (e.label && !top.has(e)) { this.labels.remove(e.label); e.label = null; }
     }
@@ -340,14 +406,21 @@ export class AircraftLayer {
         e.labelT = 0;
       }
       e.label.position = e.pos;
-      if (now - e.labelT > 1000) {
+      // keep the label from being swallowed by its own 3D model (anchored at the wheels); the
+      // selected aircraft's label is never depth-tested
+      const isSel = e.ac.id === this.selectedId;
+      const lift = e.model ? -Math.min(this.fleet[e.model._type].radius * (e.s || 1), 2000) : 0;
+      if (e.labelLift !== lift) { e.labelLift = lift; scratchLabelEye.z = lift; e.label.eyeOffset = scratchLabelEye; }
+      const ddt = isSel ? Number.POSITIVE_INFINITY : 0;
+      if (e.label.disableDepthTestDistance !== ddt) e.label.disableDepthTestDistance = ddt;
+      if (now - e.labelT > 1000 || e.labelSel !== isSel) {
+        e.labelSel = isSel;
         e.labelT = now;
         const m = e.ac.meta;
         const name = m.cs || m.fl || m.reg || e.ac.id.toUpperCase();
         const alt = e.gnd ? "GND" : e.altFt >= 18000 ? `FL${String(Math.round(e.altFt / 100)).padStart(3, "0")}` : `${Math.round(e.altFt / 50) * 50} ft`;
         const text = `${name}\n${alt} · ${Math.round(e.gs / 0.514444)} kt`;
         if (e.label.text !== text) e.label.text = text;
-        const isSel = e.ac.id === this.selectedId;
         e.label.fillColor = isSel ? SEL_COLOR : Color.WHITE;
       }
     }
@@ -390,3 +463,6 @@ const scratch4 = new Cesium.Cartesian4();
 const scratchLocal = new Cartesian3();
 const scratchW = new Cartesian3();
 const scratchColor = new Color();
+const scratchIcon = new Color();
+const scratchEye = new Cartesian3();
+const scratchLabelEye = new Cartesian3();
