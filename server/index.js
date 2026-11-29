@@ -3,6 +3,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { WebSocketServer } from "ws";
 import { config } from "./config.js";
 import { AircraftStore } from "./store.js";
@@ -180,7 +181,13 @@ const server = http.createServer(async (req, res) => {
       try {
         const v = await fn(m, url);
         if (v?.png) return send(res, 200, v.png, "image/png", { "cache-control": "public, max-age=600" });
-        return send(res, 200, v);
+        // gzip large JSON (airport layout / diorama area payloads are several MB)
+        const json = JSON.stringify(v);
+        if (json.length > 32768 && /gzip/.test(req.headers["accept-encoding"] || "")) {
+          const gz = await new Promise((ok, fail) => zlib.gzip(json, { level: 6 }, (e, b) => (e ? fail(e) : ok(b))));
+          return send(res, 200, gz, "application/json", { "content-encoding": "gzip", vary: "accept-encoding" });
+        }
+        return send(res, 200, json);
       } catch (e) {
         const code = Number.isInteger(e.code) && e.code >= 400 && e.code < 600 ? e.code : 502;
         return send(res, code, { error: e.message });
