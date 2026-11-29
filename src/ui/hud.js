@@ -1,6 +1,7 @@
 // Heads-up display: top bar, flight card, airport panel, controls, legend, toasts.
 import { ALT_LEGEND } from "../render/aircraftLayer.js";
 import { FlightCard } from "./flightCard.js";
+import { setStartupLoading } from "./startup.js";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -241,12 +242,8 @@ export class HUD {
     t.timer2 = setTimeout(() => { t.el.remove(); if (this.toasts.get(k) === t) this.toasts.delete(k); }, ms + 500);
   }
 
-  setLoading(text, error) {
-    const el = $("#loading");
-    if (!el) return;
-    if (!text) { el.classList.add("done"); setTimeout(() => el.remove(), 900); return; }
-    el.classList.toggle("error", !!error);
-    $("#loading-text").textContent = text;
+  setLoading(text, error, stage) {
+    setStartupLoading(text, error, stage);
   }
 
   // ------------------------------------------------------------------ flight card (see flightCard.js)
@@ -416,7 +413,6 @@ const DOCK_ORDER_CSS = "#addon-dock > * { order: 90; }\n" + DOCK_ORDER.map((sels
   sels.flatMap(s => [`#addon-dock > ${s}`, `#addon-dock > :has(> ${s})`]).join(", ") + ` { order: ${i + 1}; }`).join("\n");
 
 const TEMPLATE = `
-<div id="loading"><div class="logo"><span class="sweep"></span><span class="ring"></span><span class="ring r2"></span><span class="dot"></span></div><div class="brand">AERO<b>SCOPE</b>&nbsp;3D</div><div class="bar" aria-hidden="true"></div><div id="loading-text" role="status">Initialising globe…</div></div>
 <div id="topbar">
   <div class="brand">${ICONS.mark}<div>AERO<b>SCOPE</b></div><span>3D</span></div>
   <div class="searchbox">${ICONS.search}<input id="search" placeholder="Search flight, callsign, registration or airport" autocomplete="off" spellcheck="false" aria-label="Search flights and airports" aria-controls="results"><kbd class="slash">/</kbd><div id="results" role="listbox" hidden></div></div>

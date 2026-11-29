@@ -419,25 +419,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 14px; height: 14px;
 #help a { color: var(--accent); }
 #help .hx { position: absolute; top: 12px; right: 12px; }
 
-/* --------------------------------------------------------------- loading */
-#loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: radial-gradient(circle at 50% 45%, #0c1829, #02050a 70%); z-index: 50; transition: opacity 0.9s; }
-#loading::before { content: ""; position: absolute; inset: 0; background: linear-gradient(rgba(94,231,255,0.035) 1px, transparent 1px) 0 0 / 100% 32px, linear-gradient(90deg, rgba(94,231,255,0.035) 1px, transparent 1px) 0 0 / 32px 100%; -webkit-mask-image: radial-gradient(circle at 50% 45%, #000, transparent 60%); mask-image: radial-gradient(circle at 50% 45%, #000, transparent 60%); pointer-events: none; }
-#loading.done { opacity: 0; pointer-events: none; }
-#loading .brand { font-size: 24px; position: relative; }
-#loading .bar { position: relative; width: 180px; height: 2px; border-radius: 2px; background: rgba(255,255,255,0.08); overflow: hidden; }
-#loading .bar::after { content: ""; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: sweep 1.3s ease-in-out infinite; }
-@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-#loading.error .bar::after { background: var(--bad); animation: none; width: 100%; }
-#loading-text { position: relative; color: var(--dim); font: 11.5px var(--mono); letter-spacing: 0.08em; }
-#loading.error #loading-text { color: var(--bad); }
-.logo { position: relative; width: 84px; height: 84px; }
-.logo .ring { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid rgba(94,231,255,0.5); animation: ping 2.2s infinite; }
-.logo .r2 { animation-delay: 1.1s; }
-.logo .sweep { position: absolute; inset: 6px; border-radius: 50%; background: conic-gradient(from 0deg, rgba(94,231,255,0.35), transparent 28%); animation: spin 2.4s linear infinite; -webkit-mask-image: radial-gradient(circle, #000 69%, transparent 70%); mask-image: radial-gradient(circle, #000 69%, transparent 70%); }
-@keyframes spin { to { transform: rotate(360deg); } }
-.logo .dot { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 18px var(--accent); }
-@keyframes ping { from { transform: scale(0.3); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .logo .ring, .logo .sweep, #loading .bar::after, .live-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
 
 /* --------------------------------------------------------------- responsive */
 @media (max-width: 1500px) {

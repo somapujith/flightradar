@@ -14,6 +14,7 @@ import { SimWorld } from "./sim/simWorld.js";
 import { AircraftLayer } from "./render/aircraftLayer.js";
 import { AirportManager, LayoutStore } from "./airport/airportManager.js";
 import { HUD, fmtUtc } from "./ui/hud.js";
+import { setStartupLoading, updateStartupTraffic } from "./ui/startup.js";
 import "./ui/dock.js"; // compact right dock + automatic airport visual modes (self-installing)
 
 const state = {
@@ -28,7 +29,7 @@ let hud;
 
 async function boot() {
   hud = new HUD(handlers);
-  hud.setLoading("Loading airports & runways…");
+  hud.setLoading("Loading airports and runways…", false, "airports");
   const [airports, fleet] = await Promise.all([AirportDB.load(), fetch("/models/fleet.json").then(r => r.json())]);
   const heights = new HeightModel(airports);
   const env = new Environment(viewer, layers);
@@ -49,6 +50,7 @@ async function boot() {
   camCtl.on(mode => { hud.setCameraMode(mode); emit("camera", mode); });
   hud.setControls(state);
   live.on(onLiveEvent);
+  hud.setLoading("Contacting live flight feeds…", false, "traffic");
   live.connect();
   setMode();
 
@@ -108,9 +110,12 @@ async function boot() {
       tickHud(now, fps);
     }
     // keep the splash up until the globe has drawn its first tiles (max 12 s)
-    if (loading && ((scene.globe.tilesLoaded && pn - bootT > 600) || pn - bootT > 12000)) { loading = false; hud.setLoading(null); }
+    if (loading && ((scene.globe.tilesLoaded && pn - bootT > 600) || pn - bootT > 12000)) {
+      loading = false;
+      hud.setLoading(null, false, scene.globe.tilesLoaded ? "ready" : "globe-pending");
+    }
   });
-  hud.setLoading("Connecting to live traffic…");
+  hud.setLoading("Preparing your 3D airspace…", false, "globe");
   updateFeedState();
 }
 
@@ -188,6 +193,7 @@ function setMode() {
 // the feed (which reconnects forever with backoff) has no aircraft.
 function updateFeedState() {
   const { live } = ctx;
+  updateStartupTraffic(live.connected, live.count);
   let msg = null;
   if (!live.connected) msg = wasConnected ? "Live feed offline — retrying…" : "Connecting to live feeds…";
   else if (!(live.count > 0)) msg = "Waiting for live data…";
@@ -557,5 +563,5 @@ const api = {
   get focusAirport() { return state.focusAirport; },
 };
 
-boot().catch(e => { console.error(e); hud?.setLoading(`Failed to start: ${e.message}`, true); });
+boot().catch(e => { console.error(e); setStartupLoading("We couldn’t start your radar. Please try again.", true); });
 window.__radar = { state, ctx, Cesium, viewer, api };

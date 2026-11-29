@@ -7,15 +7,39 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2305121c' stroke='%235ee7ff' stroke-width='2'/%3E%3Cpath d='M16 6l2 8 8 4-8 1-2 7-2-7-8-1 8-4z' fill='%235ee7ff'/%3E%3C/svg%3E" />
     <meta name="theme-color" content="#03060b" />
     <meta name="color-scheme" content="dark" />
+    <link rel="stylesheet" href="/src/ui/startup.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" />
     <script>window.CESIUM_BASE_URL = "/cesium";</script>
   </head>
   <body>
-    <div id="cesium"></div>
-    <div id="hud"></div>
-    <script type="module" src="/src/main.js"></script>
+    <div id="cesium" inert></div>
+    <div id="hud" inert></div>
+    <section id="loading" aria-labelledby="startup-title" aria-describedby="loading-text">
+      <header class="startup-header">
+        <div class="startup-brand"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6-6"/><circle cx="12" cy="12" r="2"/></svg><span>AERO<b>SCOPE</b><small>3D</small></span></div>
+        <span class="startup-header-note">A NEW PERSPECTIVE</span>
+      </header>
+      <div class="startup-content">
+        <button class="startup-aircraft" type="button" aria-label="Turn the 3D aircraft">
+          <svg class="startup-plane-fallback" viewBox="0 0 240 200" aria-hidden="true"><defs><linearGradient id="plane-metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f3f7fc"/><stop offset=".5" stop-color="#aebed0"/><stop offset="1" stop-color="#536d88"/></linearGradient></defs><g transform="translate(120 102) rotate(-35) translate(-120 -102)" fill="url(#plane-metal)" stroke="#b9cede" stroke-width="1"><path d="M115 38q5-18 10 0l5 55 68 40v11l-69-23-2 34 22 17v8l-29-9-29 9v-8l22-17-2-34-69 23v-11l68-40z"/><path d="M116 48q4-5 8 0l1 10h-10z" fill="#24485b" stroke="none"/><path d="m120 149 3 18 16 5-14-14z" fill="#5ee7ff" stroke="none"/></g></svg>
+        </button>
+        <p class="startup-callsign">AEROSCOPE, STAND BY<span class="startup-dots" aria-hidden="true"><i></i><i></i><i></i></span></p>
+        <h1 id="startup-title">Connecting to the skies</h1>
+        <div class="startup-status" role="status" aria-live="polite" aria-atomic="true"><span class="startup-signal" aria-hidden="true"><i></i><i></i><i></i><i></i></span><p id="loading-text">Requesting your view of the airspace…</p></div>
+        <ol class="startup-stages" aria-label="Radar startup progress">
+          <li data-stage="airports" data-state="active"><span class="startup-stage-dot" aria-hidden="true"></span>Airports</li>
+          <li data-stage="traffic" data-state="pending"><span class="startup-stage-dot" aria-hidden="true"></span>Live feeds</li>
+          <li data-stage="globe" data-state="pending"><span class="startup-stage-dot" aria-hidden="true"></span>3D airspace</li>
+        </ol>
+        <details class="startup-details"><summary>What’s happening?<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5 6 3 3 3-3"/></svg></summary><p id="startup-detail">We’re preparing airports, listening for live flight positions, and bringing the globe into view.</p></details>
+        <button id="startup-retry" type="button" hidden>Try again <span aria-hidden="true">↗</span></button>
+      </div>
+      <footer class="startup-footer"><span>THE WORLD ABOVE, LIVE.</span><span class="startup-interaction-hint">TURN THE AIRCRAFT. TAKE A BREATH.</span></footer>
+    </section>
+    <noscript><p style="position:fixed;inset:40%;z-index:2147483647;color:#e8eef7;background:#0b111a">Enable JavaScript to open AeroScope’s live flight radar.</p></noscript>
+    <script type="module" src="/src/startup.js"></script>
     <script type="module" src="/src/addons.js"></script>
   </body>
 </html>
