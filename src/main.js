@@ -16,7 +16,7 @@ import { AirportManager, LayoutStore } from "./airport/airportManager.js";
 import { HUD, fmtUtc } from "./ui/hud.js";
 
 const state = {
-  mode: localStorage.getItem("mode") || "live",
+  mode: (() => { try { return localStorage.getItem("mode") === "sim" ? "sim" : "live"; } catch { return "live"; } })(),
   labels: true, airportSim: false, shadows: true, nightLights: true,
   selected: null, selectedDetails: null, focusAirport: null, timeOffset: 0,
 };
@@ -39,13 +39,14 @@ async function boot() {
   const apMgr = new AirportManager(viewer, airports, layoutStore, {
     onFocus: ap => onFocusAirport(ap),
     onLayout: (ap, lay, osm) => { if (osm) sim.onLayout(ap.icao, lay); },
-    onStatus: msg => hud.toast(msg),
+    onStatus: msg => hud.toast(msg, 3500, "osm"), // one updating toast, not one per airport
   });
   Object.assign(ctx, { airports, fleet, heights, env, layoutStore, sim, live, layer, camCtl, apMgr });
+  SRC.sim.push(sim); SRC.live.push(live); SRC.both.push(live, sim);
 
-  camCtl.on(mode => hud.setCameraMode(mode));
+  camCtl.on(mode => { hud.setCameraMode(mode); emit("camera", mode); });
   hud.setControls(state);
-  live.on(ev => { if (ev.type === "connection" && !ev.ok && state.mode === "live") hud.toast("Live feed disconnected — reconnecting…", 2500); });
+  live.on(onLiveEvent);
   live.connect();
   setMode(state.mode, true);
 
@@ -59,18 +60,20 @@ async function boot() {
     const picked = scene.pick(click.position);
     const id = picked?.id;
     if (id?.type === "aircraft") select(id.id);
-    else if (id?.type === "airport") { const ap = airports.get(id.icao); if (ap) { showAirport(ap); camCtl.flyToAirport(ap); } }
+    else if (id?.type === "airport") openAirport(airports.get(id.icao));
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
   handler.setInputAction(move => {
     const picked = scene.pick(move.endPosition);
     scene.canvas.style.cursor = picked?.id?.type ? "pointer" : "";
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
-  // main loop
-  let lastHud = 0, frames = 0, fpsT = performance.now(), fps = 0;
+  // main loop (no per-frame allocations: focus point / sources are cached objects)
+  let lastHud = 0, frames = 0, fpsT = performance.now(), fps = 0, lastView = 0;
+  const bootT = performance.now();
+  let loading = true;
   scene.preUpdate.addEventListener(() => {
     const now = Date.now();
-    const fp = apMgr.focusPoint || { lat: 0, lon: 0, camH: 1e7 };
+    const fp = apMgr.focusPoint || NO_FOCUS;
     const camH = scene.camera.positionCartographic.height;
     env.update(now, fp.lat, fp.lon, camH);
     layer.night = env.night;
@@ -79,7 +82,7 @@ async function boot() {
     layer.update(now, sources());
     apMgr.update(now, env.night);
     camCtl.update(now);
-    live.setView(fp.lat, fp.lon, clamp(camH * 1.4 / 1000, 40, 1200));
+    if (now - lastView > 500) { lastView = now; live.setView(fp.lat, fp.lon, clamp(camH * 1.4 / 1000, 40, 1200)); }
     frames++;
     const pn = performance.now();
     if (pn - fpsT > 1000) { fps = Math.round(frames * 1000 / (pn - fpsT)); frames = 0; fpsT = pn; }
@@ -87,24 +90,34 @@ async function boot() {
       lastHud = now;
       tickHud(now, fps);
     }
+    // keep the splash up until the globe has drawn its first tiles (max 12 s)
+    if (loading && ((scene.globe.tilesLoaded && pn - bootT > 600) || pn - bootT > 12000)) { loading = false; hud.setLoading(null); }
   });
-  hud.setLoading("Connecting to live traffic…");
-  setTimeout(() => hud.setLoading(null), 1200);
-  setTimeout(checkLiveHealth, 15000);
+  hud.setLoading(state.mode === "sim" ? "Starting simulation…" : "Connecting to live traffic…");
+  scheduleHealth(state.mode === "live" ? 15000 : 0);
 }
 
+const NO_FOCUS = { lat: 0, lon: 0, camH: 1e7 };
+
 const ctx = {};
-const sources = () => {
-  const { live, sim } = ctx;
-  if (state.mode === "sim") return [sim];
-  return state.airportSim ? [live, sim] : [live];
-};
+let lastBoard = 0;
+const SRC = { sim: [], live: [], both: [] };
+const sources = () => (state.mode === "sim" ? SRC.sim : state.airportSim ? SRC.both : SRC.live);
+
+// tiny event bus for add-ons (window.__radar.api.on)
+const bus = new Map();
+function emit(ev, arg) {
+  const set = bus.get(ev);
+  if (set) for (const fn of set) { try { fn(arg); } catch (e) { console.error(`[radar] ${ev} listener`, e); } }
+}
 const findAircraft = id => ctx.live.get(id) || ctx.sim.get(id);
 
-function setMode(mode, initial) {
+function setMode(mode, initial, auto) {
   const { sim } = ctx;
   state.mode = mode;
-  localStorage.setItem("mode", mode);
+  state.autoSim = !!auto;
+  // an automatic fallback is not a user preference: next visit tries LIVE again
+  if (!auto) { try { localStorage.setItem("mode", mode); } catch { /* storage unavailable */ } }
   hud.setMode(mode);
   deselect();
   if (mode === "sim") {
@@ -114,15 +127,43 @@ function setMode(mode, initial) {
     sim.setGlobal(false);
     sim.setFocusEnabled(state.airportSim);
   }
-  if (!initial) hud.toast(mode === "sim" ? "Simulation: worldwide simulated traffic with full ground operations" : "Live: real-time traffic from FlightRadar24 + adsb.lol");
-  if (state.focusAirport) loadBoard(state.focusAirport);
+  if (!initial && !auto) hud.toast(mode === "sim" ? "Simulation: worldwide simulated traffic with full ground operations" : "Live: real-time traffic from FlightRadar24 + adsb.lol", 3500, "mode");
+  if (mode === "live" && !initial) scheduleHealth(ctx.live.connected ? 15000 : 8000);
+  const ap = hud.ap;
+  if (ap) { lastBoard = Date.now(); loadBoard(ap); }
+  emit("mode", mode);
 }
 
+// ------------------------------------------------------------------ live health / auto fallback
+let healthTimer = 0;
+function scheduleHealth(ms) {
+  clearTimeout(healthTimer);
+  if (ms > 0) healthTimer = setTimeout(checkLiveHealth, ms);
+}
 function checkLiveHealth() {
   if (state.mode !== "live") return;
-  if (ctx.live.count === 0) {
-    hud.toast("No live data received — switching to simulation. (Is the server running? npm run dev)", 7000);
-    setMode("sim");
+  const { live } = ctx;
+  if (live.count > 0) return;
+  if (!live.connected || performance.now() > 25000) {
+    hud.toast(live.connected ? "No live traffic received — showing simulated traffic meanwhile" : "Live server unreachable — showing simulated traffic. Press LIVE once it is back.", 6000, "fallback");
+    setMode("sim", false, true);
+  } else scheduleHealth(8000); // connected, first sweep still on its way
+}
+let wasConnected = false, dropToastShown = false;
+function onLiveEvent(ev) {
+  if (ev.type === "connection") {
+    if (ev.ok) {
+      if (dropToastShown && state.mode === "live") hud.toast("Live feed reconnected", 2500, "conn");
+      wasConnected = true; dropToastShown = false;
+    } else if (wasConnected && !dropToastShown && state.mode === "live") {
+      dropToastShown = true;
+      hud.toast("Live feed disconnected — reconnecting…", 3000, "conn");
+    } else if (!wasConnected && state.mode === "live" && ctx.live.retry >= 2) {
+      checkLiveHealth(); // server never answered (3 attempts, ~4 s): fall back right away
+    }
+  } else if (ev.type === "data" && state.autoSim && state.mode === "sim" && ctx.live.count > 50 && !state.liveOffer) {
+    state.liveOffer = true;
+    hud.toast("Live traffic is available again — press LIVE to switch back", 6000, "conn");
   }
 }
 
@@ -130,16 +171,24 @@ function checkLiveHealth() {
 async function select(id, fly) {
   const { layer, live, sim, camCtl, airports } = ctx;
   const ac = findAircraft(id);
-  if (!ac) return;
+  if (!ac) { hud.toast("That flight is not on the radar right now", 2500, "sel"); return; }
+  const prev = state.selected && state.selected !== id ? findAircraft(state.selected) : null;
+  if (prev?.kind === "live") prev.history = null;
+  const changed = state.selected !== id;
   state.selected = id;
   state.selectedDetails = null;
   layer.selectedId = id;
   if (ac.kind === "live") { ac.history = ac.history || []; }
   hud.showFlight(flightCard(ac));
+  const e = layer.entry(id);
   if (fly) {
-    const e = layer.entry(id);
     if (e) camCtl.setMode("follow", { targetId: id });
+  } else if (e && (camCtl.mode === "follow" || camCtl.mode === "chase" || camCtl.mode === "cockpit" || camCtl.mode === "tower")) {
+    // keep the current camera mode, just switch its target
+    if (camCtl.mode === "tower") camCtl.targetId = id;
+    else camCtl.setMode(camCtl.mode, { targetId: id });
   }
+  if (changed) emit("select", id);
   updateTrail(true);
   if (ac.kind === "live") {
     try {
@@ -157,12 +206,15 @@ function deselect() {
   if (!layer) return;
   const ac = state.selected && findAircraft(state.selected);
   if (ac?.kind === "live") ac.history = null;
+  const had = !!state.selected;
   state.selected = null;
   layer.selectedId = null;
   layer.setTrail(null);
   layer.setRoute(null);
   hud.hideFlight();
-  if (["follow", "chase", "cockpit"].includes(camCtl.mode)) camCtl.setMode("free");
+  if (camCtl.mode === "follow" || camCtl.mode === "chase" || camCtl.mode === "cockpit") camCtl.setMode("free");
+  else if (camCtl.mode === "tower") camCtl.targetId = null;
+  if (had) emit("select", null);
 }
 
 function flightCard(ac) {
@@ -226,11 +278,12 @@ function updateTrail(force) {
 }
 
 // ------------------------------------------------------------------ airport focus
-let metarFor = null;
+const metarCache = new Map(); // icao -> { t, m }
 function onFocusAirport(ap) {
   state.focusAirport = ap;
   ctx.sim.setFocusAirport(ap);
   if (ap) showAirport(ap);
+  emit("focus", ap);
 }
 
 function showAirport(ap) {
@@ -238,15 +291,26 @@ function showAirport(ap) {
   hud.showAirport(ap);
   const ops = ctx.sim.ops.get(ap);
   hud.setActive(ops.activeLabel || "");
+  lastBoard = Date.now();
   loadBoard(ap);
-  if (metarFor !== ap.icao) {
-    metarFor = ap.icao;
-    fetch(`/api/metar/${ap.icao}`).then(r => r.json()).then(m => {
-      if (hud.ap !== ap) return;
-      hud.setMetar(m && !m.error ? m : null);
-      if (m && Number.isFinite(m.wdir)) { ops.setWind(m.wdir, m.wspd); hud.setActive(ops.activeLabel); }
-    }).catch(() => hud.setMetar(null));
-  }
+  const apply = m => {
+    if (hud.ap !== ap) return;
+    hud.setMetar(m);
+    if (m && Number.isFinite(m.wdir)) { ops.setWind(m.wdir, m.wspd); hud.setActive(ops.activeLabel); }
+  };
+  const c = metarCache.get(ap.icao);
+  if (c && Date.now() - c.t < 10 * 60e3) { apply(c.m); return; }
+  fetch(`/api/metar/${ap.icao}`).then(r => r.json()).then(m => {
+    const v = m && !m.error ? m : null;
+    metarCache.set(ap.icao, { t: Date.now(), m: v });
+    apply(v);
+  }).catch(() => apply(null));
+}
+
+function openAirport(ap) {
+  if (!ap) return;
+  showAirport(ap);
+  ctx.camCtl.flyToAirport(ap, hud.insets());
 }
 
 async function loadBoard(ap) {
@@ -262,24 +326,53 @@ async function loadBoard(ap) {
     hud.setBoard({ source: "simulated", arrivals: b.arr.map(f => row(f, "arr")), departures: b.dep.map(f => row(f, "dep")) });
     if (state.mode === "sim") return;
   }
-  try {
-    const r = await fetch(`/api/airport/${ap.iata || ap.icao}/board`).then(r => r.json());
-    if (hud.ap !== ap || r.error) return;
-    const live = [...ctx.live.tracks.values()];
-    const idFor = cs => (cs ? live.find(t => t.meta.cs === cs)?.id || "" : "");
-    const row = x => ({ id: idFor(x.callsign), time: fmtUtc(x.est || x.sched), flight: x.flight, airline: x.airline, other: x.other, otherName: x.otherName, status: x.status, color: x.color, type: x.type });
+  let r = null;
+  try { r = await fetch(`/api/airport/${ap.iata || ap.icao}/board`).then(x => x.json()); } catch { /* board optional */ }
+  if (hud.ap !== ap || state.mode !== "live" || state.airportSim) return;
+  if (r && !r.error && (r.arrivals?.length || r.departures?.length)) {
+    const byCs = new Map();
+    for (const t of ctx.live.tracks.values()) if (t.meta.cs) byCs.set(t.meta.cs, t.id);
+    const row = x => ({ id: (x.callsign && byCs.get(x.callsign)) || "", time: fmtUtc(x.est || x.sched), flight: x.flight, airline: x.airline, other: x.other, otherName: x.otherName, status: x.status, color: x.color, type: x.type });
     hud.setBoard({ source: "FlightRadar24", arrivals: r.arrivals.map(row), departures: r.departures.map(row) });
-  } catch { /* board optional */ }
+  } else hud.setBoard(nearbyBoard(ap));
+}
+
+/** Schedule-less fallback board: live traffic around the airport, split into inbound / outbound. */
+function nearbyBoard(ap) {
+  const { layer, airports } = ctx;
+  const nowS = Date.now() / 1000, arrivals = [], departures = [];
+  const isAp = c => c && (c === ap.iata || c === ap.icao);
+  for (const t of ctx.live.tracks.values()) {
+    const e = layer.entry(t.id);
+    if (!e || e.lat == null) continue;
+    const d = dist(e.lat, e.lon, ap.lat, ap.lon);
+    if (d > (e.gnd ? 6000 : 90000)) continue;
+    const m = t.meta;
+    const inbound = !e.gnd && (isAp(m.to) || (!isAp(m.from) && e.vs < -1));
+    const other = inbound ? m.from : m.to;
+    const oAp = other && airports.get(other);
+    const row = {
+      id: t.id, flight: m.cs || m.fl || m.reg || t.id.toUpperCase(), airline: AIRLINE_NAMES[m.al] || m.type || "",
+      other: other || "—", otherName: oAp?.city || "", status: e.phase_ || "", type: m.type, d,
+    };
+    if (inbound) { row.time = fmtUtc(nowS + d / Math.max(60, e.gs)); row.color = d < 15000 ? "green" : ""; arrivals.push(row); }
+    else {
+      const ft = Math.max(0, Math.round(e.altFt / 100) * 100);
+      row.time = e.gnd || ft < 100 ? "GND" : ft >= 18000 ? `FL${ft / 100}` : `${ft.toLocaleString()}ft`;
+      departures.push(row);
+    }
+  }
+  arrivals.sort((a, b) => a.d - b.d);
+  departures.sort((a, b) => a.d - b.d);
+  return { source: "Live ADS-B · nearby", arrivals, departures };
 }
 
 // ------------------------------------------------------------------ periodic HUD
-let lastBoard = 0;
 function tickHud(now, fps) {
   const { layer, live, sim, env } = ctx;
   const count = state.mode === "sim" ? sim.count : live.count + (state.airportSim ? sim.count : 0);
-  hud.setStatus({ mode: state.mode, sources: live.status?.sources, connected: live.connected, count, models: layer.stats.models, fps });
-  const d = new Date(now);
-  hud.setClock(`${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(d.getUTCSeconds()).padStart(2, "0")} UTC`, state.timeOffset);
+  hud.setStatus({ mode: state.mode, auto: state.autoSim, sources: live.status?.sources, connected: live.connected, count, models: layer.stats.models, fps });
+  hud.setClock(now, state.timeOffset, env);
   if (state.selected) {
     const e = layer.entry(state.selected);
     const ac = findAircraft(state.selected);
@@ -294,10 +387,13 @@ function tickHud(now, fps) {
         progress = clamp(1 - remainKm / Math.max(1, total), 0, 1);
       }
     }
-    hud.updateFlight({ altFt: e.altFt, gs: e.gs, vs: e.vs, hdg: e.hdg, gnd: e.gnd, phase: e.phase_, progress, remainKm });
+    // ETA estimate when the feed has no schedule (remaining distance at ~current speed + approach)
+    const eta = ac.kind !== "sim" && remainKm != null && !e.gnd && e.gs > 40 && !state.selectedDetails?.time?.estArr
+      ? now / 1000 + (remainKm * 1000) / (e.gs * 0.97) + 300 : null;
+    hud.updateFlight({ altFt: e.altFt, gs: e.gs, vs: e.vs, hdg: e.hdg, gnd: e.gnd, phase: e.phase_, progress, remainKm, eta });
     updateTrail(false);
   }
-  if (state.focusAirport && now - lastBoard > 20000) { lastBoard = now; loadBoard(state.focusAirport); }
+  if (hud.ap && now - lastBoard > 20000) { lastBoard = now; loadBoard(hud.ap); }
 }
 
 // ------------------------------------------------------------------ handlers
@@ -308,18 +404,28 @@ const handlers = {
     if (!q || q.length < 2 || !airports) return [];
     const Q = q.trim().toUpperCase();
     const out = [];
-    const pool = state.mode === "sim" ? sim.flights.values() : live.tracks.values();
-    for (const t of pool) {
+    const Qr = Q.replace(/-/g, "");
+    const pools = state.mode === "sim" ? [sim.flights.values()] : state.airportSim ? [live.tracks.values(), sim.flights.values()] : [live.tracks.values()];
+    const hits = [];
+    for (const pool of pools) for (const t of pool) {
+      if (hits.length >= 60) break;
       const m = t.meta;
-      if ((m.cs && m.cs.includes(Q)) || (m.fl && m.fl.includes(Q)) || (m.reg && m.reg.replace("-", "").includes(Q.replace("-", "")))) {
-        out.push({ kind: "flight", title: m.cs || m.fl || m.reg, sub: `${m.type || ""} ${m.from || "?"} → ${m.to || "?"} · ${m.reg || ""}`, go: () => select(t.id, true) });
-        if (out.length >= 6) break;
+      const cs = m.cs || "", fl = m.fl || "", reg = (m.reg || "").replace(/-/g, "");
+      const exact = cs === Q || fl === Q || reg === Qr;
+      if (exact || cs.includes(Q) || fl.includes(Q) || (Qr.length >= 3 && reg.includes(Qr))) {
+        const from = m.from || t.origin?.iata || "", to = m.to || t.dest?.iata || "";
+        hits.push({
+          score: exact ? 0 : cs.startsWith(Q) || fl.startsWith(Q) ? 1 : 2, kind: "flight", title: m.cs || m.fl || m.reg || t.id.toUpperCase(),
+          sub: [m.type, from || to ? `${from || "?"} → ${to || "?"}` : "", m.reg].filter(Boolean).join(" · "), go: () => select(t.id, true),
+        });
       }
     }
-    for (const ap of airports.search(q, 6)) out.push({ kind: "airport", title: `${ap.iata || ap.icao} · ${ap.name}`, sub: `${ap.icao} · ${ap.city}, ${ap.country}`, go: () => { showAirport(ap); ctx.camCtl.flyToAirport(ap); } });
+    hits.sort((a, b) => a.score - b.score);
+    out.push(...hits.slice(0, 6));
+    for (const ap of airports.search(q, 6)) out.push({ kind: "airport", title: `${ap.iata || ap.icao} · ${ap.name}`, sub: `${ap.icao} · ${ap.city}, ${ap.country}`, go: () => openAirport(ap) });
     return out;
   },
-  goAirport(code) { const ap = ctx.airports?.get(code); if (ap) { showAirport(ap); ctx.camCtl.flyToAirport(ap); } },
+  goAirport(code) { openAirport(ctx.airports?.get(code)); },
   select: (id, fly) => id && select(id, fly),
   deselect,
   closeAirport: () => hud.showAirport(null),
@@ -328,26 +434,32 @@ const handlers = {
     const { camCtl, layoutStore, airports } = ctx;
     if (mode === "orbit") {
       const ap = state.focusAirport || hud.ap;
-      if (ap) camCtl.setMode("orbit", { airport: ap });
+      if (!ap) { hud.toast("Open an airport first for the cinematic orbit", 2500, "cam"); return; }
+      camCtl.setMode(camCtl.mode === "orbit" ? "free" : "orbit", { airport: ap });
       return;
     }
     if (mode === "tower") {
       let ap = state.focusAirport || hud.ap;
       const e = state.selected && ctx.layer.entry(state.selected);
-      if (e) { const n = airports.nearest(e.lat, e.lon, 30000, 1); if (n) ap = n.ap; }
-      if (!ap) { hud.toast("Zoom in to an airport (or select an aircraft near one) for tower view"); return; }
+      if (e) { const n = airports.nearest(e.lat, e.lon, 30000, 1); if (n?.ap?.runways.length) ap = n.ap; }
+      if (!ap) { hud.toast("Zoom in to an airport (or select an aircraft near one) for tower view", 3500, "cam"); return; }
+      if (camCtl.mode === "tower" && camCtl.airport === ap) { camCtl.setMode("free"); return; }
       const lay = layoutStore.get(ap.icao) || ctx.apMgr.sceneFor(ap.icao)?.layout;
-      camCtl.setMode("tower", { tower: camCtl.towerFor(ap, lay), targetId: state.selected });
+      camCtl.setMode("tower", { tower: camCtl.towerFor(ap, lay), airport: ap, targetId: state.selected || null });
       return;
     }
-    if (!state.selected) { hud.toast("Select an aircraft first"); return; }
+    if (!state.selected) { hud.toast("Select an aircraft first", 2500, "cam"); return; }
     camCtl.setMode(camCtl.mode === mode ? "free" : mode, { targetId: state.selected });
   },
   toggle(key, v) {
     state[key] = v;
-    if (key === "airportSim" && state.mode === "live") { ctx.sim.setFocusEnabled(v); hud.toast(v ? "Simulated departures & arrivals added at the airport you are viewing" : "Airport simulation off"); }
+    if (key === "airportSim" && state.mode === "live") {
+      ctx.sim.setFocusEnabled(v);
+      hud.toast(v ? "Simulated departures & arrivals added at the airport you are viewing" : "Airport simulation off", 3000, "airsim");
+      if (hud.ap) { lastBoard = Date.now(); loadBoard(hud.ap); }
+    }
     if (key === "shadows") ctx.env.shadowsWanted = v;
-    if (key === "nightLights") layers.nightLights.show = v;
+    if (key === "nightLights") ctx.env.lightsEnabled = v;
   },
   mapStyle: s => setMapStyle(viewer, layers, s),
   timeOffset: h => { state.timeOffset = h; ctx.env.offsetHours = h; },
@@ -366,5 +478,28 @@ const handlers = {
   },
 };
 
-boot().catch(e => { console.error(e); hud?.setLoading(`Failed to start: ${e.message}`); });
-window.__radar = { state, ctx, Cesium, viewer };
+// ------------------------------------------------------------------ public API (add-ons)
+// Stable surface for src/<feature>/boot.js add-ons. Keep backwards compatible.
+const api = {
+  select: (id, follow) => (id ? select(id, !!follow) : deselect()),
+  deselect: () => deselect(),
+  flyToAirport: code => {
+    const ap = typeof code === "string" ? ctx.airports?.get(code.toUpperCase()) : code;
+    if (ap) openAirport(ap);
+    return !!ap;
+  },
+  setMode: m => { if ((m === "live" || m === "sim") && m !== state.mode) setMode(m); },
+  camera: mode => (mode === "free" ? ctx.camCtl?.setMode("free") : handlers.camera(mode)),
+  toast: (msg, ms) => hud?.toast(msg, ms),
+  on(ev, fn) {
+    if (!bus.has(ev)) bus.set(ev, new Set());
+    bus.get(ev).add(fn);
+    return () => bus.get(ev)?.delete(fn);
+  },
+  get selected() { return state.selected; },
+  get mode() { return state.mode; },
+  get focusAirport() { return state.focusAirport; },
+};
+
+boot().catch(e => { console.error(e); hud?.setLoading(`Failed to start: ${e.message}`, true); });
+window.__radar = { state, ctx, Cesium, viewer, api };
