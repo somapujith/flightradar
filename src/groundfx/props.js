@@ -4,6 +4,7 @@
 // axis conversion the model frame is x forward, y left, z up, exactly like our procedural vehicles.
 // Absent or unrecognised manifests are fine: the procedural vehicles are used instead.
 import * as Cesium from "cesium";
+import { staticLighting } from "../render/aircraftLayer.js";
 
 /** vehicle kind -> manifest prop keys to try (first match wins). Kinds not listed stay procedural
  *  (tug, belt loader, catering high-loader and baggage train are animated / purpose-built). */
@@ -54,7 +55,8 @@ class Prop {
 
   /** start loading a Model for a slot; calls back with it once ready (null on failure) */
   create(onReady) {
-    Cesium.Model.fromGltfAsync({ url: this.url, show: false, shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false })
+    // static sky lighting: no per-vehicle dynamic environment map (re-rendered as the vehicle moves)
+    Cesium.Model.fromGltfAsync({ url: this.url, show: false, shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false, ...staticLighting() })
       .then(m => onReady(m))
       .catch(err => {
         if (!this.failed) console.warn(`[groundfx] prop ${this.kind} unavailable, using procedural model:`, err?.message || err);

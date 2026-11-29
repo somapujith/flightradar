@@ -22,6 +22,10 @@ const BAKE_ON = 1600, BAKE_OFF = 2300; // baked (texture) liveries within this c
 const FADE_MS = 650; // icon -> model cross-fade
 const TOPBAR_PX = 70; // HUD top bar height
 const LABEL_NEAR = 400; // parked aircraft closer than this (m) still get a label
+const FAR2 = 4e11; // (632 km)^2: beyond this aircraft are re-sampled every 3rd frame...
+const VFAR2 = 4e12; // (2000 km)^2: ...and beyond this every 8th
+const ROT_TOL = 0.5 * D2R; // icon heading change worth writing (rad)
+const byD2 = (a, b) => a.d2 - b.d2;
 
 const ALT_STOPS = [
   [0, [1.0, 0.3, 0.16]], [1500, [1.0, 0.52, 0.08]], [5000, [1.0, 0.8, 0.1]], [10000, [0.64, 0.96, 0.16]],
@@ -43,6 +47,23 @@ export function altitudeColor(ft, gnd) {
   return c;
 }
 export const ALT_LEGEND = ALT_STOPS;
+
+// Static image-based lighting for every Model created here (aircraft, contact shadows, ground
+// vehicles). Cesium's default dynamic environment map re-renders and convolves a cube map per
+// model whenever it moves > 1 km (moving aircraft: constantly), and its shader variants cost ~3 s
+// to compile at first load. These coefficients are what those maps produced for aircraft (sky
+// above, darker ground below), captured at EGLL; they came out the same day and night (the moonlit
+// night lights the generated sky from above), so the look is unchanged. Basis order: L00, L1-1,
+// L10, L11, L2-2, L2-1, L20, L21, L22 in the model's IBL frame (+y = up).
+const SKY_SH = [
+  [0.108, 0.136, 0.169], [0.079, 0.104, 0.146], [0, 0, 0], [0, 0, 0], [0, 0, 0],
+  [0, 0, 0], [-0.005, -0.004, -0.009], [0, 0, 0], [-0.019, -0.017, -0.026],
+].map(([r, g, b]) => new Cartesian3(r, g, b));
+const NO_ENV_MAP = Object.freeze({ enabled: false });
+/** Model.fromGltfAsync options: no dynamic environment map, static sky lighting instead */
+export function staticLighting() {
+  return { environmentMapOptions: NO_ENV_MAP, imageBasedLighting: new Cesium.ImageBasedLighting({ sphericalHarmonicCoefficients: SKY_SH }) };
+}
 
 // Ground contact shadow: a unit quad (glTF XZ plane) shaded as a soft cross-shaped blob
 // (fuselage + wings footprint), scaled to length x span under parked / taxiing aircraft.
@@ -104,6 +125,10 @@ export class AircraftLayer {
     this.selGlow = this.icons.add({ image: glowTexture(), show: false, scale: 1, color: Color.fromCssColorString("#5ee7ff").withAlpha(0.3), disableDepthTestDistance: 2e6 });
     this.ring = this.icons.add({ image: ringTexture(), show: false, scale: 0.55, color: Color.fromCssColorString("#5ee7ff"), disableDepthTestDistance: 2e6 });
     this.entries = new Map();
+    this.modelled = new Set(); // entries that currently hold a 3D model
+    this.labelled = new Set(); // entries that currently hold a label
+    this.iconPool = []; // hidden icon billboards kept for reuse
+    this._near = []; this._labelCands = []; this._pick = []; this._want = new Set(); this._top = new Set();
     this.frame = 0;
     this.free = {};
     this.creating = {};
@@ -207,6 +232,7 @@ export class AircraftLayer {
         ...(gltf ? { gltf, basePath: `${location.origin}/models/livery/${encodeURIComponent(type)}/` } : { url: meta.glb || `/models/${type}.glb` }), show: false, minimumPixelSize: 0,
         ...(shader ? { customShader: shader } : {}),
         shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false,
+        ...staticLighting(),
       });
       // add-ons call m._shader.setUniform(...) on pooled models (e.g. the collection's gold livery)
       m._cs = shader;
@@ -277,6 +303,7 @@ export class AircraftLayer {
     e.model.silhouetteSize = 0;
     (this.free[e.model._type] ||= []).push(e.model);
     e.model = null;
+    this.modelled.delete(e);
   }
 
   // ------------------------------------------------------------------ update
@@ -287,30 +314,48 @@ export class AircraftLayer {
     const camH = cam.positionCartographic.height;
     const frame = ++this.frame;
     const st = this.st;
-    const near = [], labelCands = [];
+    const near = this._near, labelCands = this._labelCands;
+    near.length = 0; labelCands.length = 0;
     const labelRange2 = clamp(camH * 2.2, 40000, 700000) ** 2;
     const fovy = cam.frustum.fovy || 1;
-    this.mpp = 2 * Math.tan(fovy / 2) / Math.max(300, scene.canvas.clientHeight);
-    let n = 0;
+    const mpp = (this.mpp = 2 * Math.tan(fovy / 2) / Math.max(300, scene.canvas.clientHeight));
+    // icon writes are dirty-checked: a moved position is only written once it is worth ~0.5 px
+    const posTol2 = (0.5 * mpp) ** 2;
+    const selId = this.selectedId, hovId = this.hoverId;
+    let n = 0, seen = 0;
     for (const src of sources) {
-      for (const ac of src.aircraft()) {
+      // aircraftValues(): plain Map iterator (a generator allocates a result object per aircraft)
+      for (const ac of src.aircraftValues ? src.aircraftValues() : src.aircraft()) {
+        if (ac.fix === null) continue; // live track without a position yet
         let e = this.entries.get(ac.id);
         if (!e) e = this.createEntry(ac);
         e.ac = ac;
-        e.frame = frame;
-        const far = e.d2 > 4e11;
-        if (far && (frame + e.phase) % 3 !== 0) { n++; continue; }
+        if (e.frame !== frame) { e.frame = frame; seen++; }
+        n++;
+        // tiered sampling: far traffic every 3rd frame, very far (globe view) every 8th; at those
+        // distances that is far below a pixel of motion. Selected / hovered always.
+        if (e.d2 > FAR2 && ac.id !== selId && ac.id !== hovId) {
+          if (e.d2 > VFAR2 ? (frame + e.ph8) % 8 !== 0 : (frame + e.phase) % 3 !== 0) continue;
+        }
         ac.sample(now, st);
         e.altFt = st.altFt; e.gnd = st.gnd; e.hdg = st.hdg; e.gs = st.gs; e.vs = st.vs; e.phase_ = st.phase;
         e.lat = st.lat; e.lon = st.lon; e.h = st.h; e.pitch = st.pitch; e.roll = st.roll; e.lights = st.lights; e.gear = st.gear;
         Cartesian3.fromDegrees(st.lon, st.lat, st.h, Ellipsoid.WGS84, e.pos);
-        e.d2 = Cartesian3.distanceSquared(camPos, e.pos);
+        const d2 = (e.d2 = Cartesian3.distanceSquared(camPos, e.pos));
         const bb = e.bb;
-        bb.position = e.pos;
-        const la = st.lat * D2R, lo = st.lon * D2R, sl = Math.sin(la);
-        this._n.x = -sl * Math.cos(lo); this._n.y = -sl * Math.sin(lo); this._n.z = Math.cos(la);
-        bb.alignedAxis = this._n;
-        bb.rotation = -st.hdg * D2R;
+        // every billboard write marks it dirty (and above 10% dirty Cesium re-uploads the whole
+        // collection): only write what changed visibly
+        if (Cartesian3.distanceSquared(e.bbPos, e.pos) > posTol2 * d2 || !(e.bbPos.x === e.bbPos.x) || ac.id === selId) {
+          Cartesian3.clone(e.pos, e.bbPos);
+          bb.position = e.pos;
+          const la = st.lat * D2R, lo = st.lon * D2R, sl = Math.sin(la);
+          this._n.x = -sl * Math.cos(lo); this._n.y = -sl * Math.sin(lo); this._n.z = Math.cos(la);
+          bb.alignedAxis = this._n;
+        }
+        const rot = -st.hdg * D2R;
+        let dr = rot - e.bbRot;
+        if (dr > Math.PI) dr -= 2 * Math.PI; else if (dr < -Math.PI) dr += 2 * Math.PI;
+        if (!(dr <= ROT_TOL && dr >= -ROT_TOL)) { e.bbRot = rot; bb.rotation = rot; }
         const ck = st.gnd ? -1 : Math.round(st.altFt / 500);
         if (ck !== e.ck || e.staleShown !== st.stale) {
           e.ck = ck; e.staleShown = st.stale;
@@ -318,31 +363,34 @@ export class AircraftLayer {
           e.color = st.stale ? c.withAlpha(0.45) : c;
           bb.color = e.color;
         }
-        if (e.d2 < (e.model ? MODEL_RANGE_OUT2 : MODEL_RANGE * MODEL_RANGE)) near.push(e);
-        if (e.d2 < labelRange2) labelCands.push(e);
-        n++;
+        if (d2 < (e.model ? MODEL_RANGE_OUT2 : MODEL_RANGE * MODEL_RANGE)) near.push(e);
+        if (d2 < labelRange2) labelCands.push(e);
       }
     }
-    // removals
-    for (const [id, e] of this.entries) {
-      if (e.frame !== frame) {
-        this.icons.remove(e.bb);
-        this.releaseModel(e);
-        if (e.label) { this.labels.remove(e.label); e.label = null; }
-        this.dropLeader(e);
-        this.entries.delete(id);
+    // removals (only when some entry was not seen this frame)
+    if (seen < this.entries.size) {
+      for (const [id, e] of this.entries) {
+        if (e.frame !== frame) {
+          this.releaseIcon(e.bb);
+          this.releaseModel(e);
+          if (e.label) { this.labels.remove(e.label); e.label = null; this.labelled.delete(e); }
+          this.dropLeader(e);
+          this.entries.delete(id);
+        }
       }
     }
     // 3D models for the nearest aircraft
-    near.sort((a, b) => a.d2 - b.d2);
+    near.sort(byD2);
     // nearest MAX_MODELS get a model; a few extra that already have one keep it (hysteresis, so
     // aircraft near the cut-off don't flip between icon and model every frame)
-    const want = new Set(near.slice(0, MAX_MODELS));
+    const want = this._want;
+    want.clear();
+    for (let i = 0; i < Math.min(near.length, MAX_MODELS); i++) want.add(near[i]);
     for (let i = MAX_MODELS; i < Math.min(near.length, MAX_MODELS + 8); i++) if (near[i].model) want.add(near[i]);
     const sel = this.entries.get(this.selectedId);
     if (sel && sel.d2 < (MODEL_RANGE * 3) ** 2) want.add(sel);
-    for (const e of this.entries.values()) {
-      if (e.model && !want.has(e)) {
+    for (const e of this.modelled) {
+      if (!want.has(e)) {
         this.releaseModel(e);
         e.bb.show = true;
         if (e.color) e.bb.color = e.color;
@@ -357,6 +405,7 @@ export class AircraftLayer {
         const m = this.acquireModel(this.modelKeyFor(e.ac));
         if (!m) continue;
         e.model = m;
+        this.modelled.add(e);
         m.id = e.bb.id;
         if (m._cs) applyLivery(m._cs, e.ac.meta.al || "", e.ac.meta.reg || e.ac.id, e.ac.meta.reg || "");
         m._bakeOn = false;
@@ -385,19 +434,58 @@ export class AircraftLayer {
     } else { this.ring.show = false; this.selGlow.show = false; }
     this.stats.icons = n;
     this.stats.models = models;
+    if (this.hidden) this.applyHidden();
+  }
+
+  /** Hide / restore every aircraft visual (icons, models, lights, labels, selection, trail, route).
+   *  State keeps updating underneath; restoring is exact (models / blobs re-show next update). */
+  setHidden(on) {
+    on = !!on;
+    if (on === !!this.hidden) return;
+    const C = [this.icons, this.lightsBB, this.labels, this.routeLines];
+    if (on) this._shown = C.map(c => c.show);
+    else C.forEach((c, i) => { c.show = this._shown?.[i] ?? true; });
+    this.hidden = on;
+    if (on) this.applyHidden();
+    else if (this.trailPrim) this.trailPrim.show = true;
+  }
+  applyHidden() {
+    for (const c of [this.icons, this.lightsBB, this.labels, this.routeLines]) c.show = false;
+    if (this.trailPrim) this.trailPrim.show = false;
+    for (const e of this.modelled) if (e.model) e.model.show = false;
+    for (const b of this.blobs) b.show = false;
+    if (this.selBlob) this.selBlob.show = false;
   }
 
   createEntry(ac) {
     const info = CATEGORY_INFO[ac.category] || CATEGORY_INFO.narrow;
     const id = { type: "aircraft", id: ac.id };
-    const bb = this.icons.add({
-      image: aircraftIcon(info.icon), scale: ICON_SCALE * info.scale, id,
-      scaleByDistance: ICON_SBD,
-      alignedAxis: Cartesian3.UNIT_Z, disableDepthTestDistance: 0,
-    });
-    const e = { ac, bb, id, pos: new Cartesian3(), d2: 1e20, frame: 0, ck: null, model: null, label: null, phase: hashStr(ac.id) % 3, seed: (hashStr(ac.id) % 1000) / 1000 };
+    const image = aircraftIcon(info.icon), scale = ICON_SCALE * info.scale;
+    // pooled: adding / removing a billboard makes Cesium rebuild the collection's whole vertex array
+    let bb = this.iconPool.pop();
+    if (bb) {
+      if (bb._img !== image) { bb.image = image; bb._img = image; }
+      bb.scale = scale; bb.id = id; bb.show = true;
+    } else {
+      bb = this.icons.add({ image, scale, id, scaleByDistance: ICON_SBD, alignedAxis: Cartesian3.UNIT_Z, disableDepthTestDistance: 0 });
+      bb._img = image;
+    }
+    const h = hashStr(ac.id);
+    const e = {
+      ac, bb, id, pos: new Cartesian3(), bbPos: new Cartesian3(NaN, NaN, NaN), bbRot: NaN, d2: 0, // d2 0: sampled on its first frame
+      frame: 0, ck: null, model: null, label: null,
+      phase: h % 3, ph8: h % 8, seed: (h % 1000) / 1000,
+    };
     this.entries.set(ac.id, e);
     return e;
+  }
+
+  /** hide an aircraft icon and keep it for the next createEntry() */
+  releaseIcon(bb) {
+    bb.show = false;
+    bb.id = undefined;
+    if (this.iconPool.length < 4096) this.iconPool.push(bb);
+    else this.icons.remove(bb);
   }
 
   placeModel(e, now, li) {
@@ -524,22 +612,26 @@ export class AircraftLayer {
     // Declutter: parked / stationary ground traffic (a wall of "GND · 0 kt" on every apron) is only
     // labelled when very close to the camera; selected and hovered aircraft are always labelled.
     const near2 = LABEL_NEAR * LABEL_NEAR;
-    const pick = [];
+    const labelTol2 = (0.3 * this.mpp) ** 2;
+    const pick = this._pick;
+    pick.length = 0;
     if (show) {
-      cands.sort((a, b) => a.d2 - b.d2);
+      cands.sort(byD2);
       for (const e of cands) {
         if (e.gnd && e.gs < 1.0 && e.d2 > near2) continue;
         pick.push(e);
         if (pick.length >= 60) break;
       }
     }
-    const top = new Set(pick);
+    const top = this._top;
+    top.clear();
+    for (let i = 0; i < pick.length; i++) top.add(pick[i]);
     const sel = this.entries.get(this.selectedId);
     if (sel) top.add(sel);
     const hov = this.hoverId != null && this.entries.get(this.hoverId);
     if (hov && show) top.add(hov);
-    for (const e of this.entries.values()) {
-      if (e.label && !top.has(e)) { this.labels.remove(e.label); e.label = null; this.dropLeader(e); }
+    for (const e of this.labelled) {
+      if (!top.has(e)) { this.labels.remove(e.label); e.label = null; this.labelled.delete(e); this.dropLeader(e); }
     }
     for (const e of top) {
       if (!e.label) {
@@ -549,6 +641,8 @@ export class AircraftLayer {
           disableDepthTestDistance: 0, showBackground: true, backgroundColor: LABEL_BG, backgroundPadding: LABEL_PAD, id: e.id,
           scaleByDistance: LABEL_SBD,
         });
+        this.labelled.add(e);
+        e.labelNew = true;
         e.labelT = 0;
         e.leader = this.leaders.pop() || this.icons.add({ image: this.leader, horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM, scaleByDistance: LABEL_SBD, color: LEADER_COLOR });
         e.leader.show = true;
@@ -564,12 +658,18 @@ export class AircraftLayer {
         lift = mm.groundOffset * 1.9 * s;
         pull = -Math.min(mm.radius * s * 0.3, 400);
       }
+      let lp = e.pos;
       if (lift) {
         Ellipsoid.WGS84.geodeticSurfaceNormal(e.pos, scratchUp);
-        e.label.position = Cartesian3.add(e.pos, Cartesian3.multiplyByScalar(scratchUp, lift, scratchUp), scratchUp);
-      } else e.label.position = e.pos;
+        lp = Cartesian3.add(e.pos, Cartesian3.multiplyByScalar(scratchUp, lift, scratchUp), scratchUp);
+      }
+      // a label position write re-positions every glyph billboard: only write visible moves
+      // (> ~0.3 px), the selected aircraft's label always (the camera may be following it)
+      const moved = isSel || e.labelNew || Cartesian3.distanceSquared(lp, e.label.position) > labelTol2 * e.d2;
+      if (moved) e.label.position = lp;
+      if (e.leader && (moved || e.labelNew)) e.leader.position = e.label.position;
+      e.labelNew = false;
       if (e.leader) {
-        e.leader.position = e.label.position;
         if (e.leader.disableDepthTestDistance !== ddtOf(isSel)) e.leader.disableDepthTestDistance = ddtOf(isSel);
         if (e.leaderPull !== pull) { e.leaderPull = pull; scratchLabelEye.z = pull; e.leader.eyeOffset = scratchLabelEye; }
       }
@@ -619,6 +719,7 @@ export class AircraftLayer {
       const m = await Cesium.Model.fromGltfAsync({
         gltf: blobGltf(), basePath: `${location.origin}/models/livery/contact-shadow/`, show: false, customShader: sel ? this.selShader : this.blobShader,
         shadows: Cesium.ShadowMode.DISABLED, cull: false,
+        environmentMapOptions: NO_ENV_MAP, // unlit: no image-based lighting at all
       });
       this.scene.primitives.add(m);
       m.readyEvent.addEventListener(() => { if (sel) this.selBlob = m; else this.blobs.push(m); this.blobCreating--; });

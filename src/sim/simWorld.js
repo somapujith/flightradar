@@ -26,6 +26,8 @@ export class SimWorld {
     this.lastTick = 0;
     this.lastFocusCheck = 0;
     this.spawnBudgetMs = 5;
+    this._ver = 0; // bumped on every flights add/delete (countGlobal memo)
+    this._cgVer = -1; this._cg = 0;
   }
 
   setGlobal(on, count) { this.globalEnabled = on; if (count) this.target = count; if (!on) this.clear(f => !f.boosted || !this.focusEnabled); }
@@ -37,7 +39,7 @@ export class SimWorld {
   remove(f) {
     this.ops.get(f.origin).release(f.standOut, f.id);
     if (f.standIn) this.ops.get(f.dest).release(f.standIn, f.id);
-    this.flights.delete(f.id);
+    this.flights.delete(f.id); this._ver++;
   }
 
   onLayout(icao, layout) {
@@ -50,7 +52,7 @@ export class SimWorld {
     for (const f of [...this.flights.values()]) {
       if (f.origin === ap && now < f.tPush - 5) {
         const spec = { ...f.spec, stand: null, takeoffAt: f.tTakeoff, landAt: null, notBefore: now };
-        this.flights.delete(f.id);
+        this.flights.delete(f.id); this._ver++;
         this.add(spec);
       } else if (f.dest === ap && f.groundIn && now >= f.tParked) {
         f.standIn = ops.allocStand(f.id, f.rnd); // move parked arrivals onto real stands
@@ -108,7 +110,7 @@ export class SimWorld {
     const f = new SimFlight(this, spec);
     if (!f.ok) { if (f.standOut) this.ops.get(f.origin).release(f.standOut, f.id); return null; }
     f.spec = spec;
-    this.flights.set(f.id, f);
+    this.flights.set(f.id, f); this._ver++;
     return f;
   }
 
@@ -162,7 +164,13 @@ export class SimWorld {
     }
   }
 
-  countGlobal() { let n = 0; for (const f of this.flights.values()) if (!f.boosted) n++; return n; }
+  /** number of non-boosted flights; memoized on a mutation counter (update() asks every frame) */
+  countGlobal() {
+    if (this._cgVer === this._ver) return this._cg;
+    let n = 0; for (const f of this.flights.values()) if (!f.boosted) n++;
+    this._cgVer = this._ver; this._cg = n;
+    return n;
+  }
 
   boostFocus(t) {
     const ap = this.focus;
@@ -188,7 +196,7 @@ export class SimWorld {
     const origin = f.dest;
     const stand = f.standIn;
     this.ops.get(origin).release(stand, f.id);
-    this.flights.delete(f.id);
+    this.flights.delete(f.id); this._ver++;
     if (f.boosted && !this.globalEnabled && origin !== this.focus) return;
     if (!f.boosted && this.countGlobal() > this.target) return;
     const dest = this.randomAirport(this.rnd, origin, 350000, 9000000);
@@ -202,6 +210,8 @@ export class SimWorld {
   }
 
   *aircraft() { yield* this.flights.values(); }
+  /** per-frame iteration without generator allocations (every value is a drawable aircraft) */
+  aircraftValues() { return this.flights.values(); }
   get(id) { return this.flights.get(id); }
   get count() { return this.flights.size; }
 

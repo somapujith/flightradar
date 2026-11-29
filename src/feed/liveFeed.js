@@ -12,6 +12,7 @@
 // errors snap.
 import { FT, KT, FPM, D2R, R2D, R_EARTH, clamp, angDiff, norm360, normLon, lerpAngle } from "../core/geo.js";
 import { categoryOf } from "../data/aircraftTypes.js";
+import { heightCache } from "../core/heights.js";
 
 const MAX_EXTRAP_S = 300; // airborne coasting between (rate-limited) global sweeps
 const MAX_EXTRAP_GND_S = 14; // taxiing aircraft turn often: ease them to a stop instead of crossing the grass
@@ -46,6 +47,8 @@ export class LiveTrack {
     this.lastSampleT = 0;
     this.history = null; // recorded only while selected
     this._a = {}; this._b = {}; this._c = {}; this._q = {};
+    this._hc = heightCache(); // cached nearest-airport lookup for the MSL correction
+    this._lights = { nav: true, beacon: false, strobe: false, landing: false, taxi: false, logo: false }; // reused by sample()
   }
 
   setMeta(m) {
@@ -63,9 +66,9 @@ export class LiveTrack {
     if (!Number.isFinite(f.lat) || !Number.isFinite(f.lon)) return;
     if (this.fix && this.fix.t >= f.t) return;
     if (f.gnd) f.vs = 0;
-    const ap = heights.nearestAirport(f.lat, f.lon);
-    f.groundH = heights.groundAt(f.lat, f.lon, ap);
-    f.corr = heights.correctionAt(f.lat, f.lon, ap);
+    // cached nearest-airport search (redone after moving > 2 km): no lookup per fix for 10k+ tracks
+    f.corr = heights.correctionCached(f.lat, f.lon, this._hc);
+    f.groundH = heights.groundAt(f.lat, f.lon, this._hc);
     // estimate track rate from consecutive fixes if not reported
     if (f.tr == null && this.fix && !f.gnd && !this.fix.gnd) {
       const dt = (f.t - this.fix.t) / 1000;
@@ -212,14 +215,14 @@ export class LiveTrack {
     out.stale = now - f.t > 90000;
     // lights & phase
     const moving = gs > 1.5;
-    out.lights = {
-      nav: true,
-      beacon: !f.gnd || moving,
-      strobe: !f.gnd || gs > 18,
-      landing: (!f.gnd && f.altFt < 10000) || (f.gnd && gs > 22),
-      taxi: f.gnd && moving && gs <= 22,
-      logo: f.altFt < 12000,
-    };
+    const L = this._lights; // per-track object, rewritten in place (no allocation per sample)
+    L.nav = true;
+    L.beacon = !f.gnd || moving;
+    L.strobe = !f.gnd || gs > 18;
+    L.landing = (!f.gnd && f.altFt < 10000) || (f.gnd && gs > 22);
+    L.taxi = f.gnd && moving && gs <= 22;
+    L.logo = f.altFt < 12000;
+    out.lights = L;
     out.gear = f.gnd || (agl < 900 && (f.vs < 1 || agl < 300)) ? 1 : 0;
     out.phase = phaseOf(f, agl);
   }
@@ -313,6 +316,8 @@ export class LiveFeed {
   }
 
   *aircraft() { for (const t of this.tracks.values()) if (t.fix) yield t; }
+  /** per-frame iteration without generator allocations: includes tracks without a fix yet (fix === null), skip those */
+  aircraftValues() { return this.tracks.values(); }
   get(id) { return this.tracks.get(id); }
   get count() { return this.tracks.size; }
 }

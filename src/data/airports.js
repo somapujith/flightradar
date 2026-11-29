@@ -1,5 +1,5 @@
 // Airport + runway database (compiled from OurAirports by scripts/build-airports.mjs)
-import { dist, bearing, step, FT, toLocal } from "../core/geo.js";
+import { dist, bearing, step, FT, toLocal, D2R, R_EARTH } from "../core/geo.js";
 
 export class AirportDB {
   static async load(url = "/data/airports.json") {
@@ -11,7 +11,9 @@ export class AirportDB {
     this.list = [];
     this.byIcao = new Map();
     this.byIata = new Map();
-    this.grid = new Map();
+    // 2x2 degree cells in a flat array (numeric index, see cellIndex): lookups allocate nothing
+    this.cells = new Array(CELL_ROWS * CELL_COLS).fill(null);
+    this.lastDist = Infinity; // distance (m) of the last nearestAp() hit
     for (const a of j.airports) {
       const ap = {
         icao: a[0], iata: a[1], name: a[2], city: a[3], country: a[4], lat: a[5], lon: a[6],
@@ -23,9 +25,8 @@ export class AirportDB {
       this.list.push(ap);
       this.byIcao.set(ap.icao, ap);
       if (ap.iata) this.byIata.set(ap.iata, ap);
-      const k = cellKey(ap.lat, ap.lon);
-      if (!this.grid.has(k)) this.grid.set(k, []);
-      this.grid.get(k).push(ap);
+      const k = cellIndex(Math.floor(ap.lat / 2), Math.floor(ap.lon / 2));
+      (this.cells[k] ||= []).push(ap);
     }
     this.large = this.list.filter(a => a.size === 3 && a.runways.length);
     this.medium = this.list.filter(a => a.size === 2 && a.runways.length);
@@ -37,30 +38,62 @@ export class AirportDB {
     return this.byIcao.get(code) || this.byIata.get(code) || null;
   }
 
-  /** airports within radius (m), nearest first */
+  /** airports within radius (m), nearest first (fresh array of fresh {ap, d}: callers may keep it) */
   nearby(lat, lon, radius, minSize = 1) {
     const out = [];
     const dLat = Math.ceil(radius / 222000) + 1;
     const cLat = Math.floor(lat / 2), cLon = Math.floor(lon / 2);
-    const dLon = Math.min(90, Math.ceil(dLat / Math.max(0.15, Math.cos(lat * Math.PI / 180))));
-    for (let i = -dLat; i <= dLat; i++) for (let j = -dLon; j <= dLon; j++) {
-      let lonCell = cLon + j;
-      if (lonCell < -90) lonCell += 180; else if (lonCell >= 90) lonCell -= 180;
-      const cell = this.grid.get(`${cLat + i}:${lonCell}`);
-      if (!cell) continue;
-      for (const ap of cell) {
-        if (ap.size < minSize) continue;
-        const d = dist(lat, lon, ap.lat, ap.lon);
-        if (d <= radius) out.push({ ap, d });
+    const dLon = Math.min(90, Math.ceil(dLat / Math.max(0.15, Math.cos(lat * D2R))));
+    for (let i = -dLat; i <= dLat; i++) {
+      if (cLat + i < CELL_LAT0 || cLat + i >= CELL_LAT0 + CELL_ROWS) continue;
+      for (let j = -dLon; j <= dLon; j++) {
+        const cell = this.cells[cellIndex(cLat + i, cLon + j)];
+        if (!cell) continue;
+        for (let k = 0; k < cell.length; k++) {
+          const ap = cell[k];
+          if (ap.size < minSize) continue;
+          const d = dist(lat, lon, ap.lat, ap.lon);
+          if (d <= radius) out.push({ ap, d });
+        }
       }
     }
-    out.sort((a, b) => a.d - b.d);
+    out.sort(byD);
     return out;
   }
 
+  /**
+   * Nearest airport within maxDist (m) or null; its distance is left in `this.lastDist`.
+   * Allocation-free (hot path: altitude correction). Same result as nearby()[0]: same scan
+   * order, first of equal distances wins.
+   */
+  nearestAp(lat, lon, maxDist = 50000, minSize = 1) {
+    const dLat = Math.ceil(maxDist / 222000) + 1;
+    const cLat = Math.floor(lat / 2), cLon = Math.floor(lon / 2);
+    const dLon = Math.min(90, Math.ceil(dLat / Math.max(0.15, Math.cos(lat * D2R))));
+    let best = null, bestD = Infinity, lim = maxDist;
+    for (let i = -dLat; i <= dLat; i++) {
+      if (cLat + i < CELL_LAT0 || cLat + i >= CELL_LAT0 + CELL_ROWS) continue;
+      for (let j = -dLon; j <= dLon; j++) {
+        const cell = this.cells[cellIndex(cLat + i, cLon + j)];
+        if (!cell) continue;
+        for (let k = 0; k < cell.length; k++) {
+          const ap = cell[k];
+          if (ap.size < minSize) continue;
+          // great-circle distance >= the latitude arc: cheap exact reject before the haversine
+          const dl = (ap.lat - lat) * D2R * R_EARTH;
+          if (dl > lim || -dl > lim) continue;
+          const d = dist(lat, lon, ap.lat, ap.lon);
+          if (d <= maxDist && d < bestD) { best = ap; bestD = d; lim = d; }
+        }
+      }
+    }
+    this.lastDist = bestD;
+    return best;
+  }
+
   nearest(lat, lon, maxDist = 50000, minSize = 1) {
-    const r = this.nearby(lat, lon, maxDist, minSize);
-    return r.length ? r[0] : null;
+    const ap = this.nearestAp(lat, lon, maxDist, minSize);
+    return ap ? { ap, d: this.lastDist } : null;
   }
 
   search(q, limit = 8) {
@@ -77,7 +110,14 @@ export class AirportDB {
   }
 }
 
-const cellKey = (lat, lon) => `${Math.floor(lat / 2)}:${Math.floor(lon / 2)}`;
+// cell row = floor(lat / 2) in -46..45, column = floor(lon / 2) wrapped to 0..179
+const CELL_LAT0 = -46, CELL_ROWS = 92, CELL_COLS = 180;
+const cellIndex = (cLat, cLon) => {
+  let j = cLon % CELL_COLS;
+  if (j < 0) j += CELL_COLS;
+  return (cLat - CELL_LAT0) * CELL_COLS + j;
+};
+const byD = (a, b) => a.d - b.d;
 
 function makeRunway(ap, r) {
   const [le, he, leLat, leLon, heLat, heLon, widthM, leDisp, heDisp, lighted, paved, hdg, lenM] = r;

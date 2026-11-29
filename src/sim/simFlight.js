@@ -3,6 +3,7 @@
 import { FT, KT, fromLocal, dist, bearing, destination, clamp } from "../core/geo.js";
 import { PHASE, PHASE_NAMES, PERF, planDeparture, planCruise, planArrival, sampleArr, sampleCruise } from "./planner.js";
 import { categoryOf } from "../data/aircraftTypes.js";
+import { heightCache } from "../core/heights.js";
 
 const GROUND = new Set([PHASE.PARKED, PHASE.PUSHBACK, PHASE.TAXI_OUT, PHASE.HOLDING, PHASE.TAXI_IN, PHASE.ARRIVED]);
 
@@ -25,6 +26,8 @@ export class SimFlight {
     this.standOut = spec.stand || null;
     this.ok = this.plan(spec);
     this.rollS = 0;
+    this._hc = heightCache(); // cached nearest-airport lookup for the MSL correction
+    this._lights = { nav: true, beacon: false, strobe: false, landing: false, taxi: false, logo: false }; // reused by sample()
   }
 
   plan(spec) {
@@ -126,21 +129,24 @@ export class SimFlight {
     const ph = out.phase;
     out.gnd = !air || ph === PHASE.TAKEOFF && out.h < 0.5 || (ph === PHASE.LANDING && out.h < 0.5);
     if (out.gnd) out.h = 0;
-    out.altFt = this.world.heights.toMslFt(out.h, out.lat, out.lon);
+    // cached nearest-airport lookup: a full search per aircraft per frame was ~60% of the main thread
+    const H = this.world.heights;
+    out.altFt = H.toMslFtCached ? H.toMslFtCached(out.h, out.lat, out.lon, this._hc) : H.toMslFt(out.h, out.lat, out.lon);
     out.agl = out.h;
     out.groundH = 0;
     out.stale = false;
     out.phaseName = PHASE_NAMES[ph];
     out.phaseCode = ph;
     const powered = ph !== PHASE.PARKED && ph !== PHASE.ARRIVED;
-    out.lights = {
-      nav: true,
-      beacon: powered,
-      strobe: ph >= PHASE.TAKEOFF && ph <= PHASE.LANDING,
-      landing: (ph === PHASE.TAKEOFF || ph === PHASE.INITIAL_CLIMB || ph === PHASE.FINAL || ph === PHASE.LANDING || ph === PHASE.APPROACH) || ((ph === PHASE.CLIMB || ph === PHASE.DESCENT) && out.h < 3000),
-      taxi: ph === PHASE.TAXI_OUT || ph === PHASE.TAXI_IN || ph === PHASE.HOLDING,
-      logo: out.h < 3500,
-    };
+    // per-aircraft object, rewritten in place (no allocation per sample)
+    const L = this._lights;
+    L.nav = true;
+    L.beacon = powered;
+    L.strobe = ph >= PHASE.TAKEOFF && ph <= PHASE.LANDING;
+    L.landing = (ph === PHASE.TAKEOFF || ph === PHASE.INITIAL_CLIMB || ph === PHASE.FINAL || ph === PHASE.LANDING || ph === PHASE.APPROACH) || ((ph === PHASE.CLIMB || ph === PHASE.DESCENT) && out.h < 3000);
+    L.taxi = ph === PHASE.TAXI_OUT || ph === PHASE.TAXI_IN || ph === PHASE.HOLDING;
+    L.logo = out.h < 3500;
+    out.lights = L;
     out.gear = GROUND.has(ph) || ph === PHASE.TAKEOFF || ph === PHASE.LANDING || ph === PHASE.FINAL || (ph === PHASE.INITIAL_CLIMB && out.h < 350) ? 1 : 0;
     out.phase = out.phaseName;
     return out;
