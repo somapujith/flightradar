@@ -8,13 +8,7 @@ import { DioramaImagery, registerArea, dropArea, waterMaskCanvas } from "./paint
 import { DioramaBuildings } from "./buildings.js";
 import { DioramaPost } from "./post.js";
 import { AirportRecolor } from "./recolor.js";
-
-// Tiny-SFO-like airport colours: sand aprons, dark crisp asphalt, white model buildings
-const AIRPORT_PALETTE = {
-  apron: "#d6bc96", shoulder: "#a99f8e", asphalt: "#3b3e44", asphaltLight: "#4c4f55", twy: "#484b51", unpaved: "#b0a076",
-  roof: "#f0f0ec", hangarRoof: "#e8eaec", tower: "#f4f4f2", wall: "#ececea", hangarWall: "#e6e8ea", glass: "#5c8c9e",
-  hangarGlass: "#6a8c9a", mast: "#e2e4e6", towerRoof: "#dcdedf",
-};
+import { AIRPORT_PALETTE } from "../airport/palette.js";
 
 const AIR_FOG = 0.15; // fog "optical depth" at the camera height while the diorama is on (see clearAir)
 const FOV = 34; // narrow lens = miniature look

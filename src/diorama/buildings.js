@@ -1,7 +1,10 @@
 // Extruded area buildings in a clean "architectural model" material: white / light-grey bodies,
 // soft ambient occlusion towards the ground, slightly brighter roofs and warm windows at night.
 import * as Cesium from "cesium";
-import { toLocal } from "../core/geo.js";
+import { fromLocal, toLocal } from "../core/geo.js";
+import { Mesh, detailAppearance, detailPrimitive } from "../airport/mesh.js";
+import { addBuilding } from "../airport/buildings.js";
+import { AIRPORT_PALETTE } from "../airport/palette.js";
 import { buildingColor } from "./palette.js";
 
 const MAX_3D = 7000;
@@ -101,6 +104,10 @@ export class DioramaBuildings {
       list.push(b);
       if (list.length >= MAX_3D) break;
     }
+    const P = Object.fromEntries(Object.entries(AIRPORT_PALETTE).map(([key, value]) => [key, [1, 3, 5].map(i => parseInt(value.slice(i, i + 2), 16))]));
+    const cart = (x, y, z) => { const [lat, lon] = fromLocal(ap.lat, ap.lon, x, y); return Cesium.Cartesian3.fromDegrees(lon, lat, z); };
+    const body = new Mesh(cart), detail = new Mesh(cart);
+    const detailContext = { P, stats: { buildings: 0 }, apronDir: () => null };
     const kx = area.kx, ky = area.ky;
     let inst = [];
     const flush = () => {
@@ -112,6 +119,14 @@ export class DioramaBuildings {
       inst = [];
     };
     for (const b of list) {
+      // Area-only terminal outlines need the same architectural treatment as airport
+      // layouts; a featureless extrusion otherwise hides roofs, glazing and equipment.
+      if (b.kind === "terminal" || b.kind === "transportation") {
+        const pts = [];
+        for (let i = 0; i < b.ring.length; i += 2) pts.push(toLocal(ap.lat, ap.lon, area.lat0 + b.ring[i + 1] / ky, area.lon0 + b.ring[i] / kx));
+        addBuilding(body, detail, { pts, h: b.h, minH: b.minH, kind: "terminal", id: b.seed }, detailContext);
+        continue;
+      }
       // clean ring: no NaN, no consecutive points closer than 0.5 m, no closing duplicate
       const r = b.ring, deg = [];
       let px = NaN, py = NaN, fx = NaN, fy = NaN;
@@ -138,11 +153,16 @@ export class DioramaBuildings {
       if (inst.length >= CHUNK) flush();
     }
     flush();
+    if (!body.empty || !detail.empty) {
+      this.airportDetail = detailAppearance(Cesium.Color.fromCssColorString(AIRPORT_PALETTE.glass));
+      for (const mesh of [body, detail]) for (const group of mesh.instances()) this.root.add(detailPrimitive(group, this.airportDetail.appearance, Cesium.ShadowMode.ENABLED));
+    }
     this.count = list.length;
   }
 
   update(cEC, upEC, night) {
     const u = this.material.uniforms;
+    if (this.airportDetail) this.airportDetail.material.uniforms.night = night;
     u.cEC = cEC; u.upEC = upEC; u.night = night;
   }
 

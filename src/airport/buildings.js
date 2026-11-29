@@ -307,6 +307,7 @@ export function addBuilding(M, N, b, ctx) {
   if (z0 > 0.5) M.cap(ring, z0, shade(wall, 0.6), ST.plain, 0, null, true);
   const roofZ = inner ? H - ph : H;
   const roofRing = inner || ring;
+  if (cls === "terminal" && H - z0 > 4.5) terminalFrontage(N, ring, z0, roofZ, P, ctx);
   if (cls === "garage") {
     ctx.lot?.(roofRing, roofZ, seed, true);
     // stair / lift cores
@@ -332,13 +333,74 @@ function walls(M, ring, z0, z1, col, s, seed) {
 
 /** parapet: outer band, dark trim cap, inner face */
 function parapet(M, ring, inner, top, H, wall, trim) {
-  const n = ring.length, outer = shade(wall, 0.9), innerC = shade(wall, 0.78);
+  const n = ring.length, outer = shade(wall, 0.96), innerC = shade(wall, 0.82);
+  const lip = Math.min(0.16, (H - top) * 0.25), cap = mixc(trim, wall, 0.28);
   for (let i = 0; i < n; i++) {
     const a = ring[i], b = ring[(i + 1) % n], c = inner[i], d = inner[(i + 1) % n];
-    M.wall(a[0], a[1], b[0], b[1], top, H, outer);
-    M.quad([a[0], a[1], H], [b[0], b[1], H], [d[0], d[1], H], [c[0], c[1], H], [0, 0, 1], trim);
+    M.wall(a[0], a[1], b[0], b[1], top, H - lip, outer);
+    M.wall(a[0], a[1], b[0], b[1], H - lip, H, trim);
+    M.quad([a[0], a[1], H], [b[0], b[1], H], [d[0], d[1], H], [c[0], c[1], H], [0, 0, 1], cap);
     M.wall(d[0], d[1], c[0], c[1], top, H, innerC);
   }
+}
+
+/** Sparse structural framing on actual terminal edges; fine glass mullions stay in the shader. */
+function terminalFrontage(N, ring, z0, top, P, ctx) {
+  const edges = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L >= 12) edges.push({ a, b, L });
+  }
+  edges.sort((a, b) => b.L - a.L);
+  let columns = 0, canopies = 0;
+  const frame = mixc(P.facadeLight, P.parapetTrim, 0.22), inRing = ringTester(ring);
+  for (const e of edges.slice(0, 8)) {
+    const dx = (e.b[0] - e.a[0]) / e.L, dy = (e.b[1] - e.a[1]) / e.L, nx = dy, ny = -dx;
+    const pitch = Math.max(8, e.L / 9), count = Math.max(1, Math.floor(e.L / pitch));
+    for (let k = 1; k < count && columns < 36; k++, columns++) {
+      const t = e.L * k / count, x = e.a[0] + dx * t + nx * 0.075, y = e.a[1] + dy * t + ny * 0.075;
+      N.box(x, y, z0 + 0.55, top - 0.25, 0.085, 0.11, dx, dy, frame);
+    }
+    // A shallow entrance overhang on the landward face, without filling a concave recess.
+    if (canopies >= 2 || e.L < 24 || z0 > 0.5) continue;
+    const cx = (e.a[0] + e.b[0]) / 2, cy = (e.a[1] + e.b[1]) / 2, dir = ctx.apronDir?.(cx, cy);
+    if (!dir || nx * dir[0] + ny * dir[1] >= -0.2 * Math.hypot(...dir)) continue;
+    const hw = Math.min(6, e.L * 0.18), depth = 1.65;
+    const clear = [-hw, 0, hw].every(t => !inRing(cx + dx * t + nx * (depth + 0.2), cy + dy * t + ny * (depth + 0.2)));
+    if (!clear) continue;
+    const h = z0 + Math.min(3.9, (top - z0) * 0.55), x = cx + nx * depth / 2, y = cy + ny * depth / 2;
+    N.box(x, y, h, h + 0.2, hw, depth / 2, dx, dy, P.parapetTrim, { top: P.roofMembrane });
+    for (const t of [-hw + 0.6, hw - 0.6]) N.box(cx + dx * t + nx * (depth - 0.25), cy + dy * t + ny * (depth - 0.25), z0, h, 0.09, 0.09, dx, dy, frame);
+    canopies++;
+  }
+}
+
+/** Exact rectangle containment, including narrow concave cuts between otherwise valid corners. */
+function roofFootprint(ring, o) {
+  const inside = ringTester(ring), bins = new Map(), step = 16;
+  const local = ring.map(([x, y]) => { const dx = x - o.ox, dy = y - o.oy; return [dx * o.ca + dy * o.sa, -dx * o.sa + dy * o.ca]; });
+  for (let i = 0; i < local.length; i++) {
+    const a = local[i], b = local[(i + 1) % local.length], edge = { a, b, v0: Math.min(a[1], b[1]), v1: Math.max(a[1], b[1]) };
+    for (let k = Math.floor(Math.min(a[0], b[0]) / step); k <= Math.floor(Math.max(a[0], b[0]) / step); k++) {
+      if (!bins.has(k)) bins.set(k, []);
+      bins.get(k).push(edge);
+    }
+  }
+  return (u, v, hu, hv) => {
+    for (const a of [-1, 1]) for (const b of [-1, 1]) if (!inside(...o.toW(u + a * hu, v + b * hv))) return false;
+    const u0 = u - hu + 1e-5, u1 = u + hu - 1e-5, v0 = v - hv + 1e-5, v1 = v + hv - 1e-5;
+    for (let k = Math.floor(u0 / step); k <= Math.floor(u1 / step); k++) for (const e of bins.get(k) || []) {
+      if (e.v1 <= v0 || e.v0 >= v1) continue;
+      let lo = 0, hi = 1;
+      for (let axis = 0; axis < 2; axis++) {
+        const d = e.b[axis] - e.a[axis], low = axis ? v0 : u0, high = axis ? v1 : u1;
+        if (Math.abs(d) < 1e-9) { if (e.a[axis] <= low || e.a[axis] >= high) { hi = -1; break; } }
+        else { const a = (low - e.a[axis]) / d, b = (high - e.a[axis]) / d; lo = Math.max(lo, Math.min(a, b)); hi = Math.min(hi, Math.max(a, b)); }
+      }
+      if (hi > lo + 1e-7) return false;
+    }
+    return true;
+  };
 }
 
 function pyramid(M, ring, cx, cy, z0, z1, col, seed) {
@@ -524,15 +586,11 @@ function loadingDocks(N, ring, o, z0, ctx, r, seed) {
 /** HVAC units, vents, solar arrays, skylights, stair huts scattered on a flat roof */
 function roofClutter(N, ring, o, z, cls, A, r, P, roof, roofS, wall) {
   const occ = new Set();
-  const inRing = ringTester(ring);
+  const fitsRoof = roofFootprint(ring, o);
   const CELL = 0.9;
   // pad: clearance kept around the item (inside the roof outline and against other items)
   const free = (u, v, hu, hv, mark, pad = 0.7) => {
-    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]];
-    for (const [a, b] of corners) {
-      const [x, y] = o.toW(u + a * (hu + pad), v + b * (hv + pad));
-      if (!inRing(x, y)) return false;
-    }
+    if (!fitsRoof(u, v, hu + pad, hv + pad)) return false;
     const keys = [];
     const cp = Math.min(pad, 0.5);
     for (let i = Math.floor((u - hu - cp) / CELL); i <= Math.floor((u + hu + cp) / CELL); i++) for (let j = Math.floor((v - hv - cp) / CELL); j <= Math.floor((v + hv + cp) / CELL); j++) {
@@ -614,7 +672,12 @@ function roofClutter(N, ring, o, z, cls, A, r, P, roof, roofS, wall) {
         const nf = bu > 1.8 ? 2 : 1;
         for (let f = 0; f < nf; f++) {
           const [fx, fy] = o.toW(uu + (nf === 2 ? (f ? 0.5 : -0.5) * bu : 0), v);
-          N.frustum(fx, fy, z + bh, z + bh + 0.35, Math.min(bv, bu / nf) * 0.75, Math.min(bv, bu / nf) * 0.75, 6, shade(c, 0.8), { cap: true, capColor: [56, 58, 62] });
+          const radius = Math.min(bv, bu / nf) * 0.75;
+          N.frustum(fx, fy, z + bh, z + bh + 0.22, radius, radius, 10, shade(c, 0.8), { cap: true, capColor: [64, 73, 78] });
+          for (const off of [-0.35, 0, 0.35]) {
+            const span = radius * Math.sqrt(1 - off * off);
+            N.seg(fx - o.ca * span - o.sa * radius * off, fy - o.sa * span + o.ca * radius * off, fx + o.ca * span - o.sa * radius * off, fy + o.sa * span + o.ca * radius * off, 0.045, z + bh + 0.235, shade(c, 1.1));
+          }
         }
       }
       placed++;
@@ -655,6 +718,11 @@ function panelRow(N, o, uc, vc, L, depth, z, sgn, P) {
   const p0 = W(uc - hl, lowV, zl), p1 = W(uc + hl, lowV, zl), p2 = W(uc + hl, highV, zh), p3 = W(uc - hl, highV, zh);
   if (sgn > 0) N.quad(p1, p0, p3, p2, n3, P.solar, ST.solar, 0, [hl, 0, -hl, 0, -hl, sl, hl, sl]);
   else N.quad(p0, p1, p2, p3, n3, P.solar, ST.solar, 0, [-hl, 0, hl, 0, hl, sl, -hl, sl]);
+  for (const v of [lowV, highV]) {
+    const [x, y] = o.toW(uc, v);
+    const h = v === lowV ? zl : zh;
+    N.box(x, y, h, h + 0.035, hl, 0.025, o.ca, o.sa, P.parapetTrim);
+  }
   // back face (frame)
   const b0 = W(uc - hl, highV, z), b1 = W(uc + hl, highV, z);
   const bn = [o.sa * sgn, -o.ca * sgn, 0];

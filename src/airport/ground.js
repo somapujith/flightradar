@@ -95,6 +95,8 @@ export class CarParks {
         const ok = inside(u + 0.25, v0 + 0.3) && inside(u + bayW - 0.25, v0 + 0.3) && inside(u + 0.25, v1 - 0.3) && inside(u + bayW - 0.25, v1 - 0.3);
         if (ok) {
           this.bayLine(o, u, v0, v1, zl, line);
+          // Close the nose of the bay so parking rows read as deliberate painted stalls.
+          this.lotLine(o, inside, u, face < 0 ? v0 : v1, u + bayW, face < 0 ? v0 : v1, 0.15, zl, line);
           last = u + bayW;
           const uc = u + bayW / 2;
           const [x, y] = o.toW(uc, vc + face * 0.25);
@@ -110,38 +112,83 @@ export class CarParks {
       if (prev) this.bayLine(o, last, v0, v1, zl, line);
       if (over()) yield;
     }
+    // A few small directional arrows clarify the aisles between the existing bay rows.
+    // Keep them on mapped parking surfaces and away from building footprints.
+    let arrows = 0;
+    for (let v = -hv + (o.W > 2 * period ? 1.0 : 0.6) + 2 * bayD + aisle / 2; v < hv - 2 && arrows < 12; v += period) {
+      for (const direction of [-1, 1]) {
+        const u = direction * Math.min(hu * 0.35, 16), av = v - direction * 1.4;
+        this.lotLine(o, inside, u - direction * 1.4, av, u + direction * 1.1, av, 0.17, zl, line);
+        this.lotLine(o, inside, u + direction * 1.1, av, u + direction * 0.25, av - 0.65, 0.17, zl, line);
+        this.lotLine(o, inside, u + direction * 1.1, av, u + direction * 0.25, av + 0.65, 0.17, zl, line);
+        arrows++;
+      }
+      if (over()) yield;
+    }
   }
 
   bayLine(o, u, v0, v1, z, c) {
     const [x0, y0] = o.toW(u, v0), [x1, y1] = o.toW(u, v1);
     this.N.seg(x0, y0, x1, y1, 0.13, z, c);
   }
+
+  lotLine(o, inside, u0, v0, u1, v1, width, z, c) {
+    const du = u1 - u0, dv = v1 - v0, length = Math.hypot(du, dv);
+    if (!(length > 0.1)) return;
+    const steps = Math.ceil(length / 0.75), lu = -dv / length * width / 2, lv = du / length * width / 2;
+    for (let i = 0; i <= steps; i++) {
+      const u = u0 + du * i / steps, v = v0 + dv * i / steps;
+      if (!inside(u - lu, v - lv) || !inside(u, v) || !inside(u + lu, v + lv)) return;
+    }
+    const [x0, y0] = o.toW(u0, v0), [x1, y1] = o.toW(u1, v1);
+    this.N.at((x0 + x1) / 2, (y0 + y1) / 2);
+    this.N.seg(x0, y0, x1, y1, width, z, c);
+  }
 }
 
 /** low-poly car: body + glazed cabin (vans / SUVs are a single taller box) */
 export function car(N, x, y, z, fx, fy, r) {
+  N.at(x, y);
   let w = r() * CAR_TOT, col = CAR_COLOURS[0][1];
   for (const [k, c] of CAR_COLOURS) { w -= k; if (w <= 0) { col = c; break; } }
   col = shade(col, 0.92 + r() * 0.14);
   const t = r();
   if (t < 0.12) {
     N.box(x, y, z + 0.22, z + 1.75, 2.4, 0.95, fx, fy, col, { sides: [col, shade(col, 0.85), col, shade(col, 0.85)] });
+    carLights(N, x, y, z, fx, fy, 2.4);
     return;
   }
   const L = t < 0.4 ? 2.0 : 2.25;
   N.box(x, y, z + 0.2, z + 0.85, L, 0.88, fx, fy, col);
   N.box(x - fx * 0.2, y - fy * 0.2, z + 0.85, z + 1.36, L * 0.52, 0.8, fx, fy, GLASS, { top: col });
+  carLights(N, x, y, z, fx, fy, L);
+}
+
+function carLights(N, x, y, z, fx, fy, halfLength) {
+  const lx = -fy * 0.66, ly = fx * 0.66;
+  const ax = x + fx * (halfLength + 0.015), ay = y + fy * (halfLength + 0.015);
+  const bx = x - fx * (halfLength + 0.015), by = y - fy * (halfLength + 0.015);
+  N.wall(ax - lx, ay - ly, ax + lx, ay + ly, z + 0.54, z + 0.66, [244, 235, 196]);
+  N.wall(bx + lx, by + ly, bx - lx, by - ly, z + 0.54, z + 0.66, [174, 52, 44]);
 }
 
 export function tree(N, x, y, r, P) {
-  const s = 0.75 + r() * 0.7;
-  const greens = [P.tree, shade(P.tree, 1.18), shade(P.tree, 0.85), [88, 118, 62]];
+  const s = 0.75 + r() * 0.6;
+  const greens = [P.tree, shade(P.tree, 1.15), shade(P.tree, 0.86), shade(P.tree, 1.04)];
   const c = greens[Math.floor(r() * greens.length)];
   N.at(x, y);
   N.box(x, y, 0.1, 1.5 * s, 0.16 * s, 0.16 * s, 1, 0, [96, 74, 54], { noTop: true });
   const a0 = r() * Math.PI;
-  N.frustum(x, y, 1.1 * s, 2.7 * s, 1.0 * s, 2.3 * s, 7, shade(c, 0.85), { a0, cap: false });
-  N.frustum(x, y, 2.7 * s, 6.0 * s, 2.3 * s, 0, 7, c, { a0 });
+  if (r() < 0.2) {
+    N.frustum(x, y, 1.1 * s, 2.7 * s, 1.0 * s, 2.1 * s, 7, shade(c, 0.85), { a0, cap: false });
+    N.frustum(x, y, 2.7 * s, 5.8 * s, 2.1 * s, 0, 7, c, { a0 });
+  } else {
+    // A compact broadleaf crown: three low-poly rings form a rounded silhouette without
+    // adding separate leaf primitives, arbitrary new trees, or a wide canopy footprint.
+    N.frustum(x, y, 1.1 * s, 2.4 * s, 0.75 * s, 1.95 * s, 6, shade(c, 0.84), { a0, cap: false });
+    N.frustum(x, y, 2.4 * s, 4.0 * s, 1.95 * s, 1.8 * s, 6, c, { a0, cap: false });
+    N.frustum(x, y, 4.0 * s, 5.35 * s, 1.8 * s, 0, 6, shade(c, 1.08), { a0 });
+  }
 }
 
 export function trees(N, layout, P, stats, bIdx, max = 4000) {

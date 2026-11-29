@@ -2,6 +2,7 @@
 // touchdown zone, aiming points, centreline), taxiways, aprons, terminals with lit
 // windows, control tower, and the complete airfield lighting system with animation.
 import * as Cesium from "cesium";
+import { AIRPORT_PALETTE } from "./palette.js";
 import { fromLocal, toLocal, clamp, D2R } from "../core/geo.js";
 import { glowTexture, flareTexture, poolCanvas } from "../render/textures.js";
 import { SignAtlas, signGeometry, decalGeometry, signMaterial, arrowAngle } from "./signs.js";
@@ -17,24 +18,7 @@ const GRAN = 4e-5;
 // z-fighting between stacked pavement layers out to ~20 km while staying invisible up close.
 const H = { grass: 0.055, grassEdge: 0.07, lot: 0.085, apron: 0.1, twyShoulder: 0.25, twy: 0.4, rwyShoulder: 0.55, twyMark: 0.7, pool: 0.85, rwy: 1.0, rwyMark: 1.2, light: 1.45 };
 
-const DEFAULT_PALETTE = {
-  asphalt: Color.fromBytes(46, 49, 54), asphaltLight: Color.fromBytes(62, 65, 70), shoulder: Color.fromBytes(70, 72, 72),
-  twy: Color.fromBytes(58, 61, 66), apron: Color.fromBytes(118, 120, 122), white: Color.fromBytes(236, 238, 240),
-  yellow: Color.fromBytes(240, 196, 40), roof: Color.fromBytes(150, 155, 162), hangarRoof: Color.fromBytes(170, 174, 178),
-  tower: Color.fromBytes(205, 208, 212), unpaved: Color.fromBytes(96, 92, 70),
-  wall: Color.fromBytes(186, 188, 190), glass: Color.fromBytes(46, 92, 128), hangarWall: Color.fromBytes(186, 190, 194),
-  hangarGlass: Color.fromBytes(52, 70, 88), mast: Color.fromBytes(150, 154, 158), towerRoof: Color.fromBytes(120, 124, 130),
-  towerMast: Color.fromBytes(200, 60, 50), cabWall: Color.fromBytes(60, 70, 78), cabGlass: Color.fromBytes(30, 60, 70),
-  // building detail (facades, roofs, rooftop clutter)
-  facadeLight: Color.fromBytes(222, 222, 216), facadeWarm: Color.fromBytes(206, 194, 172), concrete: Color.fromBytes(188, 184, 176),
-  cladding: Color.fromBytes(176, 182, 188), claddingDark: Color.fromBytes(108, 118, 128), hangarDoor: Color.fromBytes(196, 200, 204),
-  roofMembrane: Color.fromBytes(214, 216, 214), roofConcrete: Color.fromBytes(168, 166, 160), roofMetal: Color.fromBytes(150, 156, 162),
-  roofGravel: Color.fromBytes(132, 128, 120), roofGreen: Color.fromBytes(98, 124, 70), solar: Color.fromBytes(30, 46, 86),
-  skylight: Color.fromBytes(150, 182, 204), hvac: Color.fromBytes(196, 198, 200), parapetTrim: Color.fromBytes(84, 88, 94),
-  // ground detail
-  deck: Color.fromBytes(96, 98, 102), carPark: Color.fromBytes(70, 72, 76), grass: Color.fromBytes(96, 128, 68),
-  grassEdge: Color.fromBytes(150, 176, 104), tree: Color.fromBytes(62, 98, 52), standRed: Color.fromBytes(214, 54, 44),
-};
+const DEFAULT_PALETTE = Object.fromEntries(Object.entries(AIRPORT_PALETTE).map(([key, value]) => [key, Color.fromCssColorString(value)]));
 /** live palette (mutated by setAirportPalette); read at build time by every AirportScene */
 const C = Object.fromEntries(Object.entries(DEFAULT_PALETTE).map(([k, v]) => [k, v.clone()]));
 const SCENES = new Set();
@@ -569,7 +553,7 @@ export class AirportScene {
     for (const st of layout.stands) {
       if (st.line || st.hdg == null) continue;
       const f = [Math.sin(st.hdg * D2R), Math.cos(st.hdg * D2R)];
-      const A = [st.x - f[0] * 48, st.y - f[1] * 48], B = [st.x + f[0] * 8, st.y + f[1] * 8];
+      const A = [st.x - f[0] * 12, st.y - f[1] * 12], B = [st.x + f[0] * 8, st.y + f[1] * 8];
       marks.push(this.corridor([A, B], 0.3, H.twyMark, C.yellow));
       marks.push(this.corridor([[B[0] - f[1] * 2.2, B[1] + f[0] * 2.2], [B[0] + f[1] * 2.2, B[1] - f[0] * 2.2]], 0.45, H.twyMark, C.yellow));
     }
@@ -655,7 +639,7 @@ export class AirportScene {
       if (over()) yield;
       for (const [x, y] of gridInPolygon(a, 125)) {
         if (!Number.isFinite(x) || !Number.isFinite(y) || onRunway(x, y, 40)) continue;
-        const fl = this.light(x, y, 25.6, led ? L.floodLed : L.flood, 0.75, { layout: true, sbd: SBD_FLOOD });
+        const fl = this.light(x, y, 25.6, led ? L.floodLed : L.flood, 0.22, { layout: true, sbd: SBD_FLOOD });
         fl.flood = true;
         if (masts.length < 1200) {
           const enu = Cesium.Transforms.eastNorthUpToFixedFrame(this.cart(x, y, 0));
@@ -1049,7 +1033,7 @@ export class AirportScene {
     const recolorAll = vis !== this.vis;
     this.vis = vis;
     for (const m of this.materials) m.uniforms.night = night;
-    if (this.poolMat) this.poolMat.uniforms.color.alpha = clamp(night * 0.55, 0, 0.55);
+    if (this.poolMat) this.poolMat.uniforms.color.alpha = clamp(night * 0.16, 0, 0.16);
     // camera-side dependent lights (bidirectional runway lights, unidirectional stop bars) only
     // change state when the camera moves: re-evaluate after > 5 m of travel or a recolour
     const cl = this.camLast;

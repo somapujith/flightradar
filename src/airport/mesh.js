@@ -484,13 +484,15 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     float gf = 1.0 - smoothstep(4.1, 4.3, v);
     float band = apBand(v - 4.3, fh, 0.16, 0.88) * step(4.3, v);
     float g = max(gf, band);
-    float mull = apLines(u, 1.6, 0.14);
-    vec3 gcol = mix(gl * 1.08, gl * 0.42, gf);
-    gcol = mix(gcol, gcol * 1.25 + 0.04, smoothstep(0.5, 0.88, fract((v - 4.3) / fh)) * (1.0 - gf));
+    float mull = apLines(u, 1.6, 0.095);
+    float pane = apH(vec2(floor(u / 1.6), floor(v / fh)) + seed * 17.0);
+    float sky = smoothstep(0.1, 0.9, fract((v - 4.3) / fh));
+    vec3 gcol = gl * mix(0.82, 1.12, sky) * (0.95 + 0.10 * pane);
+    gcol = mix(gcol, gl * (0.78 + 0.1 * pane), gf);
     col = mix(base, gcol, g);
-    col = mix(col, base * 0.7, mull * g * 0.85);
-    col = mix(col, base * 0.8, apLines(v - 4.3, fh, 0.25) * 0.5);
-    spec = 0.55 * g; shin = 40.0;
+    col = mix(col, base * 0.88, mull * g * 0.92);
+    col = mix(col, base * 0.92, apLines(v - 4.3, fh, 0.2) * 0.75);
+    spec = 0.32 * g; shin = 36.0;
     float cell = apH(vec2(floor(u / 6.4), floor((v - 4.3) / fh)) + seed * 37.0);
     emi = warm.rgb * g * (1.0 - mull * 0.8) * night * (cell < 0.5 ? 0.18 + 0.55 * cell : 0.02);
   } else if (s == 2) {
@@ -518,7 +520,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     float slab = 1.0 - apBand(v, fh, 0.38, 0.97);
     float colm = apLines(u, 7.8, 0.5);
     float open = (1.0 - slab) * (1.0 - colm) * step(1.0, v);
-    col = mix(base, base * 0.22, open);
+    col = mix(base, base * 0.3, open);
     emi = night * open * vec3(1.0, 0.8, 0.5) * 0.35 * (0.6 + 0.4 * apH(vec2(floor(u / 7.8), floor(v / fh))));
   } else if (s == 6) {
     // tower cab glazing
@@ -540,9 +542,10 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     col = base;
   } else if (s == 10) {
     // flat roof (membrane / concrete): faint panel patches
-    float n = apH(floor(vec2(u, v) / 4.0) + seed * 17.0);
-    col = base * (1.0 + (n - 0.5) * 0.04 * apFade(u, 3.0));
-    col *= 1.0 - 0.05 * apLines(u, 8.0, 0.12) * apFade(u, 2.0);
+    float n = apH(floor(vec2(u, v) / 6.0) + seed * 17.0);
+    col = base * (1.0 + (n - 0.5) * 0.035 * apFade(u, 3.0));
+    float seam = max(apLines(u, 8.0, 0.09), apLines(v, 12.0, 0.09));
+    col *= 1.0 - 0.075 * seam;
   } else if (s == 11) {
     // standing-seam metal roof
     col = base * (1.0 - 0.16 * apLines(u, 0.9, 0.18));
@@ -558,14 +561,18 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     col = base * (0.82 + 0.3 * mix(0.5, n, apFade(u, 1.0)) + 0.12 * n2);
   } else if (s == 14) {
     // photovoltaic panels: dark blue cells, silver frame lines
-    float grid = max(apLines(u, 1.05, 0.05), apLines(v, 1.75, 0.07));
-    col = mix(base, vec3(0.62, 0.66, 0.72), grid * 0.7);
-    spec = 0.6; shin = 70.0;
+    float grid = max(apLines(u, 1.05, 0.035), apLines(v, 1.75, 0.045));
+    float cells = max(apLines(u, 0.175, 0.012), apLines(v, 0.292, 0.012));
+    float panel = apH(floor(vec2(u / 1.05, v / 1.75)) + seed * 31.0);
+    col = base * (0.92 + 0.12 * panel);
+    col = mix(col, vec3(0.48, 0.58, 0.63), cells * 0.24);
+    col = mix(col, vec3(0.7, 0.74, 0.73), grid * 0.8);
+    spec = 0.26; shin = 45.0;
   } else if (s == 15) {
     // skylight glazing
     float mull = max(apLines(u, 1.2, 0.1), apLines(v, 2.4, 0.1));
-    col = mix(base, base * 0.55, mull);
-    spec = 0.7; shin = 50.0;
+    col = mix(base, vec3(0.7, 0.76, 0.75), mull * 0.9);
+    spec = 0.38; shin = 38.0;
     emi = night * warm.rgb * 0.28 * (1.0 - mull);
   } else if (s == 17) {
     // small service building: few small windows, a door-height band

@@ -21,8 +21,15 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float n = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
   float n2 = fract(sin(dot(floor(p / (slab * 5.0)), vec2(39.3468, 11.135))) * 24634.6345);
   float fade = clamp(1.0 - aa / (slab * 0.35), 0.0, 1.0);
-  vec3 c = color.rgb * (1.0 + ((n - 0.5) * 0.06 * fade) + (n2 - 0.5) * 0.05);
-  float j = max(apjLines(p.x, slab, 0.14), apjLines(p.y, slab, 0.14));
+  vec3 c = color.rgb * (1.0 + ((n - 0.5) * 0.055 * fade) + (n2 - 0.5) * 0.035);
+  float j = max(apjLines(p.x, slab, 0.13), apjLines(p.y, slab, 0.13));
+  float edge = max(apjLines(p.x, slab, 0.42), apjLines(p.y, slab, 0.42));
+  // A pale, worn lip catches the light beside each recessed expansion joint. Grain fades
+  // before its cells become sub-pixel; no per-slab geometry or shimmering distant noise.
+  c += color.rgb * 0.045 * max(0.0, edge - j) * fade;
+  vec2 grainCell = floor(p * 6.0);
+  float grain = fract(sin(dot(grainCell, vec2(27.169, 91.137))) * 15731.743);
+  c *= 1.0 + (grain - 0.5) * 0.018 * clamp(1.0 - aa * 8.0, 0.0, 1.0);
   c *= 1.0 - joint * j;
   m.diffuse = c;
   m.specular = 0.02;
@@ -30,7 +37,7 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
 }`;
 
 export function apronMaterial(color) {
-  return new Cesium.Material({ fabric: { uniforms: { color, slab: 6.0, joint: 0.16 }, source: APRON_MATERIAL }, translucent: false });
+  return new Cesium.Material({ fabric: { uniforms: { color, slab: 6.0, joint: 0.24 }, source: APRON_MATERIAL }, translucent: false });
 }
 
 /** one apron polygon with metre texture coordinates (joints aligned with its longest edge) -> GeometryInstance | null */
@@ -81,7 +88,23 @@ export function standMarkings(K, stands, q, stats, from = 0, to = Infinity) {
   const zW = 0.66, zR = 0.74, zY = 0.7;
   const white = P.white, red = P.standRed, yellow = P.yellow;
   const ok = (x, y) => q.onApron(x, y) && !q.blocked(x, y);
-  // clipped line: pieces <= 3 m whose midpoints are on the apron; consecutive pieces merged
+  // Test the painted footprint, not only its centre: the wide service lane must not
+  // cover a building corner or taxiway that lies inside one of its edges.
+  const clear = (ax, ay, bx, by, width) => {
+    const dx = bx - ax, dy = by - ay, length = Math.hypot(dx, dy);
+    if (!(length > 0)) return false;
+    const lx = -dy / length, ly = dx / length;
+    const along = Math.max(1, Math.ceil(length)), across = Math.max(2, Math.ceil(width) * 2);
+    for (let i = 0; i <= along; i++) {
+      const x = ax + dx * i / along, y = ay + dy * i / along;
+      for (let j = 0; j <= across; j++) {
+        const side = width * (j / across - 0.5);
+        if (!ok(x + lx * side, y + ly * side)) return false;
+      }
+    }
+    return true;
+  };
+  // Clip short pieces conservatively across their full width, merging adjacent clear pieces.
   const line = (ax, ay, bx, by, w, z, c, dash = 0, gap = 0) => {
     const L = Math.hypot(bx - ax, by - ay);
     if (!(L > 0.3)) return;
@@ -89,16 +112,16 @@ export function standMarkings(K, stands, q, stats, from = 0, to = Infinity) {
     if (dash > 0) {
       for (let d = 0; d < L; d += dash + gap) {
         const e = Math.min(L, d + dash), m = (d + e) / 2;
-        if (ok(ax + dx * m, ay + dy * m)) { K.at(ax + dx * m, ay + dy * m); K.seg(ax + dx * d, ay + dy * d, ax + dx * e, ay + dy * e, w, z, c); }
+        if (clear(ax + dx * d, ay + dy * d, ax + dx * e, ay + dy * e, w)) { K.at(ax + dx * m, ay + dy * m); K.seg(ax + dx * d, ay + dy * d, ax + dx * e, ay + dy * e, w, z, c); }
       }
       return;
     }
-    const step = 3;
+    const step = 2;
     let s0 = -1;
     const flush = e => { if (s0 >= 0 && e - s0 > 0.2) { const m = (s0 + e) / 2; K.at(ax + dx * m, ay + dy * m); K.seg(ax + dx * s0, ay + dy * s0, ax + dx * e, ay + dy * e, w, z, c); } s0 = -1; };
     for (let d = 0; d < L; d += step) {
       const e = Math.min(L, d + step), m = (d + e) / 2;
-      if (ok(ax + dx * m, ay + dy * m)) { if (s0 < 0) s0 = d; } else flush(d);
+      if (clear(ax + dx * d, ay + dy * d, ax + dx * e, ay + dy * e, w)) { if (s0 < 0) s0 = d; } else flush(d);
     }
     flush(L);
   };
@@ -106,15 +129,15 @@ export function standMarkings(K, stands, q, stats, from = 0, to = Infinity) {
     const lx = -fy, ly = fx;
     const P4 = [[-a, -b], [a, -b], [a, b], [-a, b]].map(([s, t]) => [cx + fx * s + lx * t, cy + fy * s + ly * t]);
     if (!P4.every(([x, y]) => ok(x, y))) return false;
-    K.at(cx, cy);
-    for (let k = 0; k < 4; k++) { const [x0, y0] = P4[k], [x1, y1] = P4[(k + 1) % 4]; K.seg(x0, y0, x1, y1, w, z, c); }
-    if (hatch) for (let c0 = -(a + b) + 1.2; c0 < a + b - 1.2; c0 += 1.5) {
+    for (let k = 0; k < 4; k++) { const [x0, y0] = P4[k], [x1, y1] = P4[(k + 1) % 4]; line(x0, y0, x1, y1, w, z, c); }
+    let stripe = 0;
+    if (hatch) for (let c0 = -(a + b) + 1.2; c0 < a + b - 1.2; c0 += 1.25) {
       // 45-degree hatch: s = t + c0, clipped to the box
       const t0 = Math.max(-b, -a - c0), t1 = Math.min(b, a - c0);
       if (t1 - t0 < 0.4) continue;
       const x0 = cx + fx * (t0 + c0) + lx * t0, y0 = cy + fy * (t0 + c0) + ly * t0;
       const x1 = cx + fx * (t1 + c0) + lx * t1, y1 = cy + fy * (t1 + c0) + ly * t1;
-      K.seg(x0, y0, x1, y1, 0.2, z, c);
+      line(x0, y0, x1, y1, 0.32, z + 0.01, stripe++ % 2 ? white : c);
     }
     return true;
   };
@@ -122,6 +145,9 @@ export function standMarkings(K, stands, q, stats, from = 0, to = Infinity) {
   let n = 0;
   for (let si = from; si < Math.min(to, list.length); si++) {
     const s = list[si];
+    // A node-only stand has an inferred heading, not surveyed bay boundaries.
+    // Avoid painting speculative safety boxes and service roads across the apron.
+    if (!s.line) continue;
     const f = [Math.sin(s.hdg * Math.PI / 180), Math.cos(s.hdg * Math.PI / 180)], l = [-f[1], f[0]];
     // half stand width from the nearest side-by-side neighbour
     let hw = 27;
@@ -155,9 +181,7 @@ export function standMarkings(K, stands, q, stats, from = 0, to = Infinity) {
     // stop marks: main bar + two short type bars (yellow) on the lead-in
     for (const [al, half] of [[0, 2.2], [-3.5, 1.3], [-7, 1.3]]) {
       const [cx, cy] = A(al, 0);
-      if (!q.onApron(cx, cy)) continue;
-      K.at(cx, cy);
-      K.rect(cx + l[0] * (half - 0.9), cy + l[1] * (half - 0.9), l[0], l[1], half * 2, 0.4, zY + 0.01, yellow);
+      line(cx - l[0] * half, cy - l[1] * half, cx + l[0] * half, cy + l[1] * half, 0.5, zY + 0.01, yellow);
     }
     n++;
   }

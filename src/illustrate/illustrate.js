@@ -6,19 +6,19 @@ import { GEOM_FS, INK_FS } from "./shaders.js";
 const LS_KEY = "illustrate.on";
 
 export const DEFAULT_PARAMS = {
-  width: 1.35,      // line width (CSS px; scaled by the device pixel ratio)
+  width: 1.0,       // fine architectural lines (CSS px; scaled by device pixel ratio)
   fadeNear: 4500,   // outlines fade between these view depths (m)
   fadeFar: 7500,
-  ink: 0.6,         // 0 = line in the local colour, 1 = black
-  inkAlpha: 0.88,
-  coarse: 0.45,     // lighter ink where one pixel covers > ~1-2 m (overview distances)
+  ink: 0.42,        // 0 = line in the local colour, 1 = black
+  inkAlpha: 0.56,
+  coarse: 0.6,      // lighter ink where one pixel covers > ~1-2 m (overview distances)
   silLo: 0.0012, silHi: 0.005, // silhouette: relative 1/z Laplacian
   gapLo: 1.3,       // silhouettes need a depth gap of >= ~1.3-2.6 m (keeps raised paint layers clean)
   nrmLo: 0.16, nrmHi: 0.34,     // crease: 1 - cos(angle)  (~30°..45°)
-  pave: 0.55,       // pavement-edge strength
-  ao: 0.38,         // contact AO intensity (0 = off)
-  aoRadius: 3.0,    // m
-  grade: 0.85,      // paper colour grade
+  pave: 0.3,        // pavement edges stay subordinate to the painted markings
+  ao: 0.12,         // complements material contact shading without a second dark halo
+  aoRadius: 1.5,    // m
+  grade: 0.2,       // preserve the shared material palette's whites and blue glazing
   nightInk: [0.3, 0.25, 0.17],
   enterH: 6000, exitH: 6600, // auto-enable camera height hysteresis (m)
   fadeTime: 0.45,   // s
@@ -123,7 +123,9 @@ export class Illustrate {
   toggle() { this.setEnabled(!this.userOn); return this.userOn; }
 
   dioramaOn() {
-    try { const d = window.__diorama; return !!(d && (d.post?.main?.enabled || d.strength > 0.05)); } catch { return false; }
+    // Prewarming runs enabled stages at zero strength; an away camera also fades the miniature
+    // to zero. Neither should extend the illustrated grade over the rest of the globe.
+    try { const d = window.__diorama; return !!(d && !d.prewarming && d.strength > 0.05); } catch { return false; }
   }
 
   wanted() {
