@@ -138,9 +138,11 @@ function checkModels() {
   if (!refs.length) return fail(mScope, "references no .glb files");
   let mGood = 0;
   for (const r of refs) {
-    // absolute URL paths resolve against public/, relative ones against the manifest's folder
+    // the app loads manifest paths from the site root ("/" + file), so resolve against public/;
+    // fall back to the manifest's folder for paths written relative to it
     if (/^[a-z]+:\/\//i.test(r)) { ok(mScope, `${r} (remote, not checked)`); mGood++; continue; }
-    const file = r.startsWith("/") ? path.join(publicDir, r) : path.join(path.dirname(manFile), r);
+    const fromRoot = path.join(publicDir, r.replace(/^\//, ""));
+    const file = fs.existsSync(fromRoot) ? fromRoot : path.join(path.dirname(manFile), r);
     if (checkGlb(file, mScope)) mGood++;
   }
   console.log(`  web/manifest.json: ${mGood}/${refs.length} glb models valid`);
