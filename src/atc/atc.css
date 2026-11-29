@@ -6,7 +6,7 @@
   --atc-line: var(--line, rgba(140, 170, 210, 0.16));
   position: fixed; z-index: 12; bottom: 92px; left: 392px; right: 472px; max-width: 660px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 6px; pointer-events: none;
-  font-family: var(--sans, Inter, system-ui, sans-serif); color: var(--text, #e8eef7);
+  font-family: var(--sans, "IBM Plex Sans", system-ui, sans-serif); color: var(--text, #e8eef7);
 }
 @media (max-width: 1180px) { #atc-root { left: 12px; right: 60px; } }
 #atc-root.off { display: none; }

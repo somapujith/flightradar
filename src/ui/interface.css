@@ -1,0 +1,97 @@
+/* Shared typography and feedback; component layouts keep their own styles. */
+body { font-size: var(--fs-md); line-height: 1.45; text-rendering: optimizeLegibility; }
+button, input, select, textarea { font-family: var(--sans); }
+#hud, #addon-dock, #dock-more { font-variant-numeric: tabular-nums; }
+#hud :is(button, input, select), #addon-dock button, #dock-more button {
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+#hud :is(button, input, select):disabled, #addon-dock button:disabled, #dock-more button:disabled { cursor: not-allowed; opacity: .45; }
+#hud button:disabled:active, #addon-dock button:disabled:active { transform: none; }
+#hud button:active:not(:disabled), #addon-dock button:active:not(:disabled) { box-shadow: inset 0 0 0 1px var(--accent-line); }
+#hud :is(button[aria-pressed="true"], button[aria-selected="true"]), #addon-dock button[aria-pressed="true"] { border-color: var(--accent-line); }
+#addon-dock :is(button, input):focus-visible, #dock-more button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#dock-more .dk-txt b { font-size: 13px; font-weight: 500; }
+#dock-more .dk-txt small { font-size: 11px; color: var(--dim); }
+#topbar { min-height: 56px; }
+#topbar .brand { font-weight: 600; letter-spacing: .1em; font-size: 15px; }
+#topbar .brand b { font-weight: 700; }
+#topbar .searchbox input { font-size: 14px; line-height: 1.4; height: 36px; padding-right: 38px; }
+#topbar .searchbox > svg { top: 10px; }
+#topbar .searchbox > kbd { top: 8px; }
+#topbar .stat b { font-size: 18px; font-weight: 600; }
+#topbar .stat small { font-size: 10px; letter-spacing: .06em; }
+#topbar .clock { font-size: 13px; font-weight: 500; }
+#topbar .icon-btn { width: 36px; height: 36px; }
+#results { font-size: 13px; }
+#results .rtxt b { font-size: 14px; font-weight: 600; }
+#results .rtxt small { font-size: 12px; }
+#results .res { min-height: 48px; }
+#controls { font-size: 13px; }
+#panel-toggle { min-height: 40px; font-size: 13px; }
+#controls :is(label, select), #controls .row { font-size: 12px; }
+#controls .checks label { line-height: 1.5; }
+#airport > header .cs { font-size: 22px; font-weight: 600; }
+#airport > header .sub { font-size: 14px; line-height: 1.35; }
+#airport > header .sub.dim { font-size: 12px; }
+#airport :is(.a-title, h3) { font-size: 18px; line-height: 1.25; }
+#airport :is(.apbtns button, .tabs button) { min-height: 40px; }
+#airport .tabs button { font-size: 13px; }
+#airport .metar { font-size: 12px; line-height: 1.6; }
+#a-board table { font-size: 12px; }
+#a-board td { padding-top: 10px; padding-bottom: 10px; }
+#a-board td small { font-size: 11px; line-height: 1.5; }
+#quick .qchips button { min-height: 34px; font-size: 11px; }
+#quick .qlabel { font-size: 10px; }
+#legend .ticks { font-size: 10px; }
+#help { font-size: 13px; line-height: 1.6; }
+#help h2 { font-size: 20px; font-weight: 600; }
+#help kbd { font-size: 11px; }
+#flight, #airport { animation-duration: var(--motion-ui); }
+#flight.closing, #airport.closing { animation-duration: 180ms; animation-timing-function: var(--ease); }
+html[data-input-modality="keyboard"] :is(#flight, #airport, #flight.closing, #airport.closing) { animation: none; }
+@media (hover: hover) and (pointer: fine) {
+  #hud :is(.icon-btn, .ghost, .fc-ib):hover:not(:disabled), #addon-dock button:hover:not(:disabled) { color: var(--text); background-color: var(--surface-2); }
+  #hud button.primary:hover:not(:disabled) { box-shadow: 0 0 0 3px var(--accent-soft); }
+  #results .res:hover { background-color: var(--accent-soft); }
+}
+@media (max-width: 700px) {
+  :root { --top: 126px; --edge: 10px; }
+  #topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 7px 12px; height: 104px; min-height: 104px; padding: 10px 12px; }
+  #topbar .brand { grid-row: 1; grid-column: 1; }
+  #topbar .stat { grid-row: 1; grid-column: 2; }
+  #topbar #help-btn { grid-row: 1; grid-column: 3; }
+  #topbar .searchbox { grid-row: 2; grid-column: 1 / -1; min-width: 0; max-width: none; width: 100%; }
+  #topbar .clock, #topbar #sources { display: none; }
+  #topbar .brand { font-size: 13px; letter-spacing: .06em; }
+  #topbar .brand .mark { width: 24px; height: 24px; }
+  #topbar .searchbox input { font-size: 14px; }
+  #topbar .stat b { font-size: 15px; }
+  #controls { max-width: calc(100vw - 24px); }
+  #left-col #controls { width: 100%; max-width: none; }
+  #hud > #left-col { top: auto; bottom: var(--edge); width: auto; left: var(--edge); right: var(--edge); max-height: min(65svh, calc(100svh - 186px)); }
+  #left-col > .spacer { display: none; }
+  #hud > #right-col { top: calc(var(--top) + 56px); right: var(--edge); width: calc(100vw - 2 * var(--edge)); bottom: var(--edge); }
+  #hud:has(#flight:not([hidden])) #airport { display: none; }
+  #addon-dock { top: var(--top); transform: none; right: var(--edge); width: auto; max-height: 48px; flex-direction: row; gap: 4px; padding: 3px; }
+  #addon-dock > button, #addon-dock > :not(button) > button { width: 40px !important; height: 40px !important; }
+  #hud > #legend, #hud > #perf { display: none; }
+  #cam-mode { top: calc(var(--top) + 54px); max-width: calc(100vw - 24px); font-size: 10px; white-space: normal; text-align: center; letter-spacing: .04em; }
+  #airport > header .cs { font-size: 20px; }
+  #hud .icon-btn { min-width: 40px; min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #flight, #airport, #flight.closing, #airport.closing { animation: none; }
+  #hud :is(button, input, select), #addon-dock button, #dock-more button { transition-duration: 0s; }
+}
+@media (max-width: 700px) and (max-height: 500px) and (min-width: 500px) {
+  :root { --top: 76px; }
+  #topbar { display: flex; height: 56px; min-height: 56px; padding: 7px 12px; gap: 10px; }
+  #topbar .searchbox { flex: 1; min-width: 120px; }
+  #topbar .brand { flex: none; }
+  #topbar .stat { display: none; }
+  #hud > #left-col { top: var(--top); right: auto; width: min(320px, 55vw); max-height: none; }
+  #hud > #right-col { top: var(--top); right: 64px; width: calc(100vw - min(320px, 55vw) - 94px); }
+  #flight .fc-head { padding: 10px 14px; }
+  #flight .fc-eyebrow { display: none; }
+  #addon-dock { top: var(--top); flex-direction: column; max-height: calc(100svh - 90px); }
+}

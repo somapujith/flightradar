@@ -16,7 +16,7 @@ const EMERG = { 7500: "HIJK", 7600: "RDOF", 7700: "EMRG" };
 const LABEL_MODES = ["full", "min", "off"];
 const CENTERS = ["auto", "cam", "sel"];
 const THEME_ORDER = ["green", "amber", "blue"];
-const FONT = '"JetBrains Mono", Consolas, "SFMono-Regular", ui-monospace, monospace';
+const FONT = '"IBM Plex Mono", Consolas, "SFMono-Regular", ui-monospace, monospace';
 const LS_KEY = "radarscope.v1";
 const SLOTS = [[0.71, -0.71], [0.71, 0.71], [-0.71, -0.71], [-0.71, 0.71], [1, 0], [-1, 0], [0, -1], [0, 1]];
 

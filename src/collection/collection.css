@@ -1,5 +1,5 @@
 /* Spotter's Logbook — dark-glass drawer, toasts and easter-egg effects (all prefixed cl-) */
-#cl-root { position: fixed; inset: 0; pointer-events: none; z-index: 14; font-family: var(--sans, Inter, system-ui, sans-serif); color: var(--text, #e8eef7); }
+#cl-root { position: fixed; inset: 0; pointer-events: none; z-index: 14; font-family: var(--sans, "IBM Plex Sans", system-ui, sans-serif); color: var(--text, #e8eef7); }
 #cl-root * { box-sizing: border-box; }
 #cl-root button { font: inherit; color: inherit; cursor: pointer; }
 .cl-kicker { font: 700 9.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--accent, #5ee7ff); opacity: .9; }

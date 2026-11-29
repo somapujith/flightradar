@@ -273,7 +273,7 @@ export class AircraftLayer {
     root.id = "model-credits";
     root.innerHTML = `
 <style>
-#model-credits{position:fixed;right:96px;bottom:1px;z-index:30;font:500 10px Inter,system-ui,sans-serif;color:#cfe3ee}
+#model-credits{position:fixed;right:96px;bottom:1px;z-index:30;font:500 10px "IBM Plex Sans",system-ui,sans-serif;color:#cfe3ee}
 #model-credits>button{all:unset;cursor:pointer;opacity:.55;padding:2px 4px;text-decoration:underline dotted}
 #model-credits>button:hover{opacity:1}
 #model-credits .panel{display:none;position:absolute;right:0;bottom:20px;width:min(380px,calc(100vw - 32px));max-height:min(60vh,460px);overflow:auto;
@@ -301,6 +301,8 @@ export class AircraftLayer {
     e.model.show = false;
     if (e.model._cs) releaseLivery(e.model._cs);
     e.model.silhouetteSize = 0;
+    e.model.color = Color.WHITE;
+    e.model._focusDim = false;
     (this.free[e.model._type] ||= []).push(e.model);
     e.model = null;
     this.modelled.delete(e);
@@ -332,6 +334,10 @@ export class AircraftLayer {
         e.ac = ac;
         if (e.frame !== frame) { e.frame = frame; seen++; }
         n++;
+        // Focus tint is independent of altitude colour and updates even for far traffic whose
+        // position sampling is skipped this frame. Hovered traffic remains easy to identify.
+        const dim = !!selId && ac.id !== selId && ac.id !== hovId;
+        if (e.dim !== dim && e.color) this.setDisplayColor(e, dim);
         // tiered sampling: far traffic every 3rd frame, very far (globe view) every 8th; at those
         // distances that is far below a pixel of motion. Selected / hovered always.
         if (e.d2 > FAR2 && ac.id !== selId && ac.id !== hovId) {
@@ -361,7 +367,7 @@ export class AircraftLayer {
           e.ck = ck; e.staleShown = st.stale;
           const c = altitudeColor(st.altFt, st.gnd);
           e.color = st.stale ? c.withAlpha(0.45) : c;
-          bb.color = e.color;
+          this.setDisplayColor(e, dim);
         }
         if (d2 < (e.model ? MODEL_RANGE_OUT2 : MODEL_RANGE * MODEL_RANGE)) near.push(e);
         if (d2 < labelRange2) labelCands.push(e);
@@ -393,7 +399,7 @@ export class AircraftLayer {
       if (!want.has(e)) {
         this.releaseModel(e);
         e.bb.show = true;
-        if (e.color) e.bb.color = e.color;
+        if (e.displayColor) e.bb.color = e.displayColor;
       }
     }
     // rim light: cool sky tint by day, faint warm rim at night
@@ -473,7 +479,7 @@ export class AircraftLayer {
     const h = hashStr(ac.id);
     const e = {
       ac, bb, id, pos: new Cartesian3(), bbPos: new Cartesian3(NaN, NaN, NaN), bbRot: NaN, d2: 0, // d2 0: sampled on its first frame
-      frame: 0, ck: null, model: null, label: null,
+      frame: 0, ck: null, model: null, label: null, displayColor: new Color(), dim: false,
       phase: h % 3, ph8: h % 8, seed: (h % 1000) / 1000,
     };
     this.entries.set(ac.id, e);
@@ -486,6 +492,13 @@ export class AircraftLayer {
     bb.id = undefined;
     if (this.iconPool.length < 4096) this.iconPool.push(bb);
     else this.icons.remove(bb);
+  }
+
+  setDisplayColor(e, dim) {
+    e.dim = dim;
+    Color.clone(e.color, e.displayColor);
+    if (dim) e.displayColor.alpha *= 0.28;
+    e.bb.color = e.displayColor;
   }
 
   placeModel(e, now, li) {
@@ -513,6 +526,10 @@ export class AircraftLayer {
     // screen: on inflated/far/tiny models (e.g. 4° tower zoom at long range) Cesium's silhouette
     // degenerates into a cyan block, so the ring billboard marks the selection instead.
     const isSel = e.ac.id === this.selectedId;
+    if (m._focusDim !== e.dim) {
+      m.color = e.dim ? FOCUS_MODEL_COLOR : Color.WHITE;
+      m._focusDim = e.dim;
+    }
     const onScreenPx = size * s / Math.max(1e-6, this.mpp * d);
     e.silOn = isSel && s < 1.5 && d < 6000 && onScreenPx > 28;
     if (e.silOn) m.silhouetteColor = SEL_COLOR;
@@ -531,9 +548,9 @@ export class AircraftLayer {
     // cross-fade: the icon fades out over the freshly shown model
     const f = clamp((now - (e.modelT ?? 0)) / FADE_MS, 0, 1);
     if (f >= 1 || !m.show) e.bb.show = false;
-    else if (e.color) {
+    else if (e.displayColor) {
       e.bb.show = true;
-      Color.clone(e.color, scratchIcon);
+      Color.clone(e.displayColor, scratchIcon);
       scratchIcon.alpha *= 1 - f;
       e.bb.color = scratchIcon;
     }
@@ -636,7 +653,7 @@ export class AircraftLayer {
     for (const e of top) {
       if (!e.label) {
         e.label = this.labels.add({
-          font: "600 12px Inter, system-ui, sans-serif", fillColor: Color.WHITE, style: Cesium.LabelStyle.FILL,
+          font: '500 12px "IBM Plex Mono", ui-monospace, monospace', fillColor: Color.WHITE, style: Cesium.LabelStyle.FILL,
           pixelOffset: LABEL_OFFSET, horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
           disableDepthTestDistance: 0, showBackground: true, backgroundColor: LABEL_BG, backgroundPadding: LABEL_PAD, id: e.id,
           scaleByDistance: LABEL_SBD,
@@ -680,8 +697,9 @@ export class AircraftLayer {
       const win = Cesium.SceneTransforms.worldToWindowCoordinates(this.scene, e.label.position, this._sc);
       const vis = !win || win.y - 14 - 16 > TOPBAR_PX;
       if (e.label.show !== vis) { e.label.show = vis; if (e.leader) e.leader.show = vis; }
-      if (now - e.labelT > 1000 || e.labelSel !== isSel) {
+      if (now - e.labelT > 1000 || e.labelSel !== isSel || e.labelDim !== e.dim) {
         e.labelSel = isSel;
+        e.labelDim = e.dim;
         e.labelT = now;
         const m = e.ac.meta;
         const name = m.cs || m.fl || m.reg || e.ac.id.toUpperCase();
@@ -689,9 +707,9 @@ export class AircraftLayer {
         const kt = String(Math.round(e.gs / 0.514444)).padStart(3, "\u2007");
         const text = `${name}\n${alt} · ${kt} kt`;
         if (e.label.text !== text) e.label.text = text;
-        e.label.fillColor = isSel ? SEL_TEXT : Color.WHITE;
-        e.label.backgroundColor = isSel ? LABEL_BG_SEL : LABEL_BG;
-        if (e.leader) e.leader.color = isSel ? SEL_COLOR : LEADER_COLOR;
+        e.label.fillColor = isSel ? SEL_TEXT : e.dim ? DIM_TEXT : Color.WHITE;
+        e.label.backgroundColor = isSel ? LABEL_BG_SEL : e.dim ? LABEL_BG_DIM : LABEL_BG;
+        if (e.leader) e.leader.color = isSel ? SEL_COLOR : e.dim ? LEADER_DIM : LEADER_COLOR;
       }
     }
   }
@@ -790,8 +808,8 @@ export class AircraftLayer {
     if (!points || points.length < 2) return;
     this.routeLines.add({
       positions: points.map(([lon, lat, h]) => Cartesian3.fromDegrees(lon, lat, h)),
-      width: 2.2,
-      material: Cesium.Material.fromType("PolylineDash", { color: Color.fromCssColorString("#5ee7ff").withAlpha(0.85), gapColor: Color.TRANSPARENT, dashLength: 18 }),
+      width: 2.6,
+      material: Cesium.Material.fromType("PolylineDash", { color: Color.fromCssColorString("#5ee7ff").withAlpha(0.95), gapColor: Color.TRANSPARENT, dashLength: 18 }),
     });
   }
 }
@@ -799,8 +817,12 @@ export class AircraftLayer {
 const RED = [1, 0.1, 0.06], GREEN = [0.12, 1, 0.35], WHITE = [1, 1, 1], STROBE = [0.92, 0.96, 1], BEACON = [1, 0.08, 0.04], LANDING = [1, 0.96, 0.86];
 const SEL_COLOR = Color.fromCssColorString("#5ee7ff");
 const SEL_TEXT = Color.fromCssColorString("#e6fbff");
+const FOCUS_MODEL_COLOR = new Color(0.58, 0.58, 0.58, 1);
+const DIM_TEXT = Color.fromBytes(220, 232, 242, 100);
 const LEADER_COLOR = Color.fromBytes(220, 232, 242, 150);
+const LEADER_DIM = Color.fromBytes(220, 232, 242, 45);
 const LABEL_BG = Color.fromBytes(8, 13, 20, 178);
+const LABEL_BG_DIM = Color.fromBytes(8, 13, 20, 110);
 const LABEL_BG_SEL = Color.fromBytes(6, 52, 66, 225);
 const LABEL_PAD = new Cesium.Cartesian2(7, 4);
 const LABEL_OFFSET = new Cesium.Cartesian2(16, -14);

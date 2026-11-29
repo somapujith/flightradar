@@ -45,7 +45,7 @@ export class AirportManager {
         scaleByDistance: new Cesium.NearFarScalar(5e4, 1.2, 4e6, 0.6),
       });
       this.labels.add({
-        position: pos, text: ap.iata || ap.icao, id, font: `${ap.size === 3 ? 700 : 600} ${ap.size === 3 ? 13 : 11.5}px Inter, system-ui, sans-serif`,
+        position: pos, text: ap.iata || ap.icao, id, font: `${ap.size === 3 ? 700 : 600} ${ap.size === 3 ? 13 : 11.5}px "IBM Plex Sans", system-ui, sans-serif`,
         fillColor: ap.size === 3 ? Cesium.Color.fromCssColorString("#ffe3a3") : Cesium.Color.fromCssColorString("#d6deea"),
         outlineColor: Cesium.Color.fromBytes(5, 8, 14, 230), outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
         pixelOffset: new Cesium.Cartesian2(0, -12), verticalOrigin: Cesium.VerticalOrigin.BOTTOM,

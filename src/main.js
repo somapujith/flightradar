@@ -2,6 +2,7 @@ import "./core/apiBase.js"; // must be first: routes /api + /ws to VITE_API_URL 
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import "./style.css";
+import "./ui/interface.css";
 import { createViewer, setMapStyle } from "./core/viewer.js";
 import { Environment } from "./core/env.js";
 import { HeightModel } from "./core/heights.js";
@@ -14,6 +15,7 @@ import { SimWorld } from "./sim/simWorld.js";
 import { AircraftLayer } from "./render/aircraftLayer.js";
 import { AirportManager, LayoutStore } from "./airport/airportManager.js";
 import { HUD, fmtUtc } from "./ui/hud.js";
+import { FlightPreview } from "./ui/flightPreview.js";
 import { setStartupLoading, updateStartupTraffic } from "./ui/startup.js";
 import "./ui/dock.js"; // compact right dock + automatic airport visual modes (self-installing)
 
@@ -26,6 +28,8 @@ const state = {
 const { viewer, layers } = createViewer("cesium");
 const scene = viewer.scene;
 let hud;
+document.addEventListener("keydown", () => { document.documentElement.dataset.inputModality = "keyboard"; }, true);
+document.addEventListener("pointerdown", () => { document.documentElement.dataset.inputModality = "pointer"; }, { capture: true, passive: true });
 
 async function boot() {
   hud = new HUD(handlers);
@@ -38,16 +42,17 @@ async function boot() {
   const live = new LiveFeed(heights);
   const layer = new AircraftLayer(viewer, fleet);
   const camCtl = new CameraController(viewer, layer, fleet);
+  const preview = new FlightPreview();
   const apMgr = new AirportManager(viewer, airports, layoutStore, {
     onFocus: ap => onFocusAirport(ap),
     busy: () => !!camCtl.blend, // camera-mode transition in progress: defer airport builds / focus
     onLayout: (ap, lay, osm) => { if (osm) sim.onLayout(ap.icao, lay); },
     onStatus: () => {}, // build stats are developer detail: no toast for users
   });
-  Object.assign(ctx, { airports, fleet, heights, env, layoutStore, sim, live, layer, camCtl, apMgr });
+  Object.assign(ctx, { airports, fleet, heights, env, layoutStore, sim, live, layer, camCtl, apMgr, preview });
   SRC.sim.push(sim); SRC.live.push(live); SRC.both.push(live, sim);
 
-  camCtl.on(mode => { hud.setCameraMode(mode); emit("camera", mode); });
+  camCtl.on(mode => { ctx.clearHover?.(); hud.setCameraMode(mode); emit("camera", mode); });
   hud.setControls(state);
   live.on(onLiveEvent);
   hud.setLoading("Contacting live flight feeds…", false, "traffic");
@@ -69,21 +74,48 @@ async function boot() {
   // hover cursor: a GPU scene.pick per mouse move cost ~15 ms each (and compiles the pick shaders on
   // first hover), so hover uses a cheap CPU hit-test against icon / airport-dot screen positions at
   // <= 10 Hz and never while a button is down (camera drag). GPU picking stays for clicks only.
-  let hoverAt = null, hoverTimer = 0, hoverLast = 0, buttons = 0;
-  scene.canvas.addEventListener("pointerdown", e => { buttons = e.buttons; });
+  let hoverAt = null, hoverTimer = 0, hoverLast = 0, buttons = 0, cameraMoving = false;
+  const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
+  const clearHover = () => {
+    hoverAt = null;
+    clearTimeout(hoverTimer); hoverTimer = 0;
+    layer.hoverId = null;
+    preview.hide();
+    scene.canvas.style.cursor = "";
+  };
+  scene.canvas.addEventListener("pointerdown", e => { buttons = e.buttons; clearHover(); });
   window.addEventListener("pointerup", e => { buttons = e.buttons; });
-  scene.canvas.addEventListener("pointerleave", () => { hoverAt = null; });
+  scene.canvas.addEventListener("pointerleave", clearHover);
+  scene.canvas.addEventListener("pointercancel", () => { buttons = 0; clearHover(); });
+  window.addEventListener("blur", () => { buttons = 0; clearHover(); });
+  window.addEventListener("resize", clearHover);
+  document.addEventListener("keydown", event => { if (event.key === "Escape") clearHover(); }, true);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { buttons = 0; clearHover(); } });
+  scene.camera.moveStart.addEventListener(() => { cameraMoving = true; clearHover(); });
+  scene.camera.moveEnd.addEventListener(() => {
+    cameraMoving = false;
+    if (hoverAt && !hoverTimer) hoverTimer = setTimeout(runHover, 0);
+  });
+  finePointer.addEventListener("change", clearHover);
+  ctx.clearHover = clearHover;
   const runHover = () => {
     hoverTimer = 0;
     hoverLast = performance.now();
-    if (buttons || !hoverAt) return;
+    if (buttons || !hoverAt || cameraMoving || layer.hidden || document.getElementById("loading")) { clearHover(); return; }
     const hit = hoverHit(scene, layer, apMgr, hoverAt);
     const cur = hit ? "pointer" : "";
     if (scene.canvas.style.cursor !== cur) scene.canvas.style.cursor = cur;
+    layer.hoverId = finePointer.matches && hit?.type === "aircraft" ? hit.id : null;
+    const entry = layer.hoverId && layer.entry(layer.hoverId);
+    if (entry) {
+      preview.show(entry, hoverAt);
+      // Keep a stationary pointer honest as traffic moves beneath it.
+      hoverTimer = setTimeout(runHover, 100);
+    } else preview.hide();
   };
   handler.setInputAction(move => {
     hoverAt = Cesium.Cartesian2.clone(move.endPosition, hoverAt || undefined);
-    if (buttons || hoverTimer) return;
+    if (buttons || cameraMoving || hoverTimer) return;
     hoverTimer = setTimeout(runHover, Math.max(0, 100 - (performance.now() - hoverLast)));
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
@@ -144,11 +176,11 @@ function hoverHit(scene, layer, apMgr, at) {
     return !!w && Math.abs(w.x - at.x) < r && Math.abs(w.y - at.y) < r && (w.x - at.x) ** 2 + (w.y - at.y) ** 2 < r * r;
   };
   for (const e of layer.entries.values()) {
-    if (!e.bb?.show && !e.model) continue;
+    if (!e.bb?.show && !e.model?.show) continue;
     // icon ~14 px; a close-up 3D model covers roughly its length on screen
     const len = e.model ? ((ctx.fleet?.[e.model._type] || ctx.fleet?.narrow)?.length || 40) : 0;
     const r = e.model ? Math.max(14, 0.5 * len * pxPerRad / Math.max(1, Math.sqrt(e.d2))) : 14;
-    if (near(e.pos, r)) return true;
+    if (near(e.pos, r)) return e.id;
   }
   const dots = apMgr?.dots;
   if (dots) {
@@ -215,6 +247,7 @@ function onLiveEvent(ev) {
 
 // ------------------------------------------------------------------ selection
 async function select(id, fly) {
+  ctx.clearHover?.();
   const { layer, live, sim, camCtl, airports } = ctx;
   const ac = findAircraft(id);
   if (!ac) { hud.toast("That flight is not on the radar right now", 2500, "sel"); return; }
@@ -248,6 +281,7 @@ async function select(id, fly) {
 }
 
 function deselect() {
+  ctx.clearHover?.();
   const { layer, live, camCtl } = ctx;
   if (!layer) return;
   const ac = state.selected && findAircraft(state.selected);
@@ -496,7 +530,7 @@ const handlers = {
   deselect,
   locate() { if (state.selected && ctx.layer.entry(state.selected)) ctx.camCtl.setMode("follow", { targetId: state.selected }); },
   closeAirport: () => hud.showAirport(null),
-  escape() { if (ctx.camCtl.mode !== "free") ctx.camCtl.setMode("free"); else deselect(); },
+  escape() { ctx.clearHover?.(); if (ctx.camCtl.mode !== "free") ctx.camCtl.setMode("free"); else deselect(); },
   camera(mode) {
     const { camCtl, layoutStore, airports } = ctx;
     if (mode === "orbit") {

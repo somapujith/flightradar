@@ -1,0 +1,130 @@
+/* Flight identity and current state lead; supporting information opens on demand. */
+#flight .fc-head {
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  background: var(--bg-solid);
+}
+#flight .fc-eyebrow { margin-bottom: 4px; color: var(--dim); font: 500 10px/1.2 var(--sans); letter-spacing: 0.1em; text-transform: uppercase; }
+#flight .fc-title h2 { font: 600 20px/1.2 var(--mono); letter-spacing: -0.025em; }
+#flight .fc-sub { margin-top: 5px; font: 400 11px/1.4 var(--sans); gap: 5px; }
+#flight .fc-badge { flex: none; font: 600 10px/1.3 var(--mono); letter-spacing: 0.04em; }
+#flight .fc-badge.live { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+#flight .fc-ib { width: 40px; height: 40px; border-radius: var(--r-sm); }
+#flight .fc-scroll { padding-bottom: 6px; }
+#flight .fc-route { padding: 16px 14px 12px; }
+#flight .fc-codes { gap: 12px; }
+#flight .fc-codes b { font: 600 26px/1.15 var(--mono); letter-spacing: -0.04em; }
+#flight .fc-names { gap: 14px; margin-top: 6px; }
+#flight .fc-apn span { font: 400 13px/1.35 var(--sans); }
+#flight .fc-apn small { margin-top: 3px; font: 400 11px/1.35 var(--sans); }
+#flight .fc-prog { margin-top: 16px; }
+#flight .fc-bar { height: 3px; }
+#flight .fc-bar i { background: var(--accent); box-shadow: none; transition: none; }
+#flight .fc-bar em { filter: none; transition: none; }
+#flight .fc-prog-l { gap: 8px; min-height: 15px; font: 400 11px/1.4 var(--mono); }
+#flight .fc-prog-l span:last-child { text-align: right; }
+#flight .fc-noroute { margin: 14px 14px 12px; padding: 10px; font: 400 13px/1.4 var(--sans); }
+
+#flight .fc-live {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 14px;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: none;
+}
+#flight .fc-live > div { padding: 10px 12px; gap: 4px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); }
+#flight .fc-live dt, #flight .fc-data dt { color: var(--dim); font: 400 11px/1.3 var(--sans); }
+#flight .fc-live dd { margin: 0; color: var(--text); font: 500 21px/1.2 var(--mono); letter-spacing: -0.045em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#flight .fc-live .ph { grid-column: 1 / -1; display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; padding: 3px 0 7px; gap: 12px; background: none; border: 0; }
+#flight .fc-live .ph dt { flex: none; }
+#flight .fc-live .ph dd { color: var(--accent); font: 500 13px/1.4 var(--sans); text-align: right; }
+#flight .fc-action { padding: 0 14px; }
+#flight .fc-follow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--bg-solid);
+  font: 600 14px/1.3 var(--sans);
+  transition: background var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast), transform var(--motion-fast) var(--ease);
+}
+#flight .fc-follow kbd { margin-left: auto; color: inherit; background: color-mix(in srgb, var(--bg-solid) 8%, transparent); border-color: color-mix(in srgb, var(--bg-solid) 30%, transparent); font-size: 11px; }
+#flight .fc-follow > svg { margin-right: auto; }
+#flight .fc-follow.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+#flight .fc-cams { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 8px 14px 14px; }
+#flight .fc-cams button { min-width: 0; min-height: 40px; padding: 8px 4px; font: 500 12px/1.3 var(--sans); transition: color var(--motion-fast), background var(--motion-fast), border-color var(--motion-fast), transform var(--motion-fast) var(--ease); }
+#flight .fc-cams button kbd { margin-left: 3px; padding: 1px 3px; font-size: 10px; }
+#flight .fc-cams > .fc-view { grid-column: 1 / -1; order: 0; display: flex; align-items: center; justify-content: center; gap: 7px; }
+#flight .fc-cams > .fc-view b { font-weight: 500; }
+
+#flight .fc-details { margin: 0 14px; border-top: 1px solid var(--line); }
+#flight .fc-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 11px 0;
+  color: var(--text);
+  font: 500 13px/1.4 var(--sans);
+  list-style: none;
+  cursor: pointer;
+  border-radius: 3px;
+}
+#flight .fc-details > summary::-webkit-details-marker { display: none; }
+#flight .fc-details > summary::after { content: "›"; flex: none; color: var(--dim); font: 400 21px/1 var(--sans); }
+#flight .fc-details[open] > summary::after { transform: rotate(90deg); }
+#flight .fc-details > summary > span { flex: 1; min-width: 0; color: var(--dim); font: 400 11px/1.4 var(--sans); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#flight .fc-details > summary > svg { color: var(--dim); }
+#flight .fc-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#flight .fc-data { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; margin: 0 0 12px; }
+#flight .fc-data > div { min-width: 0; }
+#flight .fc-data dd { margin: 5px 0 0; font: 500 12px/1.4 var(--mono); overflow-wrap: anywhere; }
+#flight #f-sq.emerg { padding: 2px 5px; border-radius: var(--r-xs); background: var(--bad); color: var(--bg-solid); font-weight: 600; }
+#flight .fc-schedule { padding: 0 0 12px; border-top: 1px solid var(--line); }
+#flight .fc-times { margin-top: 12px; }
+#flight .fc-times > div { min-width: 0; }
+#flight .fc-time label { font: 400 11px/1.3 var(--sans); letter-spacing: 0; text-transform: none; }
+#flight .fc-time b { font: 500 18px/1.4 var(--mono); color: var(--text); }
+#flight .fc-time b small, #flight .fc-time > small { font: 400 11px/1.45 var(--mono); }
+#flight .fc-time > small { white-space: normal; overflow-wrap: anywhere; }
+#flight .fc-gates { font: 400 11px/1.4 var(--sans); }
+#flight .fc-hero { height: 122px; margin: 0 0 12px; border-radius: var(--r-sm); }
+#flight .fc-art img { animation: none; }
+#flight .fc-hero-tag { font: 500 10px/1.35 var(--mono); letter-spacing: 0.02em; }
+#flight .fc-photo span { font: 400 10px/1.3 var(--sans); }
+#flight .fc-sec { margin: 0 0 14px; }
+#flight .fc-sec h3 { font: 500 13px/1.4 var(--sans); }
+#flight .fc-sec h3::after { display: none; }
+#flight .fc-row { padding: 6px 0; gap: 12px; font: 400 13px/1.4 var(--sans); }
+#flight .fc-row dt { flex: 0 0 auto; }
+#flight .fc-row dd { font: 400 12px/1.45 var(--sans); white-space: normal; overflow-wrap: anywhere; }
+#flight .fc-row.up dd { text-transform: none; letter-spacing: 0; }
+#flight .fc-log { margin-bottom: 12px; }
+#flight .fc-empty { padding: 10px; font: 400 13px/1.45 var(--sans); }
+#flight .fc-msg { animation: none; }
+#flight .fc-msg p { font: 400 13px/1.45 var(--sans); }
+#flight .fc-msg-h, #flight .fc-hand { font-size: 11px; }
+#flight .fc-tl li { font: 400 13px/1.4 var(--sans); }
+#flight .fc-tl time, #flight .fc-tl small { font-size: 11px; }
+#flight .fc-foot { flex-wrap: wrap; gap: 3px 8px; padding: 9px 14px; font: 400 11px/1.4 var(--sans); }
+
+@media (hover: hover) and (pointer: fine) {
+  #flight .fc-follow:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+  #flight .fc-follow.on:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+  #flight .fc-details > summary:hover { color: var(--accent); }
+}
+#flight .fc-follow:active, #flight .fc-cams button:active { transform: translateY(1px); }
+@media (prefers-reduced-motion: reduce) {
+  #flight .fc-follow, #flight .fc-cams button { transition: none; }
+  #flight .fc-follow:active, #flight .fc-cams button:active { transform: none; }
+}

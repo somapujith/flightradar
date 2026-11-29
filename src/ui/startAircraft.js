@@ -8,9 +8,10 @@ export function mountStartupAircraft(container) {
   const geometries = new Set(), materials = new Set();
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const hover = window.matchMedia("(hover: hover) and (pointer: fine)");
-  let renderer, observer, raf = 0, disposed = false;
+  let renderer, observer, raf = 0, disposed = false, departing = false;
   let heading = 0, bank = 0, pitch = 0, last = 0;
   let targetHeading = -0.13, targetBank = 0, targetPitch = 0;
+  let cruiseHeading = targetHeading;
   const scene = new THREE.Scene();
   const plane = new THREE.Group();
   scene.add(plane);
@@ -81,7 +82,7 @@ export function mountStartupAircraft(container) {
     bank += (targetBank - bank) * ease;
     pitch += (targetPitch - pitch) * ease;
     plane.rotation.set(pitch, heading, bank);
-    plane.position.y = motion.matches ? 0 : Math.sin(now * 0.0014) * 0.065;
+    plane.position.y = motion.matches || departing ? 0 : Math.sin(now * 0.0014) * 0.065;
     renderer.render(scene, camera);
     container.classList.add("has-aircraft");
     if (!motion.matches) raf = requestAnimationFrame(render);
@@ -106,20 +107,45 @@ export function mountStartupAircraft(container) {
   }
 
   function move(event) {
-    if (!hover.matches || motion.matches) return;
+    if (departing || !hover.matches || motion.matches) return;
     const bounds = container.getBoundingClientRect();
     targetBank = -((event.clientX - bounds.left) / Math.max(1, bounds.width) - 0.5) * 0.2;
     targetPitch = ((event.clientY - bounds.top) / Math.max(1, bounds.height) - 0.5) * 0.13;
     requestRender();
   }
 
-  function leave() { targetBank = targetPitch = 0; requestRender(); }
-  function turn() { targetHeading += Math.PI / 3; requestRender(); }
+  function leave() { if (departing) return; targetBank = targetPitch = 0; requestRender(); }
+  function turn() { if (departing) return; targetHeading += Math.PI / 3; requestRender(); }
+  function depart() {
+    if (disposed || departing) return;
+    departing = true;
+    cruiseHeading = targetHeading;
+    if (!motion.matches) {
+      targetHeading += 0.12;
+      targetBank = -0.17;
+      targetPitch = -0.055;
+    }
+    requestRender();
+  }
+  function cancelDeparture() {
+    if (disposed || !departing) return;
+    departing = false;
+    targetHeading = cruiseHeading;
+    targetBank = targetPitch = 0;
+    requestRender();
+  }
   function visibility() {
     cancelAnimationFrame(raf); raf = 0; last = 0;
     if (!document.hidden) requestRender();
   }
-  function motionChange() { cancelAnimationFrame(raf); raf = 0; last = 0; requestRender(); }
+  function motionChange() {
+    cancelAnimationFrame(raf); raf = 0; last = 0;
+    if (motion.matches) {
+      bank = pitch = targetBank = targetPitch = 0;
+      if (departing) heading = targetHeading = cruiseHeading;
+    }
+    requestRender();
+  }
 
   try {
     renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: "low-power" });
@@ -194,6 +220,8 @@ export function mountStartupAircraft(container) {
     // A synchronous first draw lets the caller retain its fallback on GPU failure.
     cancelAnimationFrame(raf); raf = 0;
     render();
+    dispose.depart = depart;
+    dispose.cancelDeparture = cancelDeparture;
     return dispose;
   } catch (error) {
     dispose();

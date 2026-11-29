@@ -4,6 +4,7 @@
 import { AIRLINE_NAMES, AIRLINE_IATA, TYPE_NAMES, CATEGORY_INFO, liveryOf } from "../data/aircraftTypes.js";
 import { aircraftIcon } from "../render/textures.js";
 import { telephony } from "../atc/telephony.js";
+import "./flightCard.css";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = n => String(n).padStart(2, "0");
@@ -76,7 +77,16 @@ export class FlightCard {
     this.atcIds = [];       // ATC line ids currently rendered
     this.atcKey = "";
     this.tlKey = "";
-    const prevTab = root.dataset.heroTab && root.dataset.flight === f.id ? root.dataset.heroTab : "art";
+    const sameFlight = root.dataset.flight === f.id;
+    const active = root.contains(document.activeElement) ? document.activeElement : null;
+    this.previous = sameFlight ? {
+      scroll: root.querySelector(".fc-scroll")?.scrollTop || 0,
+      open: [...root.querySelectorAll("details[data-detail][open]")].map(el => el.dataset.detail),
+      focus: active?.id ? { id: active.id } : active?.dataset.act ? { act: active.dataset.act }
+        : active?.dataset.cam ? { cam: active.dataset.cam } : active?.dataset.view ? { view: true }
+          : active?.tagName === "SUMMARY" ? { detail: active.parentElement.dataset.detail } : null,
+    } : null;
+    const prevTab = root.dataset.heroTab && sameFlight ? root.dataset.heroTab : "art";
     root.dataset.flight = f.id;
     this.render(camMode, prevTab);
   }
@@ -91,7 +101,8 @@ export class FlightCard {
     const [c1, c2] = liveryOf(al, reg || f.id);
     const img = d.image;
     const o = f.route.from || {}, t = f.route.to || {};
-    const sub = [cs && cs !== title ? cs : "", reg, type].filter(Boolean).map(esc).join('<i class="sep">·</i>');
+    const identity = cs || d.flight || m.fl || title;
+    const sub = [title !== identity ? title : airline, reg, type].filter(Boolean).map(esc).join('<i class="sep">·</i>');
     const tel = telephony(cs, reg, type);
     const iata = d.airlineIata || AIRLINE_IATA[al] || "";
     const age = ageOf(d.age);
@@ -102,33 +113,58 @@ export class FlightCard {
 
     this.root.innerHTML = `
       <header class="fc-head">
-        <button class="fc-ib" data-act="close" aria-label="Close flight card" data-tip="Close (Esc)">${ICON.back}</button>
         <div class="fc-title">
-          <h2>${esc(title)}</h2>
+          <div class="fc-eyebrow">Selected flight</div>
+          <h2 title="${esc(identity)}">${esc(identity)}</h2>
           <div class="fc-sub">${sim ? `<span class="fc-badge sim">SIM</span>` : `<span class="fc-badge live">LIVE</span>`}${sub}</div>
         </div>
-        <button class="fc-ib${camMode === "follow" ? " on" : ""}" data-act="locate" aria-label="Locate and follow this aircraft" data-tip="Locate &amp; follow (F)">${ICON.locate}</button>
+        <button type="button" class="fc-ib" data-act="close" aria-label="Close flight card" data-tip="Close (Esc)">${ICON.back}</button>
       </header>
       <div class="fc-scroll">
-      <div class="fc-hero" style="--c1:${css(c1)};--c2:${css(c2)}">
-        ${img ? `<div class="fc-photo" role="img" aria-label="Photo of ${esc(reg || "the aircraft")}" style="background-image:url('${esc(img)}')"><span>${esc(d.imageCredit ? `© ${d.imageCredit}` : "")}</span></div>`
-          : `<div class="fc-art"><img id="fc-art" class="fc-sil" alt="${esc(`${model || type || "Aircraft"} silhouette`)}" src="${esc(aircraftIcon(CATEGORY_INFO[f.category]?.icon || "narrow"))}"></div>`}
-        <div class="fc-hero-tag">${esc(model || CATEGORY_INFO[f.category]?.name || "")}</div>
-      </div>
-
       ${hasRoute ? `<section class="fc-route" aria-label="Route">
         <div class="fc-codes"><b>${esc(o.code || "—")}</b><div class="fc-arc"><i></i>${ICON.plane}<i></i></div><b class="r">${esc(t.code || "—")}</b></div>
         <div class="fc-names">${apName(o)}${apName(t, true)}</div>
+        <div class="fc-prog"><div class="fc-bar"><i id="f-prog"></i><em id="f-plane">${ICON.plane}</em></div>
+          <div class="fc-prog-l"><span id="f-pct"></span><span id="f-dist"></span></div></div>
+      </section>` : `<div class="fc-noroute">Route not broadcast by this aircraft</div>`}
+
+      <dl class="fc-live" aria-label="Current flight data">
+        <div><dt>Altitude</dt><dd id="f-alt">—</dd></div>
+        <div><dt>Groundspeed</dt><dd id="f-gs">—</dd></div>
+        <div class="ph"><dt>Flight status</dt><dd id="f-phase">Waiting for position</dd></div>
+      </dl>
+      <div class="fc-action">
+        <button type="button" class="fc-follow${camMode === "follow" ? " on" : ""}" data-act="locate" data-cam="follow" aria-pressed="${camMode === "follow"}" data-tip="Locate &amp; follow (F)">${ICON.locate}<span>${camMode === "follow" ? "Following flight" : "Follow flight"}</span><kbd>F</kbd></button>
+      </div>
+      <div class="fc-cams" role="group" aria-label="Other camera views">
+        ${["chase", "cockpit", "tower"].map(c => `<button type="button" data-cam="${c}" class="${camMode === c ? "on" : ""}" aria-pressed="${camMode === c}">${{ chase: "Chase", cockpit: "Cockpit", tower: "Tower" }[c]}<kbd>${{ chase: "C", cockpit: "V", tower: "T" }[c]}</kbd></button>`).join("")}
+        ${(dr => `<button type="button" class="fc-view${dr ? " on" : ""}" data-view="toggle" data-drone="${esc(f.id)}" aria-pressed="${dr}" title="Toggle the view: Drone (ride above this aircraft) or Overview (plain follow camera)"><b>Drone</b><i>/</i><b>Overview</b><kbd>K</kbd></button>`)(window.__radar?.tour?.droneId === f.id)}
+      </div>
+
+      <details class="fc-details" data-detail="flight">
+        <summary>Flight details<span>Schedule &amp; telemetry</span></summary>
+        <dl class="fc-data">
+          <div><dt>Vertical speed</dt><dd id="f-vs">—</dd></div>
+          <div><dt>Heading</dt><dd id="f-hdg">—</dd></div>
+          <div><dt>Squawk</dt><dd id="f-sq">—</dd></div>
+        </dl>
+        ${hasRoute ? `<div class="fc-schedule">
         <div class="fc-times">
           ${timeBlock("", o.actual ? (sim ? "Took off" : "Departed") : sim ? "Takeoff" : o.est ? "Est. departure" : "Sched. departure", o.actual || o.est || o.sched, o.sched, o.tz, o.tzOffset, false)}
           <div id="f-arr-t">${timeBlock(" r", t.actual ? "Landed" : t.est ? (sim ? "Landing" : "Est. arrival") : "Sched. arrival", t.actual || t.est || t.sched, t.sched, t.tz, t.tzOffset, false)}</div>
         </div>
         ${o.extra || t.extra ? `<div class="fc-gates"><span>${esc(o.extra || "")}</span><span class="r">${esc(t.extra || "")}</span></div>` : ""}
-        <div class="fc-prog"><div class="fc-bar"><i id="f-prog"></i><em id="f-plane">${ICON.plane}</em></div>
-          <div class="fc-prog-l"><span id="f-pct"></span><span id="f-dist"></span></div></div>
-      </section>` : `<div class="fc-noroute">Route not broadcast by this aircraft</div>`}
-
+        </div>` : ""}
       ${sim ? `<section class="fc-sec"><h3>Flight timeline</h3><ol class="fc-tl" id="f-tl"></ol></section>` : ""}
+      </details>
+
+      <details class="fc-details" data-detail="aircraft">
+      <summary>Aircraft &amp; airline<span>${esc(type || "Details")}</span></summary>
+      <div class="fc-hero" style="--c1:${css(c1)};--c2:${css(c2)}">
+        ${img ? `<div class="fc-photo" role="img" aria-label="Photo of ${esc(reg || "the aircraft")}" style="background-image:url('${esc(img)}')"><span>${esc(d.imageCredit ? `© ${d.imageCredit}` : "")}</span></div>`
+          : `<div class="fc-art"><img id="fc-art" class="fc-sil" alt="${esc(`${model || type || "Aircraft"} silhouette`)}" src="${esc(aircraftIcon(CATEGORY_INFO[f.category]?.icon || "narrow"))}"></div>`}
+        <div class="fc-hero-tag">${esc(model || CATEGORY_INFO[f.category]?.name || "")}</div>
+      </div>
 
       <section class="fc-sec">
         <h3>Aircraft</h3>
@@ -151,11 +187,11 @@ export class FlightCard {
           ${row("Radio callsign", tel.ok ? `<span title="Spoken: ${esc(tel.s)}">${esc(tel.t)}</span>` : "")}
         </dl>
       </section>
-
-      <div class="fc-cams" role="group" aria-label="Camera">
-        ${["follow", "chase", "cockpit", "tower"].map(c => `<button data-cam="${c}" class="${camMode === c ? "on" : ""}" aria-pressed="${camMode === c}">${{ follow: "Follow", chase: "Chase", cockpit: "Cockpit", tower: "Tower" }[c]}<kbd>${{ follow: "F", chase: "C", cockpit: "V", tower: "T" }[c]}</kbd></button>`).join("")}
-        ${(dr => `<button class="fc-view${dr ? " on" : ""}" data-view="toggle" data-drone="${esc(f.id)}" aria-pressed="${dr}" title="Toggle the view: Drone (ride above this aircraft) or Overview (plain follow camera)"><b>Drone</b><i>/</i><b>Overview</b><kbd>K</kbd></button>`)(window.__radar?.tour?.droneId === f.id)}
-      </div>
+      </details>
+      <details class="fc-details" data-detail="atc">
+        <summary>${ICON.radio}ATC transcript<span id="f-atc-st"></span></summary>
+        <div class="fc-log" id="f-atc" tabindex="0" role="region" aria-label="Radio calls for this flight"></div>
+      </details>
       </div>
       <footer class="fc-foot"><span id="f-upd">${sim ? "Simulated position · live" : "Location updated —"}</span><span>${esc(sim ? "Simulation" : SRC_NAMES[m.src] || m.src || "Live")}</span></footer>`;
 
@@ -176,6 +212,16 @@ export class FlightCard {
     });
     // hero: the aircraft's photo only (FR24 details); a plain silhouette until/unless one exists
     this.renderAtc(true);
+    if (this.previous) {
+      for (const detail of this.root.querySelectorAll("details[data-detail]")) detail.open = this.previous.open.includes(detail.dataset.detail);
+      const focus = this.previous.focus;
+      const target = !focus ? null : [...this.root.querySelectorAll("button, summary, [tabindex]")].find(el =>
+        focus.id ? el.id === focus.id : focus.act ? el.dataset.act === focus.act : focus.cam ? el.dataset.cam === focus.cam
+          : focus.view ? !!el.dataset.view : el.tagName === "SUMMARY" && el.parentElement.dataset.detail === focus.detail);
+      target?.focus({ preventScroll: true });
+      this.root.querySelector(".fc-scroll").scrollTop = this.previous.scroll;
+      this.previous = null;
+    }
   }
 
   destroy() {
@@ -188,14 +234,16 @@ export class FlightCard {
   setTab(tab) {
     this.root.dataset.heroTab = tab;
     const art = this.root.querySelector(".fc-art"), ph = this.root.querySelector(".fc-photo");
-    if (!ph) return;
+    if (!art || !ph) return;
     art.hidden = tab === "photo"; ph.hidden = tab !== "photo";
     this.root.querySelectorAll(".fc-seg [data-tab]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
   }
 
   setCameraMode(mode) {
     this.root.querySelectorAll("[data-cam]").forEach(b => { const on = b.dataset.cam === mode; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
-    this.root.querySelector('[data-act="locate"]')?.classList.toggle("on", mode === "follow");
+    const follow = this.root.querySelector('[data-act="locate"]');
+    follow?.classList.toggle("on", mode === "follow");
+    if (follow) follow.querySelector("span").textContent = mode === "follow" ? "Following flight" : "Follow flight";
   }
 
   set(key, el, v, html) {
@@ -207,19 +255,19 @@ export class FlightCard {
   /** s: { altFt, gs (m/s), vs (m/s), hdg, gnd, phase, progress, remainKm, remainS, eta, sq, posAgeMs, now } */
   update(s) {
     const el = this.el;
-    this.set("alt", el.alt, s.gnd ? "On ground" : `${Math.round(s.altFt).toLocaleString()} ft`);
-    this.set("gs", el.gs, `${Math.round(s.gs / 0.514444)} kt`);
-    const fpm = Math.round(s.vs / 0.00508 / 50) * 50;
-    this.set("vs", el.vs, s.gnd || !fpm ? "Level" : `${fpm > 0 ? "▲" : "▼"} ${Math.abs(fpm).toLocaleString()} fpm`);
-    this.set("hdg", el.hdg, `${String(Math.round(s.hdg) % 360).padStart(3, "0")}°`);
+    this.set("alt", el.alt, s.gnd ? "On ground" : Number.isFinite(s.altFt) ? `${Math.round(s.altFt).toLocaleString()} ft` : "—");
+    this.set("gs", el.gs, Number.isFinite(s.gs) ? `${Math.round(s.gs / 0.514444)} kt` : "—");
+    const fpm = Number.isFinite(s.vs) ? Math.round(s.vs / 0.00508 / 50) * 50 : null;
+    this.set("vs", el.vs, s.gnd ? "Level" : fpm == null ? "—" : !fpm ? "Level" : `${fpm > 0 ? "▲" : "▼"} ${Math.abs(fpm).toLocaleString()} fpm`);
+    this.set("hdg", el.hdg, Number.isFinite(s.hdg) ? `${String((Math.round(s.hdg) % 360 + 360) % 360).padStart(3, "0")}°` : "—");
     const sq = s.sq || "";
     if (this.c.sq !== sq) {
       this.set("sq", el.sq, sq || "—");
       el.sq?.classList.toggle("emerg", /^(7500|7600|7700)$/.test(sq));
     }
-    this.set("phase", el.phase, s.phase || (s.gnd ? "On ground" : "Airborne"));
+    this.set("phase", el.phase, s.phase || (s.gnd === true ? "On ground" : s.gnd === false ? "Airborne" : "Position unavailable"));
     if (el.prog) {
-      const p = s.progress != null ? Math.round(s.progress * 1000) / 10 : null;
+      const p = Number.isFinite(s.progress) ? Math.max(0, Math.min(100, Math.round(s.progress * 1000) / 10)) : null;
       if (this.c.p !== p) {
         this.c.p = p;
         el.prog.style.width = `${p ?? 0}%`;
@@ -232,13 +280,13 @@ export class FlightCard {
       if (s.remainKm != null) parts.push(`${Math.round(s.remainKm).toLocaleString()} km`);
       if (left != null && left > 30) parts.push(`${fmtDur(left)} left`);
       this.set("dist", el.dist, parts.join(" · "));
-      if (!this.arrBase.has && s.eta) {
+      if (!this.arrBase.has && s.eta && el.arr) {
         const b = this.arrBase;
         const key = Math.round(s.eta / 60);
         if (this.c.eta !== key) { this.c.eta = key; el.arr.innerHTML = timeBlock(" r", "Est. arrival", key * 60, b.sched, b.tz, b.tzOffset, true); }
       }
     }
-    if (s.posAgeMs != null) {
+    if (Number.isFinite(s.posAgeMs)) {
       const a = Math.max(0, Math.round(s.posAgeMs / 1000));
       this.set("upd", el.upd, a < 2 ? "Location updated just now" : a < 120 ? `Location updated ${a}s ago` : `Location updated ${Math.round(a / 60)} min ago`);
     }

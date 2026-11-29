@@ -208,7 +208,7 @@ export class Eggs {
       return C.Cartesian3.fromDegrees(A.lon + dx / (M * cosL), A.lat + dy / M, (A.h || 0) + alt + up);
     };
     const bb = this.bbs.add({ image: img, width, height, position: at(-span, 0), id: { type: "cl-egg", egg }, disableDepthTestDistance: Number.POSITIVE_INFINITY });
-    const lb = label ? this.labels.add({ text: label, font: "600 12px Inter, Segoe UI, sans-serif", fillColor: C.Color.fromCssColorString("#ffd166"), outlineColor: C.Color.BLACK, outlineWidth: 3, style: C.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new C.Cartesian2(0, height * 0.62), disableDepthTestDistance: Number.POSITIVE_INFINITY, position: at(-span, 0), id: { type: "cl-egg", egg } }) : null;
+    const lb = label ? this.labels.add({ text: label, font: "600 12px 'IBM Plex Sans', Segoe UI, sans-serif", fillColor: C.Color.fromCssColorString("#ffd166"), outlineColor: C.Color.BLACK, outlineWidth: 3, style: C.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new C.Cartesian2(0, height * 0.62), disableDepthTestDistance: Number.POSITIVE_INFINITY, position: at(-span, 0), id: { type: "cl-egg", egg } }) : null;
     const t0 = performance.now();
     const self = this;
     const f = {

@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------ Cinematic tour / spotter */
-#tour-root { position: fixed; inset: 0; pointer-events: none; z-index: 40; --lbh: 10.5vh; font-family: var(--sans, Inter, system-ui, sans-serif); color: var(--text, #e8eef7); }
+#tour-root { position: fixed; inset: 0; pointer-events: none; z-index: 40; --lbh: 10.5vh; font-family: var(--sans, "IBM Plex Sans", system-ui, sans-serif); color: var(--text, #e8eef7); }
 #tour-root > * { pointer-events: none; }
 #tour-root button { pointer-events: auto; }
 

@@ -50,7 +50,7 @@ export class LocationMarker {
     this.pulses = [0, 0.5].map(phase => Object.assign(this.bbs.add({ ...common, image: ringImg, scale: 0.4, color: C.Color.fromCssColorString(ACCENT) }), { _phase: phase }));
     this.dot = this.bbs.add({ ...common, image: dotImage(), scale: 0.5 });
     this.label = this.labels.add({
-      show: false, id, text: "YOU", font: "700 11px 'JetBrains Mono', Consolas, monospace",
+      show: false, id, text: "YOU", font: "700 11px 'IBM Plex Mono', Consolas, monospace",
       fillColor: C.Color.WHITE, outlineColor: C.Color.fromBytes(3, 8, 14, 235), outlineWidth: 3, style: C.LabelStyle.FILL_AND_OUTLINE,
       pixelOffset: new C.Cartesian2(0, 19), verticalOrigin: C.VerticalOrigin.TOP, horizontalOrigin: C.HorizontalOrigin.CENTER,
       disableDepthTestDistance: Number.POSITIVE_INFINITY, scaleByDistance: sbd,
@@ -85,7 +85,7 @@ export class LocationMarker {
       this.ringLines.push(line);
       const [la, lo] = destPoint(loc.lat, loc.lon, 0, km * 1000);
       this.ringLabels.push(this.labels.add({
-        show: false, text: `${km} km`, position: C.Cartesian3.fromDegrees(lo, la, 30), font: "600 11px 'JetBrains Mono', Consolas, monospace",
+        show: false, text: `${km} km`, position: C.Cartesian3.fromDegrees(lo, la, 30), font: "600 11px 'IBM Plex Mono', Consolas, monospace",
         fillColor: C.Color.fromCssColorString("#bff6ff"), outlineColor: C.Color.fromBytes(3, 8, 14, 230), outlineWidth: 3, style: C.LabelStyle.FILL_AND_OUTLINE,
         verticalOrigin: C.VerticalOrigin.BOTTOM, pixelOffset: new C.Cartesian2(0, -3),
         distanceDisplayCondition: new C.DistanceDisplayCondition(0, Math.max(90000, km * 5000)), disableDepthTestDistance: 0,

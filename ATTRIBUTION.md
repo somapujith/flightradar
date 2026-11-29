@@ -5,6 +5,10 @@ AeroScope's own code is ISC-licensed (see `package.json`). The 3D models in
 **not** covered by the code licence. The procedural models in `public/models/*.glb`
 (built by `scripts/build-models.mjs`) are original to this project.
 
+The interface uses IBM Plex Sans and IBM Plex Mono, copyright IBM Corp., under the
+SIL Open Font License 1.1. The bundled webfonts are served locally from `public/fonts/`;
+the original license texts are included alongside them.
+
 The models are prepared by `scripts/import-models.mjs`. Unless a row says otherwise, these are
 the **modifications** we made to every model: converted or re-packed as binary glTF (.glb);
 node transforms baked into the vertices; rotated to the project convention (+Y up, nose/front
