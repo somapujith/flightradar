@@ -183,7 +183,7 @@ const server = http.createServer(async (req, res) => {
         if (v?.png) return send(res, 200, v.png, "image/png", { "cache-control": "public, max-age=600" });
         // gzip large JSON (airport layout / diorama area payloads are several MB)
         const json = JSON.stringify(v);
-        if (json.length > 32768 && /gzip/.test(req.headers["accept-encoding"] || "")) {
+        if (json.length > 32768 && (req.headers["accept-encoding"] || "").includes("gzip")) {
           const gz = await new Promise((ok, fail) => zlib.gzip(json, { level: 6 }, (e, b) => (e ? fail(e) : ok(b))));
           return send(res, 200, gz, "application/json", { "content-encoding": "gzip", vary: "accept-encoding" });
         }
