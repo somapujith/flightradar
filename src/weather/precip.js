@@ -4,6 +4,19 @@
 import * as Cesium from "cesium";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+// NaN-proof: any non-finite input (NaN, ±Infinity, undefined) becomes `d`
+const fin = (v, d = 0) => (Number.isFinite(v) ? v : d);
+const finite3 = c => Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z);
+// Killing a particle from the update callback. Cesium's Particle.update() ages the particle by the
+// frame dt, then sets normalizedAge = age / life and keeps it alive while age <= life. A frame with
+// dt = 0 is common here (the scene clock is driven from Date.now() + time offset: two renders in the
+// same millisecond, or the time offset stepping backwards); a particle emitted on the previous
+// frame then still has age 0, so `life = 0` kept it alive with normalizedAge = 0 / 0 = NaN.
+// ParticleSystem writes lerp(startScale, endScale, NaN) = NaN into its billboard's scale, the
+// BillboardCollection's max scale / bounding sphere radius turn NaN for good, and Scene's frustum
+// count becomes NaN -> "RangeError: Invalid array length" in createPotentiallyVisibleSet.
+// A negative life is always < age, so the particle dies and normalizedAge stays finite.
+const DEAD = -1;
 
 function streakImage() {
   const c = document.createElement("canvas");
@@ -73,19 +86,22 @@ export class PrecipSystem {
   }
 
   setWeather(type, rateMmH) {
-    this.target.rain = type === "rain" ? clamp(rateMmH, 0, 30) : 0;
-    this.target.snow = type === "snow" ? clamp(rateMmH, 0, 12) : 0;
+    const rate = fin(rateMmH, 0);
+    this.target.rain = type === "rain" ? clamp(rate, 0, 30) : 0;
+    this.target.snow = type === "snow" ? clamp(rate, 0, 12) : 0;
   }
 
   /** f: { dt, camH, windDir, windMs, ceilingM (highest base precipitating from), night, look } */
   update(f) {
-    const allowed = this.enabled && f.camH < Math.max(2500, (f.ceilingM || 2500) + 300);
+    const dt = clamp(fin(f.dt, 0), 0, 1), camH = fin(f.camH, Infinity);
+    const allowed = this.enabled && camH < Math.max(2500, fin(f.ceilingM, 2500) + 300);
     this.alphaK = f.night ? 0.55 : 1;
     const cam = this.scene.camera;
+    if (!finite3(cam.positionWC) || Cesium.Cartesian3.magnitudeSquared(cam.positionWC) < 1) { this.hideAll(); return; }
     const up = Cesium.Cartesian3.normalize(cam.positionWC, this._s);
     for (const kind of ["rain", "snow"]) {
-      const tgt = allowed ? this.target[kind] : 0;
-      this.level[kind] += (tgt - this.level[kind]) * Math.min(1, f.dt * 0.6);
+      const tgt = allowed ? fin(this.target[kind], 0) : 0;
+      this.level[kind] = fin(this.level[kind] + (tgt - this.level[kind]) * Math.min(1, dt * 0.6), 0);
       const lvl = this.level[kind];
       let ps = this.systems[kind];
       if (lvl < 0.03) { if (ps) ps.show = false; continue; }
@@ -93,17 +109,19 @@ export class PrecipSystem {
       ps.show = true;
       const s = SPEC[kind];
       // intensity -> particle budget (sqrt so drizzle is still visible and downpours don't explode)
-      const n = Math.min(s.cap, s.perMm * Math.sqrt(lvl) * (kind === "rain" ? 1.6 : 1));
+      const n = clamp(fin(s.perMm * Math.sqrt(lvl) * (kind === "rain" ? 1.6 : 1), 0), 0, s.cap);
       const life = kind === "rain" ? 1.7 : 26;
-      ps.emissionRate = n / life;
+      const rate = n / life;
+      // the setter re-sizes the particle pool (emissionRate * maxLife); only touch it on a real change
+      if (Math.abs(rate - ps.emissionRate) > 0.5 || (rate === 0) !== (ps.emissionRate === 0)) ps.emissionRate = rate;
     }
     if (!this.systems.rain?.show && !this.systems.snow?.show) return;
     // shared fall + wind vectors in world space
-    const toward = (f.windDir + 180) * Math.PI / 180;
+    const toward = (fin(f.windDir, 240) + 180) * Math.PI / 180;
     const enu = Cesium.Transforms.eastNorthUpToFixedFrame(cam.positionWC, Cesium.Ellipsoid.WGS84, this._m);
     const east = Cesium.Matrix4.getColumn(enu, 0, new Cesium.Cartesian4());
     const north = Cesium.Matrix4.getColumn(enu, 1, new Cesium.Cartesian4());
-    const w = Math.min(25, f.windMs);
+    const w = clamp(fin(f.windMs, 0), 0, 25);
     this.wind.x = (east.x * Math.sin(toward) + north.x * Math.cos(toward)) * w;
     this.wind.y = (east.y * Math.sin(toward) + north.y * Math.cos(toward)) * w;
     this.wind.z = (east.z * Math.sin(toward) + north.z * Math.cos(toward)) * w;
@@ -117,6 +135,7 @@ export class PrecipSystem {
       m[12] += up.x * s.box[2] * 0.5 - this.wind.x * 1.2;
       m[13] += up.y * s.box[2] * 0.5 - this.wind.y * 1.2;
       m[14] += up.z * s.box[2] * 0.5 - this.wind.z * 1.2;
+      if (!Number.isFinite(m[12] + m[13] + m[14])) { ps.show = false; continue; }
       ps.modelMatrix = m;
       if (kind === "snow") this._snowFall = Cesium.Cartesian3.clone(this.fall, this._snowFall);
       else this._rainFall = Cesium.Cartesian3.clone(this.fall, this._rainFall);
@@ -137,7 +156,8 @@ export class PrecipSystem {
         Cesium.Cartesian3.add(fall, self.wind, p.velocity);
       }
       const d = Cesium.Cartesian3.distance(cam.positionWC, p.position);
-      if (d > radius[kind]) p.life = 0;
+      // `!(d <= r)` also recycles a particle whose position went non-finite
+      if (!(d <= radius[kind]) || !finite3(p.velocity)) p.life = DEAD;
       else {
         const a = (kind === "rain" ? 0.5 : 0.92) * self.alphaK * (1 - 0.6 * (d / radius[kind]));
         p.startColor.alpha = a; p.endColor.alpha = a;
@@ -149,6 +169,19 @@ export class PrecipSystem {
 
   setEnabled(v) { this.enabled = v; }
   get active() { return this.level.rain > 0.05 || this.level.snow > 0.05; }
+  hideAll() { for (const ps of Object.values(this.systems)) ps.show = false; }
+
+  /** true if a particle system's billboard batch already holds a non-finite bound (would break rendering) */
+  isCorrupt() {
+    for (const ps of Object.values(this.systems)) {
+      const bc = ps._billboardCollection;
+      if (bc && !(Number.isFinite(bc._maxScale) && Number.isFinite(bc._maxSize) && Number.isFinite(bc._baseVolume?.radius ?? 0))) return true;
+    }
+    return false;
+  }
+  /** drop the particle systems; update() recreates them lazily with fresh, finite state */
+  rebuild() { this.destroy(); this.level.rain = fin(this.level.rain, 0); this.level.snow = fin(this.level.snow, 0); }
+  owns(o) { return Object.values(this.systems).some(ps => o === ps || o === ps._billboardCollection); }
 
   destroy() { for (const ps of Object.values(this.systems)) this.scene.primitives.remove(ps); this.systems = {}; }
 }

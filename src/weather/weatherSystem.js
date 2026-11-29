@@ -8,6 +8,7 @@ import { GlobalLayers } from "./globalLayers.js";
 
 const D2R = Math.PI / 180, KT = 0.514444;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const fin = (v, d) => (Number.isFinite(v) ? v : d);
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 function distM(la1, lo1, la2, lo2) {
@@ -18,6 +19,11 @@ function distM(la1, lo1, la2, lo2) {
 
 const REFETCH_DIST = 25000, REFETCH_AGE = 10 * 60e3, MIN_GAP = 12000;
 const PREF_KEY = "wx.prefs";
+// self-healing after a render error: rebuild the 3D effect, keep it hidden for a back-off
+// (HEAL_BACKOFF * 2^n), give up only after HEAL_MAX failures within HEAL_WINDOW
+const HEAL_BACKOFF = 1500, HEAL_BACKOFF_MAX = 20000, HEAL_WINDOW = 60e3, HEAL_MAX = 4;
+// a sub-feature whose frame update throws is retried the same way (GUARD_MAX throws per window)
+const GUARD_MAX = 3;
 
 export const PRESETS = {
   clear: { label: "Clear", cloud: 0, vis: 30000, wind: 6 },
@@ -63,24 +69,13 @@ export class WeatherSystem {
       }
     };
     this.scene.preUpdate.addEventListener(this.onPre);
-    // Render errors stop Cesium's loop. Work out whether our primitives are the cause: hide them and
-    // restart; if it still fails it isn't us (restore and stay out of the way); if it only fails
-    // once they're back, drop the 3D weather primitives for good and keep the app rendering.
-    this.rescue = { state: 0, t: 0 };
-    this.onRenderError = (scene, err) => {
-      const r = this.rescue, now = performance.now();
-      if (r.state === 0) {
-        r.state = 1; r.t = now; this.quarantine(true);
-        console.warn("[weather] render error — retrying with 3D weather hidden", err?.message || err);
-        this.restartRender();
-      } else if (r.state === 1) {
-        r.state = 3; this.quarantine(false); // not caused by weather
-      } else if (r.state === 2) {
-        r.state = 3; this.quarantine(true); this.disabled3d = true;
-        console.error("[weather] 3D weather effects caused render errors — disabled", err);
-        this.restartRender();
-      }
-    };
+    // Render errors stop Cesium's loop. Find out whether our primitives are the cause (a command of
+    // ours with a non-finite bounding volume, or a corrupted particle batch); rebuild the faulty
+    // effect, keep the 3D weather hidden for a short back-off and bring it back. If the error repeats
+    // while our primitives are hidden it isn't ours: stay out of the way. Only HEAL_MAX failures
+    // within a minute switch the 3D weather off for the session.
+    this.heal = { fails: [], until: 0, gaveUp: false, rebuilt: 0, last: null };
+    this.onRenderError = (scene, err) => this.handleRenderError(scene, err);
     this.scene.renderError.addEventListener(this.onRenderError);
   }
 
@@ -161,7 +156,9 @@ export class WeatherSystem {
     Object.assign(wx, describe(wx));
     // consolidate layers that are too close to render separately (e.g. BKN002 BKN003)
     const layers = [];
-    for (const l of [...wx.layers].sort((a, b) => a.baseM - b.baseM)) {
+    const valid = (wx.layers || []).filter(l => Number.isFinite(l.cover) && Number.isFinite(l.baseM));
+    if (!Array.isArray(wx.layers) || valid.length !== wx.layers.length) wx.layers = valid;
+    for (const l of valid.map(l => ({ ...l, cover: clamp(l.cover, 0, 1), baseM: clamp(l.baseM, 30, 15000) })).sort((a, b) => a.baseM - b.baseM)) {
       const prev = layers.at(-1);
       if (prev && prev.kind === l.kind && l.baseM - prev.baseM < 300) prev.cover = Math.min(1, Math.max(prev.cover, l.cover) + 0.1 * Math.min(prev.cover, l.cover));
       else layers.push({ ...l });
@@ -238,7 +235,7 @@ export class WeatherSystem {
   // ---------------------------------------------------------------- frame
   update() {
     const t0 = performance.now();
-    const dt = Math.min(0.5, (t0 - this.lastT) / 1000);
+    const dt = clamp(fin((t0 - this.lastT) / 1000, 0), 0, 0.5);
     this.lastT = t0;
     const now = Date.now();
     this.maybeFetch(now);
@@ -259,7 +256,7 @@ export class WeatherSystem {
       lowCover = decks.length ? Math.max(...decks.map(l => l.cover)) : 0;
       const top = decks.filter(l => l.cover >= 0.6).reduce((m, l) => Math.max(m, l.baseM + 700), 0);
       below = top ? 1 - smooth(top - 300, top + 400, camH) : 1;
-      gloom = clamp(smooth(0.45, 1, lowCover) * 0.65 + smooth(0, 8, wx.precipRate || 0) * 0.35 + (wx.thunder ? 0.2 : 0) + (wx.fog ? 0.3 : 0), 0, 1);
+      gloom = clamp(smooth(0.45, 1, lowCover) * 0.65 + smooth(0, 8, fin(wx.precipRate, 0)) * 0.35 + (wx.thunder ? 0.2 : 0) + (wx.fog ? 0.3 : 0), 0, 1);
     }
     const G = gloom * below * local;
 
@@ -281,7 +278,7 @@ export class WeatherSystem {
     // sky / atmosphere / fog
     if (fx && this.prefs.mood && wx) {
       const s = this.scene, o = this.orig;
-      const vis = wx.visibilityM ?? 20000;
+      const vis = clamp(fin(wx.visibilityM, 20000), 50, 100000);
       // fog follows the reported visibility only (not cloud cover). Above 1500 m visibility it is
       // capped so an airport 1-15 km away stays clearly visible; only genuinely low-visibility
       // reports (< 1500 m) are allowed to really close in.
@@ -320,7 +317,8 @@ export class WeatherSystem {
     mixc([0.98, 0.98, 1], golden, night * 0.92, look.deckAbove, 1);
     look.bright = clamp(1 - 0.25 * storm - 0.55 * night + flash, 0.15, 1);
 
-    const windDir = wx?.windDir ?? 240, windMs = (wx?.windKt ?? 6) * KT;
+    // sanitised at the source: these feed particle velocities, emitter matrices and cloud drift
+    const windDir = fin(wx?.windDir, 240), windMs = clamp(fin(wx?.windKt, 6), 0, 150) * KT;
     // keep the focused airport visible from above: clearing in decks/puffs around it
     let hole = null;
     const fap = this.radar.state?.focusAirport;
@@ -328,7 +326,7 @@ export class WeatherSystem {
       const dAp = distM(camLat, camLon, fap.lat, fap.lon);
       if (dAp < 30000) { const r = clamp(2500 + 0.25 * Math.hypot(dAp, camH), 2500, 7000); hole = { lat: fap.lat, lon: fap.lon, r, key: `${fap.icao}|${Math.round(r / 250)}` }; }
     }
-    this.tickRescue();
+    this.tickHeal();
     if (!this.quarantined && !this.disabled3d) this.guard("clouds", () => this.clouds.update({ camLat, camLon, camH, dt, windDir, windMs, look, now, hole, flashing: flash > 0.01 || this._wasFlash }));
     if (!this.quarantined && !this.disabled3d) this.guard("precip", () => this.precip.update({ dt, camH, windDir, windMs, ceilingM: this.ceiling, night: night > 0.5 }));
     this.guard("global", () => this.global.update(camH, dt));
@@ -351,17 +349,25 @@ export class WeatherSystem {
     this.frameMs = this.frameMs * 0.95 + (performance.now() - t0) * 0.05;
   }
 
-  // a failing sub-feature is switched off (and logged once) instead of breaking the render loop
+  // a failing sub-feature is reset and retried after a back-off (logged once); only repeated
+  // failures within a minute switch it off, so one bad frame never breaks the render loop
   guard(name, fn) {
-    if (this.broken?.[name]) return;
+    const b = (this.broken ||= {})[name];
+    const now = performance.now();
+    if (b && (b.off || now < b.until)) return;
     try { fn(); }
     catch (e) {
-      (this.broken ||= {})[name] = true;
-      console.error(`[weather] ${name} disabled after error`, e);
+      const st = this.broken[name] ||= { fails: [] };
+      st.fails = st.fails.filter(t => now - t < HEAL_WINDOW);
+      st.fails.push(now);
+      st.off = st.fails.length >= GUARD_MAX;
+      st.until = now + Math.min(HEAL_BACKOFF_MAX, HEAL_BACKOFF * 2 ** (st.fails.length - 1));
+      if (st.off) console.error(`[weather] ${name} disabled after repeated errors`, e);
+      else console.warn(`[weather] ${name} update failed — rebuilding, retry in ${Math.round((st.until - now) / 1000)} s`, e);
       try {
-        if (name === "clouds") this.clouds.setEnabled(false);
-        else if (name === "precip") this.precip.destroy();
-        else if (name === "global") this.global.destroy();
+        if (name === "clouds") this.clouds.rebuild();
+        else if (name === "precip") this.precip.rebuild();
+        else if (name === "global" && st.off) this.global.destroy();
       } catch { /* best effort */ }
     }
   }
@@ -381,10 +387,65 @@ export class WeatherSystem {
       this.viewer.useDefaultRenderLoop = true;
     }, 30);
   }
-  tickRescue() {
-    const r = this.rescue, now = performance.now();
-    if (r.state === 1 && now - r.t > 6000) { r.state = 2; r.t = now; this.quarantine(false); }
-    else if (r.state === 2 && now - r.t > 8000) r.state = 0; // healthy again
+
+  /** which of our 3D effects hold a command with a non-finite bounding volume (or corrupt state) */
+  faultyEffects(scene) {
+    const out = new Set();
+    const ok = v => !v || (Number.isFinite(v.center?.x + v.center?.y + v.center?.z) && (v.radius === undefined || Number.isFinite(v.radius)));
+    try {
+      for (const c of scene.frameState?.commandList || []) {
+        if (ok(c.boundingVolume)) continue;
+        if (this.precip.owns(c.owner)) out.add("precip");
+        else if (this.clouds.owns(c.owner)) out.add("clouds");
+        else out.add("other");
+      }
+    } catch { /* diagnostics only */ }
+    try { if (this.precip.isCorrupt()) out.add("precip"); } catch { /* ignore */ }
+    return out;
+  }
+
+  handleRenderError(scene, err) {
+    const h = this.heal, now = performance.now();
+    const culprits = this.faultyEffects(scene);
+    const ours = culprits.has("precip") || culprits.has("clouds");
+    h.last = { t: Date.now(), msg: String(err?.message || err), culprits: [...culprits] };
+    if (this.disabled3d) return;
+    if (!ours && culprits.has("other")) {
+      // a non-finite bound in somebody else's primitive: not ours to count or rebuild. Restart the
+      // render loop at most once a minute and otherwise leave Cesium's error handling alone.
+      console.warn("[weather] render error caused by a non-weather primitive", err?.message || err);
+      if (!h.otherAt || now - h.otherAt > HEAL_WINDOW) { h.otherAt = now; this.restartRender(); }
+      return;
+    }
+    if (this.quarantined && !ours) {
+      // failed again with our 3D weather hidden: not caused by us -> show it again, keep out of the way
+      this.quarantine(false); h.until = 0;
+      console.warn("[weather] render error with 3D weather hidden — not caused by weather", err?.message || err);
+      return;
+    }
+    h.fails = h.fails.filter(t => now - t < HEAL_WINDOW);
+    h.fails.push(now);
+    if (h.fails.length >= HEAL_MAX) {
+      h.gaveUp = true; this.disabled3d = true; this.quarantine(true);
+      console.error(`[weather] 3D weather effects caused ${h.fails.length} render errors within a minute — disabled`, err);
+      this.restartRender();
+      return;
+    }
+    // rebuild the effect that broke (both if we can't tell), hide 3D weather for a back-off, restart
+    const which = ours ? [...culprits].filter(c => c !== "other") : ["precip", "clouds"];
+    for (const name of which) {
+      try { (name === "precip" ? this.precip : this.clouds).rebuild(); h.rebuilt++; }
+      catch (e) { console.warn(`[weather] ${name} rebuild failed`, e); }
+    }
+    const backoff = Math.min(HEAL_BACKOFF_MAX, HEAL_BACKOFF * 2 ** (h.fails.length - 1));
+    h.until = now + backoff;
+    this.quarantine(true);
+    console.warn(`[weather] render error (${which.join("+")}${ours ? "" : ", cause unknown"}) — rebuilt, 3D weather back in ${(backoff / 1000).toFixed(1)} s`, err?.message || err);
+    this.restartRender();
+  }
+  tickHeal() {
+    const h = this.heal;
+    if (this.quarantined && !this.disabled3d && h.until && performance.now() >= h.until) { h.until = 0; this.quarantine(false); }
   }
 
   updateLightning(dt, now, active) {
@@ -407,11 +468,13 @@ export class WeatherSystem {
       wx: this.wx && { source: this.wx.source, text: this.wx.text, layers: this.wx.layers, precip: [this.wx.precipType, this.wx.precipRate], vis: this.wx.visibilityM, wind: [this.wx.windDir, this.wx.windKt] },
       puffs: this.clouds.puffCount, precip: { ...this.precip.level }, inside: this.clouds.inside,
       global: { ...this.global.status }, frameMs: +this.frameMs.toFixed(2), loadMs: this.loadMs, place: this.wx?.place?.icao, light: this.scene.light?.intensity,
+      heal: { fails: this.heal.fails.length, rebuilt: this.heal.rebuilt, hidden: !!this.quarantined, off: !!this.disabled3d, last: this.heal.last },
     };
   }
 
   destroy() {
     this.scene.preUpdate.removeEventListener(this.onPre);
+    this.scene.renderError.removeEventListener(this.onRenderError);
     this.restoreMood();
     this.clouds.destroy(); this.precip.destroy(); this.global.destroy();
     this.overlay.remove();

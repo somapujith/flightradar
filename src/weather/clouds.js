@@ -9,6 +9,7 @@ import * as Cesium from "cesium";
 const M_PER_DEG = 111320;
 const D2R = Math.PI / 180;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const fin = (v, d = 0) => (Number.isFinite(v) ? v : d);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 function hash3(a, b, c) {
@@ -172,6 +173,10 @@ export class CloudSystem {
    * frame: { camLat, camLon, camH, dt, windDir, windMs, look:{puff:Color, deckBelow:Color, deckAbove:Color, bright}, now }
    */
   update(f) {
+    // a NaN here would end up in puff positions / deck rectangles and in the CloudCollection's
+    // bounding volume, which breaks Cesium's frustum setup for the whole scene
+    if (!(Number.isFinite(f.camLat) && Number.isFinite(f.camLon) && Number.isFinite(f.camH))) { this.coll.show = false; for (const L of this.layers) this.hideDecks(L); this.inside = 0; return; }
+    f.dt = clamp(fin(f.dt, 0), 0, 1); f.windDir = fin(f.windDir, 240); f.windMs = clamp(fin(f.windMs, 0), 0, 80);
     const show = this.enabled && f.camH < 90000;
     this.coll.show = show;
     for (const L of this.layers) {
@@ -185,6 +190,7 @@ export class CloudSystem {
       const vN = Math.cos(toward) * v, vE = Math.sin(toward) * v;
       L.dLat += (vN * f.dt) / M_PER_DEG;
       L.dLon += (vE * f.dt) / (M_PER_DEG * Math.max(0.15, Math.cos(f.camLat * D2R)));
+      if (!Number.isFinite(L.dLat) || !Number.isFinite(L.dLon)) { L.dLat = 0; L.dLon = 0; }
     }
     if (!show) { for (const L of this.layers) this.hideDecks(L); this.inside = 0; return; }
 
@@ -369,6 +375,21 @@ export class CloudSystem {
       }
     }
     this.inside = Math.max(this.inside, inDeck);
+  }
+
+  owns(o) { return o === this.coll || this.layers.some(L => (L.deckBottom.prim && o === L.deckBottom.prim) || (L.deckTop.prim && o === L.deckTop.prim)); }
+
+  /** throw away every cloud primitive (puffs + decks) and start from a fresh CloudCollection */
+  rebuild() {
+    const show = this.coll.show;
+    for (const L of this.layers) { L.cells.clear(); L.deckBottom.dispose(); L.deckTop.dispose(); L.deckBottom.center = L.deckTop.center = null; }
+    this.scene.primitives.remove(this.coll);
+    this.coll = this.scene.primitives.add(new Cesium.CloudCollection({ noiseDetail: 6 }));
+    this.coll.show = show;
+    this.pool = [];
+    this.puffCount = 0;
+    this.lastCam = null;
+    this.dirtyLook = true;
   }
 
   setEnabled(v) {
