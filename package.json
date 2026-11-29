@@ -8,7 +8,9 @@
     "build": "vite build",
     "start": "node server/index.js",
     "data": "node scripts/build-airports.mjs && node scripts/build-models.mjs",
-    "preview": "npm run build && npm start"
+    "preview": "npm run build && npm start",
+    "check": "node scripts/check.mjs",
+    "test": "node scripts/check.mjs && node scripts/test-sim.mjs"
   },
   "license": "ISC",
   "type": "module",
@@ -19,8 +21,13 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
     "concurrently": "^10.0.7",
+    "meshoptimizer": "^1.3.0",
     "puppeteer-core": "^25.19.0",
+    "sharp": "^0.35.6",
     "vite": "^8.4.0",
     "vite-plugin-static-copy": "^4.1.1"
   },

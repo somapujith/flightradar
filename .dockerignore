@@ -1,0 +1,18 @@
+# keep the build context small and free of local state / secrets
+node_modules
+dist
+data/cache
+.agent-tmp
+.git
+.github
+.vscode
+.idea
+.env
+.env.*
+*.log
+npm-debug.log*
+Dockerfile
+.dockerignore
+render.yaml
+fly.toml
+*.md

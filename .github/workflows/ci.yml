@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check, build & test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Syntax-check server files
+        run: find server -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
+
+      - name: Sanity checks (data, models, source parse)
+        run: node scripts/check.mjs
+
+      - name: Build client
+        run: npm run build
+
+      - name: Upload dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          retention-days: 7
+
+  sim:
+    name: Simulator tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        if: hashFiles('scripts/test-sim.mjs') != ''
+        run: npm ci --no-audit --no-fund
+
+      # Pure-Node flight-sim harness (no Cesium/network). Set repository variable
+      # SIM_TESTS_REQUIRED=true to make failures block the build; until then they are reported only.
+      # Set SIM_TESTS_FULL=true to run the full (slow) suite instead of --quick.
+      - name: Run scripts/test-sim.mjs
+        if: hashFiles('scripts/test-sim.mjs') != ''
+        continue-on-error: ${{ vars.SIM_TESTS_REQUIRED != 'true' }}
+        timeout-minutes: 25
+        run: node scripts/test-sim.mjs ${{ vars.SIM_TESTS_FULL == 'true' && '' || '--quick' }}
+
+      - name: No simulator tests
+        if: hashFiles('scripts/test-sim.mjs') == ''
+        run: echo "scripts/test-sim.mjs not present - skipped"
+
+  docker:
+    name: Docker image (build only)
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: aeroscope3d:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container
+        run: |
+          docker run -d --name app -p 8787:8787 -e FR24_ENABLED=false -e ADSB_ENABLED=false aeroscope3d:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/api/health; then echo; break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8787/api/health > /dev/null
+          curl -fsS http://127.0.0.1:8787/ | grep -qi '<html'
+          curl -fsS -o /dev/null http://127.0.0.1:8787/data/airports.json
+          docker inspect --format '{{.Config.User}}' aeroscope3d:ci | grep -qx node
+
+      - name: Container logs
+        if: always()
+        run: docker logs app || true

@@ -1,0 +1,46 @@
+# Fly.io config — https://fly.io/docs/reference/configuration/
+#   fly launch --no-deploy --copy-config   (pick a unique app name)
+#   fly deploy
+app = "aeroscope3d"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8787"
+  FR24_ENABLED = "true"
+  ADSB_ENABLED = "true"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/api/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+# Optional persistent cache (OSM layouts + FR24 tiles). Without it the cache is simply rebuilt on
+# demand after each restart. Caveat: Fly volumes mount root-owned while the image runs as user
+# "node", so the server cannot create data/cache/osm on a fresh volume (startup fails). Only enable
+# this together with an entrypoint that chowns the mount (or after chowning it once).
+#   fly volumes create radar_cache --size 1
+# [mounts]
+#   source = "radar_cache"
+#   destination = "/app/data/cache"

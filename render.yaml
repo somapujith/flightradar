@@ -1,0 +1,41 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# New > Blueprint > pick this repo. Builds the Dockerfile and runs one long-lived Node web
+# service (HTTP + WebSocket /ws on the same port). Render injects PORT; server/config.js reads it.
+services:
+  - type: web
+    name: aeroscope3d
+    runtime: docker
+    plan: free            # free instances sleep after ~15 min idle; first request cold-starts (~30-60 s)
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass   # deploy main only after GitHub Actions CI passes
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Live sources (polled from the server). FR24 is an unofficial API — keep the polling gentle.
+      - key: FR24_ENABLED
+        value: "true"
+      - key: FR24_SWEEP_SECONDS
+        value: "30"
+      - key: FR24_FOCUS_SECONDS
+        value: "8"
+      - key: ADSB_ENABLED
+        value: "true"
+      # Optional secrets — set in the dashboard (sync: false = not stored in this file)
+      - key: FR24_USER
+        sync: false
+      - key: FR24_PASSWORD
+        sync: false
+      - key: ADSB_API_KEY
+        sync: false
+      - key: OPENWEATHER_API_KEY
+        sync: false
+    # The runtime cache (/app/data/cache: OSM airport layouts + FR24 tile split) is ephemeral on the
+    # free plan and is rebuilt from Overpass/FR24 on demand after each deploy or restart.
+    # Persistent disks need a paid plan (and must be writable by the image user "node"):
+    # disk:
+    #   name: radar-cache
+    #   mountPath: /app/data/cache
+    #   sizeGB: 1
