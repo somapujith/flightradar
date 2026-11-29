@@ -1,0 +1,28 @@
+{
+  "name": "radar3d",
+  "version": "1.0.0",
+  "description": "Real-time 3D global flight radar with live FR24 + adsb.lol data, full airport builds and flight simulation",
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c cyan,magenta \"node --watch server/index.js\" \"vite\"",
+    "server": "node server/index.js",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "data": "node scripts/build-airports.mjs && node scripts/build-models.mjs",
+    "preview": "npm run build && npm start"
+  },
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "cesium": "^1.147.0",
+    "dotenv": "^18.0.10",
+    "flightradarapi": "^1.7.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7",
+    "puppeteer-core": "^25.19.0",
+    "vite": "^8.4.0",
+    "vite-plugin-static-copy": "^4.1.1"
+  },
+  "private": true
+}
