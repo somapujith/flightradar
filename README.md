@@ -545,3 +545,18 @@ Rules for every source:
 
 ISC for the code in this repository. Third-party data and models remain under the licences
 above and in [ATTRIBUTION.md](ATTRIBUTION.md).
+
+## Deploy: Cloudflare Worker in front, Node backend through cloudflared
+
+The live backend (`server/index.js`) has to run continuously (WebSocket, polling, disk cache), so it
+runs on any machine with Node and is reached through a Cloudflare Tunnel. The Worker
+(`worker/index.js`, `wrangler.jsonc`) serves the site and proxies `/api/*` and `/ws` to it.
+
+1. Backend machine: `npm ci && npm run build && npm start` (port 8787), then
+   `cloudflared tunnel --url http://localhost:8787` (quick tunnel, prints a `https://….trycloudflare.com`
+   URL that changes on every restart) - or a named tunnel on your own domain for a stable URL.
+2. Worker: `npm run build && npx wrangler deploy` (or the dashboard's Git integration). Set the Worker
+   variable `BACKEND_ORIGIN` to the tunnel URL (Settings -> Variables and Secrets); `keep_vars` keeps
+   it across deploys. `https://<worker>.workers.dev/api/health` should then return JSON.
+3. A frontend hosted elsewhere (e.g. Vercel) is built with `VITE_API_URL=https://<worker>.workers.dev`
+   so its `/api` requests and the `/ws` socket go to the Worker.
