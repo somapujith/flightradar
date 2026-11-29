@@ -92,7 +92,7 @@ function trim(book) {
 }
 
 export function exportJson(book) {
-  return JSON.stringify({ app: "AeroScope 3D", kind: "spotter-logbook", exported: new Date().toISOString(), ...book }, null, 1);
+  return JSON.stringify({ ...book, app: "AeroScope", kind: "spotter-logbook", exported: new Date().toISOString() }, null, 1);
 }
 
 /** Merge an imported logbook into the current one (union, max counts, earliest first-seen). */

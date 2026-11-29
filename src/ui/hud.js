@@ -19,7 +19,7 @@ const store = {
 
 const svg = (d, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 export const ICONS = {
-  mark: `<svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="5" opacity=".5"/><path d="M12 12L19 5.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>`,
+  mark: `<img class="mark" src="/brand/flight.svg" alt="" width="28" height="28" />`,
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>', "i sm"),
   help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>'),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
@@ -414,7 +414,7 @@ const DOCK_ORDER_CSS = "#addon-dock > * { order: 90; }\n" + DOCK_ORDER.map((sels
 
 const TEMPLATE = `
 <div id="topbar">
-  <div class="brand">${ICONS.mark}<div>AERO<b>SCOPE</b></div><span>3D</span></div>
+  <div class="brand" aria-label="AeroScope">${ICONS.mark}<div>AERO<b>SCOPE</b></div></div>
   <div class="searchbox">${ICONS.search}<input id="search" placeholder="Search flight, callsign, registration or airport" autocomplete="off" spellcheck="false" aria-label="Search flights and airports" aria-controls="results"><kbd class="slash">/</kbd><div id="results" role="listbox" hidden></div></div>
   <span class="tb-sep"></span>
   <div class="stat"><b id="count">0</b><small id="count-label">aircraft live</small></div>

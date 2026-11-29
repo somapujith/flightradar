@@ -24,12 +24,19 @@ export function captureCanvas(viewer, opts = {}) {
   g.shadowColor = "rgba(0,0,0,0.65)"; g.shadowBlur = 6 * k;
   const y1 = bottom - pad - (opts.line ? Math.round(15 * k) : 0);
   g.font = `800 ${Math.round(15 * k)}px Inter, "Segoe UI", system-ui, sans-serif`;
-  const brand = "AEROSCOPE", tail = " 3D";
-  g.fillStyle = "rgba(94,231,255,0.85)";
-  g.fillText(tail, W - pad, y1);
-  const tw = g.measureText(tail).width;
+  const brand = "AEROSCOPE";
   g.fillStyle = "rgba(255,255,255,0.8)";
-  drawSpaced(g, brand, W - pad - tw, y1, 2.6 * k);
+  const left = drawSpaced(g, brand, W - pad, y1, 2.6 * k);
+  const iconSize = 20 * k;
+  g.save();
+  g.translate(left - 8 * k - iconSize, y1 - 16 * k);
+  g.scale(iconSize / 32, iconSize / 32);
+  g.translate(16, 16);
+  g.rotate(35 * Math.PI / 180);
+  g.translate(-16, -16);
+  g.fillStyle = "rgba(94,231,255,0.85)";
+  g.fill(new Path2D("M16 3c1.15 0 1.8 1.4 1.8 3.1v6.1l10.2 6.5v2.1l-10.2-3.3v6.7l3.2 2.3v1.8L16 26.8l-5 1.6v-1.8l3.2-2.3v-6.7L4 20.9v-2.1l10.2-6.5V6.1C14.2 4.4 14.85 3 16 3Z"));
+  g.restore();
   if (opts.line) {
     g.font = `600 ${Math.round(10.5 * k)}px "JetBrains Mono", Consolas, monospace`;
     g.fillStyle = "rgba(232,238,247,0.62)";
@@ -46,6 +53,7 @@ function drawSpaced(g, text, right, y, sp) {
     g.fillText(ch, x, y);
     x -= g.measureText(ch).width + sp;
   }
+  return x + sp;
 }
 
 export function saveScreenshot(viewer, opts = {}) {

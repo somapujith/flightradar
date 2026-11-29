@@ -1,4 +1,4 @@
-# AeroScope 3D — multi-stage image: build the Vite/Cesium client, then run the Node backend
+# AeroScope — multi-stage image: build the Vite/Cesium client, then run the Node backend
 # (serves dist/ + /api/* + WebSocket /ws) as a non-root user.
 #
 #   docker build -t aeroscope3d .

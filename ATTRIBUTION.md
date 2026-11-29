@@ -1,6 +1,6 @@
 # Third-party asset attribution
 
-AeroScope 3D's own code is ISC-licensed (see `package.json`). The 3D models in
+AeroScope's own code is ISC-licensed (see `package.json`). The 3D models in
 `public/models/web/` are **third-party works** under the licences listed below; they are
 **not** covered by the code licence. The procedural models in `public/models/*.glb`
 (built by `scripts/build-models.mjs`) are original to this project.

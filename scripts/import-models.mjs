@@ -312,8 +312,8 @@ async function processOne(spec, isProp) {
 
   // provenance inside the file
   const m = spec.meta;
-  root.getAsset().copyright = `"${m.title}" by ${m.author} — ${m.license} (${m.licenseUrl}) — ${m.url || m.repo}. Modified for AeroScope 3D (see ATTRIBUTION.md).`;
-  root.getAsset().generator = "AeroScope 3D scripts/import-models.mjs (glTF-Transform)";
+  root.getAsset().copyright = `"${m.title}" by ${m.author} — ${m.license} (${m.licenseUrl}) — ${m.url || m.repo}. Modified for AeroScope (see ATTRIBUTION.md).`;
+  root.getAsset().generator = "AeroScope scripts/import-models.mjs (glTF-Transform)";
 
   pts = points(doc); ({ lo, hi } = bbox(pts));
   const outRel = isProp ? `props/${spec.key}.glb` : `${spec.key}.glb`;

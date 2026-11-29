@@ -1,4 +1,4 @@
-# AeroScope 3D
+# AeroScope
 
 A real-time 3D flight radar for the whole planet. Live aircraft from FlightRadar24 and
 community ADS-B networks (adsb.fi, adsb.lol, optionally airplanes.live) fly over a CesiumJS globe with satellite imagery. Real airports are built in 3D
@@ -6,7 +6,7 @@ from OpenStreetMap, with complete airfield lighting. You can ride along in follo
 cockpit, tower or orbit views. With no live data at all, a built-in simulator fills the
 sky with worldwide traffic and full ground operations.
 
-![AeroScope 3D: the globe with simulated worldwide traffic, NASA city lights on the night side and live satellite clouds](docs/screenshots/globe.png)
+![AeroScope: the globe with simulated worldwide traffic, NASA city lights on the night side and live satellite clouds](docs/screenshots/globe.png)
 
 **Stack:** CesiumJS + Vite on the client. A small Node server (no framework, `ws` for the
 WebSocket) does the polling, merging and caching.

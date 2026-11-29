@@ -1,4 +1,4 @@
-// AeroScope 3D end-to-end smoke suite (puppeteer-core + installed Chrome).
+// AeroScope end-to-end smoke suite (puppeteer-core + installed Chrome).
 //
 //   node scripts/e2e.mjs [--port 8787] [--only=name,...] [--headful] [--live] [--swiftshader] [--no-build]
 //
