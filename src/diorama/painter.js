@@ -106,9 +106,19 @@ export class DioramaImagery {
       this.inflight--;
       const s = this.stats;
       s.n++; s.ms += Math.round(ms); s.max = Math.max(s.max, Math.round(ms));
-      return bmp;
+      return toCanvas(bmp);
     }, e => { this.inflight--; throw e; });
   }
 
   destroy() { this.destroyed = true; }
+}
+
+/** ImageBitmap -> canvas: WebGL ignores UNPACK_FLIP_Y for ImageBitmaps, so Cesium (which uploads
+ *  imagery with flipY) would show bitmap tiles mirrored north-south; a canvas is flipped correctly */
+function toCanvas(bmp) {
+  const c = document.createElement("canvas");
+  c.width = bmp.width; c.height = bmp.height;
+  c.getContext("2d").drawImage(bmp, 0, 0);
+  bmp.close?.();
+  return c;
 }
