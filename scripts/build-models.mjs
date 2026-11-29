@@ -5,6 +5,7 @@
 // can paint the airline tail colour, cabin windows (lit at night) and glass.
 import fs from "node:fs";
 import path from "node:path";
+import { unwrap, REGION } from "../src/render/liveryGeom.js";
 
 const OUT_DIR = path.resolve("public/models");
 const PART = { BODY: 0, TAIL: 1, WING: 2, ENGINE: 3, ACCENT: 4, GLASS: 5, DARK: 6, METAL: 7 };
@@ -427,6 +428,7 @@ function writeGLB(file, model) {
       COLOR_0: accessor(m.c, "VEC3", 5126, 34962),
       TEXCOORD_0: accessor(m.t0, "VEC2", 5126, 34962),
       TEXCOORD_1: accessor(m.t1, "VEC2", 5126, 34962),
+      ...(m.t2 ? { TEXCOORD_2: accessor(m.t2, "VEC2", 5126, 34962) } : {}),
     };
     const indices = accessor(Array.from({ length: count }, (_, i) => i), "SCALAR", 5125, 34963);
     meshes.push({ name: nd.name, primitives: [{ attributes, indices, material: 0, mode: 4 }] });
@@ -464,14 +466,37 @@ function writeGLB(file, model) {
   fs.writeFileSync(file, Buffer.concat([header, ch(json.length, 0x4e4f534a), json, ch(bin.length, 0x004e4942), bin]));
 }
 
+// Livery UV set (TEXCOORD_2): non-overlapping unwrap shared with the runtime web-model path
+// (src/render/liveryGeom.js) so each airline's paint can be baked into a texture per model.
+const PART_REGION = [REGION.FUS, REGION.FIN, REGION.WING, REGION.ENG, REGION.FUS, REGION.GLASS, REGION.OTHER, REGION.OTHER];
+function liveryUv(model) {
+  const tris = [], owners = [];
+  for (const nd of model.nodes) {
+    const m = nd.mesh, t = nd.t || [0, 0, 0];
+    for (let i = 0; i < m.p.length / 9; i++) {
+      const p = [];
+      for (let k = 0; k < 9; k++) p.push(m.p[i * 9 + k] + t[k % 3]);
+      let region = nd.spin ? REGION.OTHER : PART_REGION[m.t0[i * 6]] ?? REGION.OTHER;
+      if (region === REGION.FIN && Math.abs((p[0] + p[3] + p[6]) / 3) > model.paint.fin[6]) region = REGION.STAB;
+      tris.push({ p, region });
+      owners.push([m, i]);
+    }
+  }
+  const uv = unwrap(tris, model.paint, 1536);
+  for (const nd of model.nodes) nd.mesh.t2 = new Array(nd.mesh.p.length / 3 * 2).fill(0);
+  owners.forEach(([m, i], j) => { for (let k = 0; k < 6; k++) m.t2[i * 6 + k] = uv[j * 6 + k]; });
+  model.uvAspect = uv.aspect;
+}
+
 fs.mkdirSync(OUT_DIR, { recursive: true });
 const meta = {};
 for (const [name, make] of Object.entries(FLEET)) {
   const model = make();
+  if (model.paint) liveryUv(model);
   const file = path.join(OUT_DIR, `${name}.glb`);
   writeGLB(file, model);
   const r2 = a => a.map(v => Math.round(v * 100) / 100);
-  meta[name] = { groundOffset: +model.groundOffset.toFixed(2), length: model.len, span: model.span, radius: +model.radius.toFixed(2), lights: Object.fromEntries(Object.entries(model.lights).map(([k, v]) => [k, r2(v)])), cabin: r2(model.cabin || [0, 0, 0, 0, 99]), ...(model.paint ? { paint: model.paint } : {}) };
+  meta[name] = { groundOffset: +model.groundOffset.toFixed(2), length: model.len, span: model.span, radius: +model.radius.toFixed(2), lights: Object.fromEntries(Object.entries(model.lights).map(([k, v]) => [k, r2(v)])), cabin: r2(model.cabin || [0, 0, 0, 0, 99]), ...(model.paint ? { paint: { ...model.paint, aspect: model.uvAspect } } : {}) };
   console.log(`${name.padEnd(10)} ${(fs.statSync(file).size / 1024).toFixed(0)} KB  tris=${model.nodes.reduce((s, n) => s + n.mesh.p.length / 9, 0)}`);
 }
 fs.writeFileSync(path.join(OUT_DIR, "fleet.json"), JSON.stringify(meta, null, 1));

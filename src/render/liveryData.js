@@ -12,15 +12,16 @@
 //               5 horizontal bands (t2 + t3), 6 flag (t2 front / t middle / t3 aft vertical-ish bands)
 //   e   engine nacelles   wt  wingtips/winglets   st  horizontal stabiliser ("t" = tail colour)
 //   n   titles text   nc colour   nf font: sans | wide | serif | italic | thin | round   ns size scale
+//   lg  0 = no logo on the tail (the motif itself is the airline's tail art)
 export const MOTIF = { solid: 0, split: 1, stripe: 2, circle: 3, gradient: 4, bands: 5, flag: 6 };
 const S = MOTIF;
 const W = "#f7f8fa";
 
 export const LIVERIES = {
   // ---------------------------------------------------------------- North America
-  DAL: { n: "DELTA", nc: "#0b1f45", nf: "wide", b: "#0b1f45", by: -0.18, t: "#e01933", t2: "#9b1b30", m: S.split, mp: 1.05, e: "#0b1f45", wt: "#0b1f45" },
+  DAL: { lg: 0, n: "DELTA", nc: "#0b1f45", nf: "wide", b: "#0b1f45", by: -0.18, t: "#e01933", t2: "#9b1b30", m: S.split, mp: 1.05, e: "#0b1f45", wt: "#0b1f45" },
   UAL: { n: "UNITED", nc: "#0b2341", nf: "wide", b: "#1d4f91", by: -0.2, c: [["#0b2341", -0.24, -0.2]], t: "#0b2341", t2: "#1d5fa6", t3: "#1d5fa6", m: S.circle, mp: 0.34, e: "#1d4f91", wt: "#1d4f91" },
-  AAL: { n: "American", nc: "#36495a", nf: "sans", f: "#c6cbd1", b: "#b7bcc3", by: -0.35, t: W, t2: "#0078d2", t3: "#c30019", m: S.flag, e: "#aab0b7", wt: "#0078d2" },
+  AAL: { lg: 0, n: "American", nc: "#36495a", nf: "sans", f: "#c6cbd1", b: "#b7bcc3", by: -0.35, t: W, t2: "#0078d2", t3: "#c30019", m: S.flag, e: "#aab0b7", wt: "#0078d2" },
   SWA: { n: "SOUTHWEST", nc: "#ffffff", nf: "wide", f: "#304cb2", b: "#304cb2", c: [["#ffbf27", -0.5, -0.36], ["#e2231a", -0.36, -0.22]], t: "#304cb2", t2: "#e2231a", t3: "#ffbf27", m: S.stripe, mp: 0.95, e: "#304cb2", aft: 0.06 },
   JBU: { n: "jetBlue", nc: "#0033a0", nf: "round", t: "#0033a0", t2: "#7ab8e8", m: S.split, mp: 0.9, e: "#0033a0", wt: "#0033a0" },
   ASA: { n: "Alaska", nc: "#0b3d64", nf: "italic", c: [["#33b5e5", -0.12, -0.04], ["#48a23f", -0.04, 0.02]], t: "#0b3d64", t2: "#33b5e5", m: S.gradient, e: "#0b3d64", wt: "#0b3d64" },
@@ -28,7 +29,7 @@ export const LIVERIES = {
   NKS: { n: "spirit", nc: "#111111", nf: "wide", f: "#ffec00", b: "#ffec00", t: "#ffec00", t2: "#111111", m: S.solid, e: "#ffec00" },
   HAL: { n: "HAWAIIAN", nc: "#4b1e74", nf: "serif", t: "#4b1e74", t2: "#e2007a", t3: "#e2007a", m: S.circle, mp: 0.3, e: W, c: [["#4b1e74", -0.15, -0.05]] },
   SKW: { n: "SKYWEST", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: "#c8102e", m: S.stripe, mp: 0.95, e: "#0b2a5b" },
-  ENY: { n: "American Eagle", nc: "#36495a", nf: "sans", f: "#c6cbd1", t: W, t2: "#0078d2", t3: "#c30019", m: S.flag, e: "#aab0b7" },
+  ENY: { lg: 0, n: "American Eagle", nc: "#36495a", nf: "sans", f: "#c6cbd1", t: W, t2: "#0078d2", t3: "#c30019", m: S.flag, e: "#aab0b7" },
   RPA: { n: "REPUBLIC", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: "#c8102e", m: S.split, mp: 1.1 },
   SCX: { n: "SUN COUNTRY", nc: "#f47920", nf: "wide", t: "#0b2a5b", t2: "#f47920", m: S.split, mp: 0.95, e: "#0b2a5b" },
   AAY: { n: "Allegiant", nc: "#0b2a5b", nf: "sans", t: "#f7a800", t2: "#0b2a5b", m: S.gradient, e: "#0b2a5b" },
@@ -56,7 +57,7 @@ export const LIVERIES = {
   EJA: { n: "NetJets", nc: "#0b2a5b", nf: "sans", f: "#e3e5e8", t: "#0b2a5b", t2: "#c9c9c9", m: S.split, mp: 1.1, e: "#0b2a5b" },
   VJT: { n: "VISTAJET", nc: "#c8102e", nf: "thin", f: "#e8eaed", t: "#c9ccd1", t2: "#c8102e", m: S.stripe, mp: 0.85, e: "#c9ccd1" },
   // ---------------------------------------------------------------- Europe
-  BAW: { n: "BRITISH AIRWAYS", nc: "#0b2a5b", nf: "sans", b: "#0b2a5b", by: -0.2, c: [["#c8102e", -0.27, -0.2]], t: W, t2: "#0b2a5b", t3: "#c8102e", m: S.flag, e: "#0b2a5b", wt: "#0b2a5b" },
+  BAW: { lg: 0, n: "BRITISH AIRWAYS", nc: "#0b2a5b", nf: "sans", b: "#0b2a5b", by: -0.2, c: [["#c8102e", -0.27, -0.2]], t: W, t2: "#0b2a5b", t3: "#c8102e", m: S.flag, e: "#0b2a5b", wt: "#0b2a5b" },
   VIR: { n: "virgin atlantic", nc: "#c8102e", nf: "italic", f: "#e3e5e8", t: "#c8102e", t2: "#5c0b2e", m: S.gradient, e: "#c8102e", aft: 0.1 },
   EZY: { n: "easyJet", nc: "#ff6600", nf: "wide", t: "#ff6600", t2: "#ff6600", m: S.solid, e: "#ff6600", aft: 0.16, wt: "#ff6600" },
   TOM: { n: "TUI", nc: "#70cbf4", nf: "wide", ns: 1.3, t: "#70cbf4", t2: "#d40e14", t3: "#d40e14", m: S.circle, mp: 0.24, e: "#0b2a5b", aft: 0.06 },
@@ -68,7 +69,7 @@ export const LIVERIES = {
   DLH: { n: "Lufthansa", nc: "#05164d", nf: "sans", t: "#05164d", t2: W, t3: "#05164d", m: S.circle, mp: 0.31, e: "#05164d", wt: "#05164d", by: -0.6, b: "#c9ccd1" },
   EWG: { n: "eurowings", nc: "#a5027d", nf: "round", t: "#a5027d", t2: "#ffd700", m: S.split, mp: 1.1, e: "#a5027d" },
   CFG: { n: "Condor", nc: "#111111", nf: "sans", t: "#f4b400", t2: "#e94e1b", m: S.stripe, mp: 0.9, e: "#f4b400" },
-  AFR: { n: "AIRFRANCE", nc: "#002157", nf: "wide", t: W, t2: "#002157", t3: "#e4002b", m: S.stripe, mp: 0.6, e: W, wt: "#002157" },
+  AFR: { lg: 0, n: "AIRFRANCE", nc: "#002157", nf: "wide", t: W, t2: "#002157", t3: "#e4002b", m: S.stripe, mp: 0.6, e: W, wt: "#002157" },
   KLM: { n: "KLM", nc: "#00a1de", nf: "sans", ns: 1.4, f: "#00a1de", b: W, by: -0.05, c: [["#003082", -0.12, -0.05]], t: "#00a1de", t2: W, m: S.solid, e: "#00a1de", wt: "#00a1de" },
   TRA: { n: "transavia", nc: "#00d66c", nf: "round", t: "#00d66c", t2: "#1a1a6c", m: S.split, mp: 1.0, e: "#00d66c" },
   IBE: { n: "IBERIA", nc: "#d7192d", nf: "wide", t: "#d7192d", t2: "#ffcc00", m: S.split, mp: 0.85, e: "#d7192d", wt: "#d7192d" },
@@ -92,7 +93,7 @@ export const LIVERIES = {
   THY: { n: "TURKISH AIRLINES", nc: "#0b2a5b", nf: "sans", t: "#c70a0c", t2: W, t3: "#c70a0c", m: S.circle, mp: 0.3, e: "#c9ccd1", wt: "#c70a0c" },
   PGT: { n: "Pegasus", nc: "#3a3a3a", nf: "round", t: "#fdb913", t2: "#c8102e", m: S.split, mp: 1.0, e: "#fdb913" },
   SXS: { n: "SunExpress", nc: "#f7a800", nf: "sans", t: "#f7a800", t2: "#0b2a5b", m: S.gradient },
-  AFL: { n: "AEROFLOT", nc: "#0b2a5b", nf: "wide", f: "#e3e5e8", c: [["#0b2a5b", 0.0, 0.08]], t: "#0b2a5b", t2: W, t3: "#c8102e", m: S.flag, e: "#0b2a5b" },
+  AFL: { lg: 0, n: "AEROFLOT", nc: "#0b2a5b", nf: "wide", f: "#e3e5e8", c: [["#0b2a5b", 0.0, 0.08]], t: "#0b2a5b", t2: W, t3: "#c8102e", m: S.flag, e: "#0b2a5b" },
   SDM: { n: "ROSSIYA", nc: "#c8102e", nf: "sans", t: "#c8102e", t2: "#0b2a5b", m: S.split, mp: 1.0 },
   SBI: { n: "S7", nc: "#8cc63f", nf: "wide", f: "#8cc63f", b: "#8cc63f", t: "#8cc63f", t2: W, m: S.solid, e: "#8cc63f" },
   UIA: { n: "UKRAINE INTERNATIONAL", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: "#ffcc00", m: S.split, mp: 1.0 },
@@ -116,9 +117,9 @@ export const LIVERIES = {
   IRA: { n: "IRAN AIR", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: W, m: S.circle, mp: 0.26 },
   MSR: { n: "EGYPTAIR", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: "#d4af37", t3: "#d4af37", m: S.circle, mp: 0.24, e: "#0b2a5b" },
   RAM: { n: "ROYAL AIR MAROC", nc: "#c8102e", nf: "serif", t: "#c8102e", t2: "#00643c", m: S.split, mp: 1.05, e: "#c8102e" },
-  ETH: { n: "Ethiopian", nc: "#078930", nf: "serif", t: "#078930", t2: "#fcdd09", t3: "#da121a", m: S.flag, e: W },
+  ETH: { lg: 0, n: "Ethiopian", nc: "#078930", nf: "serif", t: "#078930", t2: "#fcdd09", t3: "#da121a", m: S.flag, e: W },
   KQA: { n: "KENYA AIRWAYS", nc: "#c8102e", nf: "sans", t: "#c8102e", t2: "#111111", m: S.stripe, mp: 0.95, c: [["#c8102e", -0.1, -0.03]] },
-  SAA: { n: "SOUTH AFRICAN", nc: "#0b2a5b", nf: "sans", t: "#00843d", t2: "#0b2a5b", t3: "#ffb612", m: S.flag, e: "#0b2a5b" },
+  SAA: { lg: 0, n: "SOUTH AFRICAN", nc: "#0b2a5b", nf: "sans", t: "#00843d", t2: "#0b2a5b", t3: "#ffb612", m: S.flag, e: "#0b2a5b" },
   DAH: { n: "AIR ALGERIE", nc: "#c8102e", nf: "sans", t: "#c8102e", t2: W, m: S.circle, mp: 0.24 },
   TAR: { n: "TUNISAIR", nc: "#c8102e", nf: "sans", t: "#c8102e", t2: W, m: S.circle, mp: 0.22 },
   RWD: { n: "RwandAir", nc: "#00a1de", nf: "round", t: "#00a1de", t2: "#f7d117", m: S.gradient },
@@ -152,7 +153,7 @@ export const LIVERIES = {
   MAS: { n: "MALAYSIA", nc: "#0b2a7a", nf: "sans", c: [["#c8102e", -0.12, -0.06], ["#0b2a7a", -0.06, -0.02]], t: W, t2: "#c8102e", t3: "#0b2a7a", m: S.stripe, mp: 0.8, e: W },
   GIA: { n: "Garuda Indonesia", nc: "#007a8a", nf: "sans", t: "#007a8a", t2: "#6bb9c4", m: S.gradient, e: "#007a8a", wt: "#007a8a" },
   LNI: { n: "Lion Air", nc: "#c8102e", nf: "wide", t: "#c8102e", t2: "#f7a800", m: S.split, mp: 1.0 },
-  PAL: { n: "PHILIPPINE AIRLINES", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: "#c8102e", t3: "#f7d117", m: S.flag, e: W },
+  PAL: { lg: 0, n: "PHILIPPINE AIRLINES", nc: "#0b2a5b", nf: "sans", t: "#0b2a5b", t2: "#c8102e", t3: "#f7d117", m: S.flag, e: W },
   CEB: { n: "cebu pacific", nc: "#0067b1", nf: "round", t: "#ffcc00", t2: "#0067b1", m: S.split, mp: 0.9 },
   HVN: { n: "VIETNAM AIRLINES", nc: "#00647c", nf: "sans", t: "#00647c", t2: "#d4af37", t3: "#d4af37", m: S.circle, mp: 0.22, e: "#00647c" },
   VJC: { n: "vietjet", nc: "#e2001a", nf: "round", t: "#e2001a", t2: "#ffd200", m: S.split, mp: 0.95, e: "#e2001a" },

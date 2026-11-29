@@ -5,7 +5,7 @@ import * as Cesium from "cesium";
 import { D2R, clamp, hashStr } from "../core/geo.js";
 import { CATEGORY_INFO } from "../data/aircraftTypes.js";
 import { aircraftIcon, glowTexture, flareTexture, ringTexture, leaderTexture } from "./textures.js";
-import { createLiveryShader, applyLivery, shaderHandle } from "./livery.js";
+import { createLiveryShader, applyLivery, shaderHandle, releaseLivery, liveryPrep, liveryFrame, setLiveryFleet, setLiveryDetail } from "./livery.js";
 
 const { Cartesian3, Color, Matrix4, HeadingPitchRoll, Transforms, NearFarScalar, Ellipsoid } = Cesium;
 const MODEL_RANGE = 70000;
@@ -18,6 +18,7 @@ const ICON_SCALE = 0.44;
 const ICON_PX = 32;
 const BLOB_RANGE = 5000; // contact shadows under ground traffic closer than this (m)
 const MAX_BLOBS = 40;
+const BAKE_ON = 1600, BAKE_OFF = 2300; // baked (texture) liveries within this camera distance (m)
 const FADE_MS = 650; // icon -> model cross-fade
 const TOPBAR_PX = 70; // HUD top bar height
 const LABEL_NEAR = 400; // parked aircraft closer than this (m) still get a label
@@ -134,6 +135,7 @@ export class AircraftLayer {
     this._bm = new Matrix4();
     this._bs = new Cartesian3();
     this.loadWebManifest();
+    setLiveryFleet(this.fleet, (type, category) => this.modelKeyFor({ category, meta: { type } }));
   }
 
   // ------------------------------------------------------------------ models
@@ -192,10 +194,17 @@ export class AircraftLayer {
     };
     // airline livery painted from model-space masks on procedural AND web models (see livery.js)
     let shader = null;
-    try { shader = createLiveryShader(this.scene, type, meta); } catch (e) { console.warn("livery shader", e); }
+    // web models are re-packed with a livery UV set (liveryGeom.js) so baked livery textures fit them;
+    // procedural ones already carry it (TEXCOORD_2)
+    let gltf = null, uvSet = meta.web ? 1 : 2;
+    if (meta.web) {
+      try { const prep = await liveryPrep(type, meta); gltf = prep.glb; uvSet = prep.uvSet; } catch (e) { console.warn("livery prep", type, e); }
+    }
+    try { shader = createLiveryShader(this.scene, type, meta, uvSet); } catch (e) { console.warn("livery shader", e); }
     try {
       const m = await Cesium.Model.fromGltfAsync({
-        url: meta.glb || `/models/${type}.glb`, show: false, minimumPixelSize: 0,
+        // typed-array glTFs need a unique basePath: Cesium keys its buffer cache by it
+        ...(gltf ? { gltf, basePath: `${location.origin}/models/livery/${encodeURIComponent(type)}/` } : { url: meta.glb || `/models/${type}.glb` }), show: false, minimumPixelSize: 0,
         ...(shader ? { customShader: shader } : {}),
         shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false,
       });
@@ -252,7 +261,7 @@ export class AircraftLayer {
 <button type="button" aria-expanded="false">3D models: credits</button>
 <div class="panel" role="dialog" aria-label="3D model credits"><h4>3D aircraft models <button type="button" aria-label="Close">✕</button></h4>
 <ul>${rows}</ul>${props ? `<h5>Airport vehicles</h5><ul>${props}</ul>` : ""}
-<p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation. Procedural fallbacks © AeroScope.</p>
+<p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation (plus an added livery UV set). Procedural fallbacks © AeroScope. Airline names and logos are trademarks of their owners; logos are loaded at runtime from FlightRadar24 and not distributed with the app.</p>
 <p style="margin:4px 0 0"><a href="https://github.com/somapujith/flightradar/blob/main/ATTRIBUTION.md" target="_blank" rel="noopener">Full attribution (ATTRIBUTION.md)</a></p></div>`;
     const [btn, panel] = [root.querySelector(":scope>button"), root.querySelector(".panel")];
     const toggle = open => { root.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
@@ -264,6 +273,7 @@ export class AircraftLayer {
   releaseModel(e) {
     if (!e.model) return;
     e.model.show = false;
+    if (e.model._cs) releaseLivery(e.model._cs);
     e.model.silhouetteSize = 0;
     (this.free[e.model._type] ||= []).push(e.model);
     e.model = null;
@@ -271,6 +281,7 @@ export class AircraftLayer {
 
   // ------------------------------------------------------------------ update
   update(now, sources) {
+    liveryFrame(this.scene);
     const scene = this.scene, cam = scene.camera;
     const camPos = cam.positionWC;
     const camH = cam.positionCartographic.height;
@@ -347,7 +358,8 @@ export class AircraftLayer {
         if (!m) continue;
         e.model = m;
         m.id = e.bb.id;
-        if (m._cs) applyLivery(m._cs, e.ac.meta.al || "", e.ac.meta.reg || e.ac.id);
+        if (m._cs) applyLivery(m._cs, e.ac.meta.al || "", e.ac.meta.reg || e.ac.id, e.ac.meta.reg || "");
+        m._bakeOn = false;
         e.lastGear = -1;
         e.modelT = now;
       }
@@ -421,6 +433,8 @@ export class AircraftLayer {
     if (s > 1.6 && m.shadows !== Cesium.ShadowMode.DISABLED) m.shadows = Cesium.ShadowMode.DISABLED;
     else if (s < 1.25 && m.shadows !== Cesium.ShadowMode.ENABLED) m.shadows = Cesium.ShadowMode.ENABLED;
     if (m._cs) {
+      const near = (isSel || d < (m._bakeOn ? BAKE_OFF : BAKE_ON)) && s < 1.6;
+      if (near !== m._bakeOn) { m._bakeOn = near; setLiveryDetail(m._cs, near); }
       m._cs.setUniform("u_night", this.night);
       m._cs.setUniform("u_logo", e.lights?.logo ? this.night : 0);
       m._cs.setUniform("u_rim", this._rim);
@@ -603,7 +617,7 @@ export class AircraftLayer {
         this.selShader = mk(1);
       }
       const m = await Cesium.Model.fromGltfAsync({
-        gltf: blobGltf(), show: false, customShader: sel ? this.selShader : this.blobShader,
+        gltf: blobGltf(), basePath: `${location.origin}/models/livery/contact-shadow/`, show: false, customShader: sel ? this.selShader : this.blobShader,
         shadows: Cesium.ShadowMode.DISABLED, cull: false,
       });
       this.scene.primitives.add(m);

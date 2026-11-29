@@ -10,6 +10,7 @@ import { AircraftStore } from "./store.js";
 import { FR24Provider } from "./providers/fr24.js";
 import { AdsbLolProvider } from "./providers/adsblol.js";
 import { getLayout } from "./osm.js";
+import { airlineLogo } from "./logos.js";
 
 const store = new AircraftStore();
 const clients = new Set();
@@ -169,6 +170,7 @@ const routes = [
     return m ? { icao: m.icaoId, raw: m.rawOb, wdir: m.wdir, wspd: m.wspd, wgst: m.wgst, visib: m.visib, temp: m.temp, dewp: m.dewp, altim: m.altim, cat: m.fltCat, clouds: m.clouds, time: m.reportTime } : null;
   }, 60000)],
   [/^\/api\/weather\/owm$/, async (m, url) => owmWeather(url)],
+  [/^\/api\/airline\/([A-Za-z0-9]{3})\/logo$/, airlineLogo],
   [/^\/api\/weather\/tiles\/(\w+)\/(\d{1,2})\/(\d{1,4})\/(\d{1,4})\.png$/, async m => ({ png: await owmTile(m) })],
 ];
 

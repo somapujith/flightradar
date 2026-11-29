@@ -8,9 +8,20 @@
 // Paint replaces the base colour only (lighting/PBR keeps working); textured web models keep their
 // dark, unsaturated texels (baked windows, doors, cockpit) and flat-material ones their glass.
 // Also: subtle fresnel rim light (u_rim) on every model so aircraft separate from the ground.
+//
+// Baked liveries (the primary path): every model carries a dedicated non-overlapping livery UV set
+// (procedural: TEXCOORD_2 from scripts/build-models.mjs; web models: TEXCOORD_1 added at load time by
+// liveryGeom.js). Per (model, airline) a texture is baked in that UV space (liveryBake.js) with the
+// paint, the airline's real logo on both sides of the fin, titles, doors; cached in an LRU and sampled
+// by the same shader (u_baked). The mask path above stays as the instant fallback while a bake is
+// pending, for private aircraft and when WebGL2 baking is unavailable. Registrations are drawn per
+// aircraft from a shared atlas near the tail.
 import * as Cesium from "cesium";
 import { schemeFor, hexToRgb, LIVERY_CODES, LIVERIES, MOTIF } from "./liveryData.js";
 import { WEB_MASKS, estimateMask } from "./liveryModels.js";
+import { prepareModel } from "./liveryGeom.js";
+import { bakeLivery } from "./liveryBake.js";
+import { airlineAssets, TITLE_ASPECT } from "./liveryAssets.js";
 
 const { Cartesian2, Cartesian3, Cartesian4 } = Cesium;
 
@@ -135,13 +146,14 @@ float lv_engine(vec3 p, vec4 e, float hl, inout float lip) {
   lip = max(lip, inside * step(hl * 0.8, dz));
   return inside;
 }
+vec3 lv_reg(vec3 c, vec4 RG, float inR) { return inR > 0.5 && RG.a > 0.003 ? mix(c, czm_srgbToLinear(RG.rgb / RG.a), RG.a) : c; }
 void lv_paint(inout czm_modelMaterial material, vec3 col) {
   material.diffuse = col;
   material.specular = vec3(0.06);
   material.roughness = 0.3;
 }`;
 
-function shaderText(procedural) {
+function shaderText(procedural, uvAttr) {
   const head = `
 void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
   vec3 p = fsInput.attributes.positionMC;
@@ -155,29 +167,38 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
   vec3 V = normalize(-fsInput.attributes.positionEC);
   float fr = 1.0 - clamp(abs(dot(normalize(material.normalEC), V)), 0.0, 1.0);
   material.emissive += u_rim * (fr * fr * fr);
-  float lip = 0.0;`;
+  float lip = 0.0;
+  // baked livery texture (sRGB, alpha 1 = painted) + per-aircraft registration near the tail
+  vec4 LV = texture(u_livery, fsInput.attributes.${uvAttr});
+  bool baked = u_baked > 0.5 && LV.a > 0.75;
+  vec3 BK = czm_srgbToLinear(LV.rgb);
+  float rl = max(u_rbox.x - u_rbox.y, 0.01);
+  vec2 rt = vec2(p.x > 0.0 ? (u_rbox.x - p.z) / rl : (p.z - u_rbox.y) / rl, (p.y - u_rbox.z) / max(u_rbox.w - u_rbox.z, 0.01));
+  vec4 RG = texture(u_regs, vec2(mix(u_ruv.x, u_ruv.z, clamp(rt.x, 0.0, 1.0)), mix(u_ruv.y, u_ruv.w, clamp(rt.y, 0.0, 1.0))));
+  float inR = step(0.0, rt.x) * step(rt.x, 1.0) * step(0.0, rt.y) * step(rt.y, 1.0) * step(0.45 * u_fus.y, ax) * step(u_rbox.y, u_rbox.x);`;
   if (procedural) {
     return `${COMMON}${head}
   float part = fsInput.attributes.texCoord_0.x;
   float z = fsInput.attributes.texCoord_0.y;
   vec2 yx = fsInput.attributes.texCoord_1;
   if (abs(part - 1.0) < 0.5) {
-    vec3 c = ax < u_fin2.z ? lv_tail(p) : u_stab;
+    vec3 c = baked ? BK : ax < u_fin2.z ? lv_tail(p) : u_stab;
     lv_paint(material, c);
     material.emissive += c * u_logo * 0.35;
   } else if (abs(part - 3.0) < 0.5) {
     lv_engine(p, u_eng0, u_engL.x, lip); lv_engine(p, u_eng1, u_engL.y, lip);
-    lv_paint(material, lip > 0.5 ? vec3(0.55, 0.57, 0.6) : u_eng);
+    lv_paint(material, baked ? BK : lip > 0.5 ? vec3(0.55, 0.57, 0.6) : u_eng);
     if (lip > 0.5) { material.specular = vec3(0.5); material.roughness = 0.25; }
   } else if (abs(part - 2.0) < 0.5) {
-    if (ax > u_wing.x) lv_paint(material, u_tip);
+    if (baked) lv_paint(material, BK);
+    else if (ax > u_wing.x && u_baked < 0.5) lv_paint(material, u_tip);
   } else if (abs(part - 5.0) < 0.5) {
     material.diffuse = vec3(0.015, 0.02, 0.03);
     material.specular = vec3(0.75);
     material.roughness = 0.06;
     material.emissive = vec3(0.04, 0.09, 0.07) * u_night;
   } else if (part < 0.5 || abs(part - 4.0) < 0.5) {
-    lv_paint(material, lv_fus(p, title));
+    lv_paint(material, lv_reg(baked ? BK : lv_fus(p, title), RG, inR));
     if (part < 0.5) {
       float inBand = step(u_win.x, z) * step(z, u_win.y) * step(abs(yx.x - u_win.z), u_win.w) * step(u_winX, abs(yx.y));
       float f = fract(z / 0.53);
@@ -194,6 +215,24 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
   }
   return `${COMMON}${head}
   if (u_paint < 0.5) return;
+  if (u_baked > 0.5 && u_paint < 1.5) {
+    if (baked) {
+      float eg = min(1.0, lv_engine(p, u_eng0, u_engL.x, lip) + lv_engine(p, u_eng1, u_engL.y, lip));
+      vec3 c = lv_reg(BK, RG, inR * (1.0 - eg));
+      lv_paint(material, c);
+      if (lip > 0.5) { material.specular = vec3(0.5); material.roughness = 0.25; }
+      if (ax < u_fin2.z && p.y > u_fin.x) material.emissive += c * u_logo * 0.35;
+    } else {
+      // original material kept (glass, gear, ...): cabin windows get gloss + a warm glow at night
+      float wb = step(u_win.x, p.z) * step(p.z, u_win.y) * step(abs(p.y - u_win.z), u_win.w * 1.8) * step(ax, u_fus.y * 1.12);
+      if (wb > 0.5) {
+        material.roughness = min(material.roughness, 0.15);
+        material.specular = max(material.specular, vec3(0.25));
+        material.emissive += vec3(1.0, 0.8, 0.52) * u_night * 0.85;
+      }
+    }
+    return;
+  }
   vec3 base = material.baseColor.rgb;
   float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
   float mx = max(base.r, max(base.g, base.b)), mn = min(base.r, min(base.g, base.b));
@@ -215,7 +254,7 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
       if (lip > 0.5) { material.specular = vec3(0.5); material.roughness = 0.25; }
     }
   } else if (region == 0) {
-    if (!keep) lv_paint(material, lv_fus(p, title));
+    if (!keep) lv_paint(material, lv_reg(lv_fus(p, title), RG, inR));
     else {
       // baked windows / glass: glossy, warm cabin glow at night inside the window band
       float inBand = winBand;
@@ -243,7 +282,7 @@ export function maskFor(type, meta) {
  * One CustomShader per pooled model instance (per-aircraft uniforms). The title atlas texture is
  * shared by every instance: the declared sampler uniform is redirected to the one GPU texture.
  */
-export function createLiveryShader(scene, type, meta) {
+export function createLiveryShader(scene, type, meta, uvSet = meta.web ? 1 : 2) {
   const mk = maskFor(type, meta);
   const procedural = !meta.web;
   const cab = meta.cabin || [0, 0, 0, 0, 99];
@@ -263,12 +302,17 @@ export function createLiveryShader(scene, type, meta) {
       u_win: V4(cab[0], cab[1], cab[2], cab[3]), u_winX: F(cab[4]),
       u_night: F(0), u_logo: F(0), u_rim: V3(),
       u_titles: { type: Cesium.UniformType.SAMPLER_2D, value: new Cesium.TextureUniform({ typedArray: new Uint8Array(4), width: 1, height: 1 }) },
+      u_livery: { type: Cesium.UniformType.SAMPLER_2D, value: new Cesium.TextureUniform({ typedArray: new Uint8Array(4), width: 1, height: 1 }) },
+      u_regs: { type: Cesium.UniformType.SAMPLER_2D, value: new Cesium.TextureUniform({ typedArray: new Uint8Array(4), width: 1, height: 1 }) },
+      u_baked: F(0), u_rbox: V4(0, 1, 0, 0), u_ruv: V4(0, 0, 0, 0),
     },
     lightingModel: Cesium.LightingModel.PBR,
-    fragmentShaderText: shaderText(procedural),
+    fragmentShaderText: shaderText(procedural, `texCoord_${uvSet}`),
   });
   shader.uniformMap.u_titles = () => titleTexture(scene) || shader._defaultTexture;
-  shader._lv = { mask: mk, meta, procedural, ga: !!mk.ga };
+  shader.uniformMap.u_livery = () => (shader._lvEntry?.tex && !shader._lvEntry.tex.isDestroyed() ? shader._lvEntry.tex : shader._defaultTexture);
+  shader.uniformMap.u_regs = () => regTexture(scene) || shader._defaultTexture;
+  shader._lv = { mask: mk, meta, procedural, ga: !!mk.ga, type, scene };
   return shader;
 }
 
@@ -290,9 +334,12 @@ const sc4 = new Cartesian4();
  * Paint a pooled model for an aircraft. `airline` = ICAO airline code (or ""), seed = registration/id.
  * Web GA models (light/heli/bizjet) keep their native look unless the operator is known.
  */
-export function applyLivery(shader, airline, seed) {
+export function applyLivery(shader, airline, seed, reg = "") {
   const lv = shader._lv;
-  if (!lv.procedural && lv.ga && !airline) { shader.setUniform("u_paint", 0); lv.paintMode = 0; return; }
+  releaseLivery(shader);
+  lv.airline = airline || "";
+  if (!lv.procedural && lv.ga && !airline) { shader.setUniform("u_paint", 0); lv.paintMode = 0; lv.airline = ""; return; }
+  setRegistration(shader, airline, seed, reg);
   const s = schemeFor(airline, seed);
   const set = (k, v) => shader.setUniform(k, v);
   set("u_paint", 1); lv.paintMode = 1;
@@ -323,6 +370,246 @@ export function shaderHandle(shader) {
     },
     get uniforms() { return shader.uniforms; },
   };
+}
+
+// ------------------------------------------------------------------ baked liveries
+const BAKE_BUDGET = 320 * 1024 * 1024; // GPU bytes of cached livery textures (unused ones are evicted)
+const BAKE_MAX = 32;
+const prepCache = new Map();
+let fleetRef = null, resolveKey = null;
+
+/** Registers the fleet table + an (icaoType, category) -> model key resolver (for the card viewer). */
+export function setLiveryFleet(fleet, resolver) { fleetRef = fleet; resolveKey = resolver; }
+
+const bakeSize = meta => (meta.length > 50 ? 2048 : meta.length > 24 ? 1536 : 1024);
+
+/** Model geometry prepared for baking (+ the rewritten glb with livery UVs for web models). */
+export function liveryPrep(type, meta) {
+  let p = prepCache.get(type);
+  if (!p) {
+    p = (async () => {
+      const url = meta.glb || `/models/${type}.glb`;
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
+      const buf = await r.arrayBuffer();
+      const mask = maskFor(type, meta);
+      const prep = prepareModel(buf, mask, { procedural: !meta.web, uvName: meta.web ? null : "TEXCOORD_2", size: bakeSize(meta), aspect: mask.aspect, rewrite: !!meta.web });
+      Object.assign(prep, { mask, meta, type, url, noBake: !meta.web && prep.uvSet !== 2 });
+      if (!prep.aspect) prep.aspect = mask.aspect || 1;
+      return prep;
+    })();
+    prepCache.set(type, p);
+    p.catch(() => prepCache.delete(type));
+  }
+  return p;
+}
+
+function titleBoxArr(mk, cab, ns) {
+  const o = titleBox(mk, cab, ns, { x: 0, y: 0, z: 0, w: 0 });
+  return [o.x, o.y, o.z, o.w];
+}
+
+/** Logo placement on the fin: [zCentre, yCentre, width, height] (model metres), aspect preserved. */
+function logoBoxFor(mk, aspect) {
+  const [y0f, y1f, le0, le1, te0, te1] = mk.fin;
+  const yv0 = Math.max(y0f, mk.R * 0.95), yv1 = y1f;
+  const yc = yv0 + (yv1 - yv0) * 0.5;
+  const h = (yc - y0f) / Math.max(0.1, y1f - y0f);
+  const le = le0 + (le1 - le0) * h, te = te0 + (te1 - te0) * h;
+  let w = (le - te) * 0.62, hh = (yv1 - yv0) * 0.52;
+  if (w / hh > aspect) w = hh * aspect; else hh = w / aspect;
+  return [(le + te) / 2, yc, w, hh];
+}
+
+async function bakePixels(type, meta, al) {
+  const prep = await liveryPrep(type, meta);
+  if (prep.noBake) return null;
+  const assets = await airlineAssets(al);
+  const s = schemeFor(al);
+  return bakeLivery({
+    prep, mask: prep.mask, meta, airline: al, size: bakeSize(meta),
+    titleBox: s.n || assets.title ? titleBoxArr(prep.mask, meta.cabin, s.ns || 1) : null,
+    assets: { title: assets.title, logo: assets.logo, logoBox: assets.logo ? logoBoxFor(prep.mask, assets.logoAspect) : null },
+  });
+}
+
+const bakes = new Map();
+let bakeBytes = 0, bakeQueue = Promise.resolve(), bakeBroken = false;
+export const liveryStats = { bakes: 0, bakeMs: 0, bytes: 0, cached: 0, failed: 0 };
+if (typeof window !== "undefined") window.__liveryStats = liveryStats; // diagnostics (bakes, GPU bytes)
+
+function evictBakes() {
+  const live = [...bakes.values()].filter(e => e.tex);
+  const idle = live.filter(e => e.refs <= 0).sort((a, b) => a.used - b.used);
+  let n = live.length;
+  while ((bakeBytes > BAKE_BUDGET || n > BAKE_MAX) && idle.length) {
+    const e = idle.shift();
+    e.tex.destroy(); e.tex = null; bakeBytes -= e.bytes; n--;
+    bakes.delete(e.key);
+  }
+  liveryStats.bytes = bakeBytes; liveryStats.cached = n;
+}
+
+function acquireBake(scene, type, meta, al) {
+  const key = `${type}|${al}`;
+  let e = bakes.get(key);
+  if (!e) {
+    e = { key, refs: 0, used: 0, tex: null, failed: false };
+    bakes.set(key, e);
+    e.promise = bakeQueue = bakeQueue.then(async () => {
+      if (bakeBroken) { e.failed = true; return; }
+      const t0 = performance.now();
+      try {
+        const px = await bakePixels(type, meta, al);
+        if (!px) { e.failed = true; return; }
+        const context = scene.context;
+        const tex = new Cesium.Texture({
+          context, source: { width: px.width, height: px.height, arrayBufferView: px.data },
+          flipY: false, preMultiplyAlpha: false,
+        });
+        tex.generateMipmap(Cesium.MipmapHint.NICEST);
+        tex.sampler = new Cesium.Sampler({
+          wrapS: Cesium.TextureWrap.CLAMP_TO_EDGE, wrapT: Cesium.TextureWrap.CLAMP_TO_EDGE,
+          minificationFilter: Cesium.TextureMinificationFilter.LINEAR_MIPMAP_LINEAR,
+          magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
+          maximumAnisotropy: Math.min(8, context.maximumTextureFilterAnisotropy || 1),
+        });
+        e.tex = tex;
+        e.bytes = px.width * px.height * 4 * 1.34;
+        bakeBytes += e.bytes;
+        liveryStats.bakes++; liveryStats.bakeMs += performance.now() - t0;
+        evictBakes();
+      } catch (err) {
+        e.failed = true; liveryStats.failed++;
+        if (/WebGL2/.test(err?.message || "")) bakeBroken = true;
+        console.warn("livery bake failed", type, al, err);
+      }
+      await new Promise(r => setTimeout(r, 0)); // one bake per task: keep frames flowing
+    });
+  }
+  e.refs++;
+  e.used = performance.now();
+  return e;
+}
+
+function requestBaked(shader, al) {
+  const lv = shader._lv;
+  const e = acquireBake(lv.scene, lv.type, lv.meta, al);
+  shader._lvEntry = e;
+  const token = (lv.token = (lv.token || 0) + 1);
+  const on = () => { if (lv.token === token && e.tex) shader.setUniform("u_baked", 1); };
+  if (e.tex) on(); else e.promise.then(on);
+}
+
+/**
+ * Level of detail: the baked texture (logos, titles, doors at texture resolution) is only requested
+ * for aircraft near the camera / selected; farther ones keep the analytic mask paint, which reads the
+ * same at that size. Called by the aircraft layer with hysteresis.
+ */
+export function setLiveryDetail(shader, on) {
+  const lv = shader._lv;
+  if (on && lv?.airline && !shader._lvEntry) requestBaked(shader, lv.airline);
+  else if (!on && shader._lvEntry) releaseLivery(shader);
+}
+
+/** Drops a model's claim on its baked texture (pooled model released / repainted). */
+export function releaseLivery(shader) {
+  const e = shader._lvEntry;
+  if (e) { e.refs--; e.used = performance.now(); shader._lvEntry = null; }
+  if (shader._lv) shader._lv.token = (shader._lv.token || 0) + 1;
+  shader.setUniform("u_baked", 0);
+}
+
+// ------------------------------------------------------------------ registrations
+const REG_W = 256, REG_H = 32, REG_SIZE = 1024, REG_COLS = REG_SIZE / REG_W, REG_N = REG_COLS * (REG_SIZE / REG_H);
+let regCanvas = null, regTex = null, regDirty = false;
+const regSlots = new Map();
+
+function regSlot(text, color) {
+  if (typeof document === "undefined") return null;
+  const key = `${text}|${color}`;
+  let sl = regSlots.get(key);
+  if (sl) { sl.used = performance.now(); return sl.uv; }
+  if (!regCanvas) { regCanvas = document.createElement("canvas"); regCanvas.width = regCanvas.height = REG_SIZE; }
+  let i = regSlots.size;
+  if (i >= REG_N) {
+    let old = null;
+    for (const v of regSlots.values()) if (!old || v.used < old.used) old = v;
+    i = old.i; regSlots.delete(old.key);
+  }
+  const x = (i % REG_COLS) * REG_W, y = Math.floor(i / REG_COLS) * REG_H;
+  const g = regCanvas.getContext("2d");
+  g.clearRect(x, y, REG_W, REG_H);
+  let px = 24;
+  g.font = `700 ${px}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+  const mw = g.measureText(text).width;
+  if (mw > REG_W - 8) { px = Math.floor(px * (REG_W - 8) / mw); g.font = `700 ${px}px "Helvetica Neue", Helvetica, Arial, sans-serif`; }
+  g.fillStyle = color; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(text, x + REG_W / 2, y + REG_H / 2 + 1);
+  const uv = [(x + 0.5) / REG_SIZE, 1 - (y + REG_H - 0.5) / REG_SIZE, (x + REG_W - 0.5) / REG_SIZE, 1 - (y + 0.5) / REG_SIZE];
+  regSlots.set(key, { key, i, used: performance.now(), uv });
+  regDirty = true;
+  return uv;
+}
+
+function regTexture() { return regTex; }
+
+function setRegistration(shader, airline, seed, reg) {
+  const lv = shader._lv;
+  const text = String(reg || "").toUpperCase().slice(0, 10);
+  const off = () => { sc4.x = 0; sc4.y = 1; sc4.z = 0; sc4.w = 0; shader.setUniform("u_rbox", sc4); };
+  if (!text) return off();
+  const s = schemeFor(airline, seed), mk = lv.mask, cab = lv.meta.cabin || [0, 0, 0, 0, 99];
+  const R = mk.R, L = mk.zn - mk.zt;
+  const h = Math.max(0.1, R * 0.15), len = h * (REG_W / REG_H);
+  const zF = mk.zt + L * 0.25;
+  const yc = cab[4] < 50 ? cab[2] : R * 0.25;
+  const y0 = yc - h * 0.5;
+  const yn = yc / R;
+  let bg = yn > s.by ? s.f : s.b;
+  for (const [c, a, b] of s.c) if (yn > a && yn < b) bg = c;
+  const [r, g, b] = hexToRgb(bg);
+  const uv = regSlot(text, 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? "#1b1f26" : "#f3f5f7");
+  if (!uv) return off();
+  sc4.x = uv[0]; sc4.y = uv[1]; sc4.z = uv[2]; sc4.w = uv[3]; shader.setUniform("u_ruv", sc4);
+  sc4.x = zF; sc4.y = zF - len; sc4.z = y0; sc4.w = y0 + h; shader.setUniform("u_rbox", sc4);
+}
+
+/** Per frame (outside rendering): creates / refreshes the shared title + registration textures. */
+export function liveryFrame(scene) {
+  titleTexture(scene);
+  if (regCanvas && (!regTex || regDirty)) {
+    const context = scene.context;
+    try {
+      if (!regTex) {
+        regTex = new Cesium.Texture({ context, source: regCanvas, preMultiplyAlpha: true, flipY: true });
+        regTex.sampler = new Cesium.Sampler({
+          wrapS: Cesium.TextureWrap.CLAMP_TO_EDGE, wrapT: Cesium.TextureWrap.CLAMP_TO_EDGE,
+          minificationFilter: Cesium.TextureMinificationFilter.LINEAR_MIPMAP_LINEAR,
+          magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
+        });
+      } else regTex.copyFrom({ source: regCanvas });
+      regTex.generateMipmap(Cesium.MipmapHint.NICEST);
+    } catch (e) { console.warn("registration atlas", e); }
+    regDirty = false;
+  }
+}
+
+// ------------------------------------------------------------------ card viewer support
+/**
+ * Everything the flight-card 3D viewer needs for an aircraft: the model (glb bytes with livery UVs),
+ * the UV set index and the baked livery pixels (null -> original materials).
+ */
+export async function liveryViewerAssets({ al = "", type = "", category = "narrow" } = {}) {
+  if (!fleetRef || !resolveKey) throw new Error("fleet not ready");
+  const key = resolveKey(type, category);
+  const meta = fleetRef[key];
+  if (!meta) throw new Error(`no model ${key}`);
+  const prep = await liveryPrep(key, meta);
+  const ga = !!prep.mask.ga && !al;
+  const pixels = !ga && al ? await bakePixels(key, meta, al) : null;
+  const glb = prep.glb || new Uint8Array(await (await fetch(prep.url)).arrayBuffer());
+  return { glb, uvSet: prep.uvSet, pixels, meta, key };
 }
 
 // ------------------------------------------------------------------ thumbnails

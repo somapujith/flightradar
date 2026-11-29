@@ -82,6 +82,12 @@ function fallbackArt(al, seed, category) {
   artCache.set(key, p);
   return p;
 }
+// 3D livery viewer (three.js, lazy): the aircraft's real model with its baked livery
+const viewerMods = import.meta.glob("../render/liveryViewer.js");
+function loadViewer() {
+  const load = Object.values(viewerMods)[0];
+  return load ? load().catch(() => null) : Promise.resolve(null);
+}
 async function liveryArt(al, seed, category) {
   const fn = await liveryThumbFn();
   if (fn) { try { const u = await fn(al, category); if (u) return u; } catch { /* fall back */ } }
@@ -240,13 +246,34 @@ export class FlightCard {
       else if (b.dataset.cam) this.h.camera(b.dataset.cam);
       else if (b.dataset.tab) this.setTab(b.dataset.tab);
     });
-    // illustration (async; ignore if the card was rebuilt meanwhile)
+    // illustration: 2D livery art right away, replaced by the live 3D model once it has loaded
+    // (async; ignore if the card was rebuilt meanwhile)
     const artEl = this.el.art;
-    liveryArt(al, reg || f.id, f.category).then(url => { if (url && artEl.isConnected) { artEl.src = url; artEl.hidden = false; } });
+    const box = artEl.parentElement;
+    const vkey = `${al || ""}|${m.type || type || ""}|${f.category || ""}`;
+    if (this.viewer && this.viewer.key === vkey) { box.appendChild(this.viewer.canvas); artEl.hidden = true; }
+    else {
+      this.viewer?.dispose(); this.viewer = null;
+      liveryArt(al, reg || f.id, f.category).then(url => { if (url && artEl.isConnected && !this.viewer) { artEl.src = url; artEl.hidden = false; } });
+      const token = (this.artToken = (this.artToken || 0) + 1);
+      loadViewer()
+        .then(mod => (mod?.mountLiveryViewer ? mod.mountLiveryViewer(box, { al, type: m.type || type, category: f.category }) : null))
+        .then(v => {
+          if (!v) return;
+          if (token !== this.artToken || !box.isConnected) { v.dispose(); return; }
+          this.viewer = v; artEl.hidden = true;
+        })
+        .catch(e => console.warn("3D livery viewer unavailable", e));
+    }
     this.renderAtc(true);
   }
 
-  destroy() { if (this.onClick) this.root.removeEventListener("click", this.onClick); this.onClick = null; }
+  destroy() {
+    if (this.onClick) this.root.removeEventListener("click", this.onClick);
+    this.onClick = null;
+    this.artToken = (this.artToken || 0) + 1;
+    this.viewer?.dispose(); this.viewer = null;
+  }
 
   setTab(tab) {
     this.root.dataset.heroTab = tab;
