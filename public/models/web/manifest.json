@@ -1,0 +1,2141 @@
+{
+ "version": 1,
+ "generated": "2026-11-29T17:06:31.069Z",
+ "convention": "glTF +Y up, nose +Z, left wing +X, metres (same as models/fleet.json). Aircraft origin: bbox centre horizontally, fuselage centreline vertically. Prop origin: footprint centre on the ground. lights/cabin are in the Cesium model frame [forward, left, up] like fleet.json.",
+ "notes": [
+  "paintable=false: these models carry their own materials/textures (no part-id paint). radius = half bbox diagonal; radiusFromOrigin = farthest vertex from the origin. See ATTRIBUTION.md for licences (CC-BY requires the credit to stay visible somewhere in the app, e.g. an About/credits panel).",
+  "Bell 206 (heli.glb) removed: licence could not be verified at the original source; heli_cc0 (CC0) is the primary helicopter."
+ ],
+ "categories": {
+  "narrow": "narrow",
+  "wide": "wide",
+  "heavy": "heavy",
+  "regional": "regional",
+  "bizjet": "bizjet",
+  "turboprop": "turboprop",
+  "light": "light",
+  "heli": "heli_cc0"
+ },
+ "typeToModel": {
+  "A318": "narrow",
+  "A319": "narrow",
+  "A320": "narrow",
+  "A321": "narrow",
+  "A19N": "narrow",
+  "A20N": "narrow",
+  "A21N": "narrow",
+  "BCS1": "narrow",
+  "BCS3": "narrow",
+  "B731": "narrow_b737",
+  "B732": "narrow_b737",
+  "B733": "narrow_b737",
+  "B734": "narrow_b737",
+  "B735": "narrow_b737",
+  "B736": "narrow_b737",
+  "B737": "narrow_b737",
+  "B738": "narrow_b737",
+  "B739": "narrow_b737",
+  "B37M": "narrow_b737",
+  "B38M": "narrow_b737",
+  "B39M": "narrow_b737",
+  "B3XM": "narrow_b737",
+  "B752": "narrow_b737",
+  "B753": "narrow_b737",
+  "A359": "wide",
+  "A35K": "wide",
+  "A332": "wide",
+  "A333": "wide",
+  "A338": "wide",
+  "A339": "wide",
+  "A342": "wide",
+  "A343": "wide",
+  "A345": "wide",
+  "A346": "wide",
+  "B772": "wide",
+  "B773": "wide",
+  "B77L": "wide",
+  "B77W": "wide",
+  "B778": "wide",
+  "B779": "wide",
+  "MD11": "wide",
+  "DC10": "wide",
+  "IL96": "wide",
+  "B788": "wide_b787",
+  "B762": "wide_b787",
+  "B763": "wide_b787",
+  "B764": "wide_b787",
+  "A306": "wide_b787",
+  "A30B": "wide_b787",
+  "A310": "wide_b787",
+  "B789": "wide_b789",
+  "B78X": "wide_b789",
+  "A388": "heavy",
+  "A124": "heavy",
+  "A225": "heavy",
+  "B741": "heavy_b744",
+  "B742": "heavy_b744",
+  "B743": "heavy_b744",
+  "B744": "heavy_b744",
+  "B748": "heavy_b744",
+  "B74S": "heavy_b744",
+  "B74R": "heavy_b744",
+  "E170": "regional",
+  "E75L": "regional",
+  "E75S": "regional",
+  "E190": "regional",
+  "E195": "regional",
+  "E290": "regional",
+  "E295": "regional",
+  "CRJ1": "regional",
+  "CRJ2": "regional",
+  "CRJ7": "regional",
+  "CRJ9": "regional",
+  "CRJX": "regional",
+  "E135": "regional",
+  "E145": "regional",
+  "F70": "regional",
+  "F100": "regional",
+  "RJ85": "regional",
+  "RJ1H": "regional",
+  "SU95": "regional",
+  "A148": "regional",
+  "C500": "bizjet",
+  "C501": "bizjet",
+  "C510": "bizjet",
+  "C525": "bizjet",
+  "C25A": "bizjet",
+  "C25B": "bizjet",
+  "C25C": "bizjet",
+  "C550": "bizjet",
+  "C560": "bizjet",
+  "C56X": "bizjet",
+  "C650": "bizjet",
+  "C680": "bizjet",
+  "C68A": "bizjet",
+  "C700": "bizjet",
+  "C750": "bizjet",
+  "E50P": "bizjet",
+  "E55P": "bizjet",
+  "PRM1": "bizjet",
+  "HDJT": "bizjet",
+  "LJ35": "bizjet_lj45",
+  "LJ40": "bizjet_lj45",
+  "LJ45": "bizjet_lj45",
+  "LJ55": "bizjet_lj45",
+  "LJ60": "bizjet_lj45",
+  "LJ75": "bizjet_lj45",
+  "H25B": "bizjet_lj45",
+  "H25C": "bizjet_lj45",
+  "CL30": "bizjet_lj45",
+  "CL35": "bizjet_lj45",
+  "G150": "bizjet_lj45",
+  "G280": "bizjet_lj45",
+  "FA10": "bizjet_lj45",
+  "FA20": "bizjet_lj45",
+  "ASTR": "bizjet_lj45",
+  "GLF4": "bizjet_g650",
+  "GLF5": "bizjet_g650",
+  "GLF6": "bizjet_g650",
+  "GA5C": "bizjet_g650",
+  "GA6C": "bizjet_g650",
+  "GL5T": "bizjet_g650",
+  "GL7T": "bizjet_g650",
+  "GLEX": "bizjet_g650",
+  "GLXS": "bizjet_g650",
+  "CL60": "bizjet_g650",
+  "F900": "bizjet_g650",
+  "FA7X": "bizjet_g650",
+  "FA8X": "bizjet_g650",
+  "F2TH": "bizjet_g650",
+  "BBJ1": "bizjet_g650",
+  "BBJ2": "bizjet_g650",
+  "AT43": "turboprop",
+  "AT45": "turboprop",
+  "AT46": "turboprop",
+  "AT72": "turboprop",
+  "AT73": "turboprop",
+  "AT75": "turboprop",
+  "AT76": "turboprop",
+  "DH8A": "turboprop",
+  "DH8B": "turboprop",
+  "DH8C": "turboprop",
+  "DH8D": "turboprop",
+  "SF34": "turboprop",
+  "SB20": "turboprop",
+  "D328": "turboprop",
+  "JS41": "turboprop",
+  "F50": "turboprop",
+  "E120": "turboprop",
+  "AN24": "turboprop",
+  "AN26": "turboprop",
+  "C130": "turboprop",
+  "C30J": "turboprop",
+  "A400": "turboprop",
+  "C150": "light",
+  "C152": "light",
+  "C162": "light",
+  "C170": "light",
+  "C172": "light",
+  "C177": "light",
+  "C182": "light",
+  "C206": "light",
+  "C210": "light",
+  "P28A": "light",
+  "P28B": "light",
+  "P28R": "light",
+  "PA24": "light",
+  "PA32": "light",
+  "SR20": "light",
+  "SR22": "light",
+  "DA40": "light",
+  "DA42": "light",
+  "BE33": "light",
+  "BE35": "light",
+  "BE36": "light",
+  "M20P": "light",
+  "M20T": "light",
+  "C208": "light_c208",
+  "PC6T": "light_c208",
+  "PC12": "light_c208",
+  "TBM7": "light_c208",
+  "TBM8": "light_c208",
+  "TBM9": "light_c208",
+  "KODI": "light_c208",
+  "BE20": "light_c208",
+  "BE9L": "light_c208",
+  "BE99": "light_c208",
+  "DHC6": "light_c208",
+  "P46T": "light_c208",
+  "B06": "heli_cc0",
+  "B06T": "heli_cc0",
+  "B407": "heli_cc0",
+  "B412": "heli_cc0",
+  "B429": "heli_cc0",
+  "AS50": "heli_cc0",
+  "AS55": "heli_cc0",
+  "AS65": "heli_cc0",
+  "EC20": "heli_cc0",
+  "EC30": "heli_cc0",
+  "EC35": "heli_cc0",
+  "EC45": "heli_cc0",
+  "EC55": "heli_cc0",
+  "EC75": "heli_cc0",
+  "H160": "heli_cc0",
+  "R22": "heli_cc0",
+  "R44": "heli_cc0",
+  "R66": "heli_cc0",
+  "S76": "heli_cc0",
+  "A109": "heli_cc0",
+  "A119": "heli_cc0",
+  "A139": "heli_cc0",
+  "A169": "heli_cc0",
+  "MD52": "heli_cc0",
+  "MD60": "heli_cc0",
+  "BK17": "heli_cc0"
+ },
+ "aircraft": {
+  "narrow": {
+   "file": "models/web/narrow.glb",
+   "category": "narrow",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 3.3,
+   "length": 37.57,
+   "span": 35.37,
+   "height": 11.29,
+   "radius": 26.41,
+   "radiusFromOrigin": 20.4,
+   "lights": {
+    "navL": [
+     -3.74,
+     17.69,
+     2.94
+    ],
+    "navR": [
+     -3.74,
+     -17.69,
+     2.94
+    ],
+    "tail": [
+     -18.17,
+     0,
+     1.03
+    ],
+    "beaconTop": [
+     3.3,
+     0,
+     2.24
+    ],
+    "beaconBot": [
+     4.43,
+     0,
+     -2.15
+    ],
+    "landL": [
+     4.98,
+     2.32,
+     -1.16
+    ],
+    "landR": [
+     4.98,
+     -2.32,
+     -1.16
+    ],
+    "taxi": [
+     14.38,
+     0,
+     -2.05
+    ],
+    "logo": [
+     -11.27,
+     0,
+     1.68
+    ]
+   },
+   "cabin": [
+    -7.51,
+    12.77,
+    0.63,
+    0.18,
+    1.16
+   ],
+   "fuselageRadius": 2.1,
+   "fuselageHalfWidth": 1.92,
+   "icaoTypes": [
+    "A318",
+    "A319",
+    "A320",
+    "A321",
+    "A19N",
+    "A20N",
+    "A21N",
+    "BCS1",
+    "BCS3"
+   ],
+   "triangles": 5229,
+   "bytes": 250636,
+   "materials": [
+    "01 - Default"
+   ],
+   "textures": [
+    "image/jpeg 1024x1024"
+   ],
+   "hints": {
+    "livery": "single texture atlas (fuselage, tail, windows baked in)"
+   },
+   "title": "A320 (no-logo variant)",
+   "author": "amvlab",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "amvlab/aircraft-models (GitHub)",
+   "url": "https://github.com/amvlab/aircraft-models/blob/main/models/A320_nologo.glb",
+   "importScale": 1,
+   "sourceForwardAxis": "+X"
+  },
+  "narrow_b737": {
+   "file": "models/web/narrow_b737.glb",
+   "category": "narrow",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 2.86,
+   "length": 39.5,
+   "span": 37.27,
+   "height": 12.39,
+   "radius": 27.85,
+   "radiusFromOrigin": 21.93,
+   "lights": {
+    "navL": [
+     -6.82,
+     18.64,
+     2.69
+    ],
+    "navR": [
+     -6.82,
+     -18.64,
+     2.69
+    ],
+    "tail": [
+     -19.65,
+     0,
+     1.48
+    ],
+    "beaconTop": [
+     1.87,
+     0,
+     2.16
+    ],
+    "beaconBot": [
+     3.05,
+     0,
+     -2.16
+    ],
+    "landL": [
+     3.64,
+     2.4,
+     -1.16
+    ],
+    "landR": [
+     3.64,
+     -2.4,
+     -1.16
+    ],
+    "taxi": [
+     15.11,
+     0,
+     -2.06
+    ],
+    "logo": [
+     -11.85,
+     0,
+     1.69
+    ]
+   },
+   "cabin": [
+    -7.9,
+    13.43,
+    0.63,
+    0.18,
+    1.16
+   ],
+   "fuselageRadius": 2.11,
+   "fuselageHalfWidth": 2,
+   "icaoTypes": [
+    "B731",
+    "B732",
+    "B733",
+    "B734",
+    "B735",
+    "B736",
+    "B737",
+    "B738",
+    "B739",
+    "B37M",
+    "B38M",
+    "B39M",
+    "B3XM",
+    "B752",
+    "B753"
+   ],
+   "triangles": 2670,
+   "bytes": 174028,
+   "materials": [
+    "07 - Default"
+   ],
+   "textures": [
+    "image/png 1024x1024"
+   ],
+   "hints": {
+    "livery": "single texture atlas"
+   },
+   "title": "B737 (no-logo variant)",
+   "author": "amvlab",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "amvlab/aircraft-models (GitHub)",
+   "url": "https://github.com/amvlab/aircraft-models/blob/main/models/B737_nologo.glb",
+   "importScale": 1.04,
+   "sourceForwardAxis": "+X"
+  },
+  "wide": {
+   "file": "models/web/wide.glb",
+   "category": "wide",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 5.32,
+   "length": 66.8,
+   "span": 66.86,
+   "height": 17.03,
+   "radius": 48.02,
+   "radiusFromOrigin": 36.59,
+   "lights": {
+    "navL": [
+     -13.58,
+     33.43,
+     3.58
+    ],
+    "navR": [
+     -13.58,
+     -33.43,
+     3.58
+    ],
+    "tail": [
+     -32.5,
+     0,
+     1.62
+    ],
+    "beaconTop": [
+     4.71,
+     0,
+     3.24
+    ],
+    "beaconBot": [
+     6.71,
+     0,
+     -3.24
+    ],
+    "landL": [
+     10.85,
+     3.47,
+     -1.76
+    ],
+    "landR": [
+     10.85,
+     -3.47,
+     -1.76
+    ],
+    "taxi": [
+     25.48,
+     0,
+     -3.14
+    ],
+    "logo": [
+     -20.04,
+     0,
+     2.56
+    ]
+   },
+   "cabin": [
+    -13.36,
+    22.71,
+    0.96,
+    0.27,
+    1.76
+   ],
+   "fuselageRadius": 3.19,
+   "fuselageHalfWidth": 3.07,
+   "icaoTypes": [
+    "A359",
+    "A35K",
+    "A332",
+    "A333",
+    "A338",
+    "A339",
+    "A342",
+    "A343",
+    "A345",
+    "A346",
+    "B772",
+    "B773",
+    "B77L",
+    "B77W",
+    "B778",
+    "B779",
+    "MD11",
+    "DC10",
+    "IL96"
+   ],
+   "triangles": 3710,
+   "bytes": 221944,
+   "materials": [
+    "02 - Default"
+   ],
+   "textures": [
+    "image/png 1024x1024"
+   ],
+   "hints": {
+    "livery": "single texture atlas"
+   },
+   "title": "A350 (no-logo variant)",
+   "author": "amvlab",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "amvlab/aircraft-models (GitHub)",
+   "url": "https://github.com/amvlab/aircraft-models/blob/main/models/A350_nologo.glb",
+   "importScale": 0.99,
+   "sourceForwardAxis": "+X"
+  },
+  "wide_b787": {
+   "file": "models/web/wide_b787.glb",
+   "category": "wide",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 4.68,
+   "length": 56.7,
+   "span": 58.13,
+   "height": 16.36,
+   "radius": 41.42,
+   "radiusFromOrigin": 31.26,
+   "lights": {
+    "navL": [
+     -9.47,
+     29.06,
+     2.85
+    ],
+    "navR": [
+     -9.47,
+     -29.06,
+     2.85
+    ],
+    "tail": [
+     -28.12,
+     0,
+     1.3
+    ],
+    "beaconTop": [
+     3.62,
+     0,
+     3.11
+    ],
+    "beaconBot": [
+     5.33,
+     0,
+     -3.11
+    ],
+    "landL": [
+     8.13,
+     3.35,
+     -1.68
+    ],
+    "landR": [
+     8.13,
+     -3.35,
+     -1.68
+    ],
+    "taxi": [
+     21.65,
+     0,
+     -3.01
+    ],
+    "logo": [
+     -17.01,
+     0,
+     2.45
+    ]
+   },
+   "cabin": [
+    -11.34,
+    19.28,
+    0.92,
+    0.26,
+    1.68
+   ],
+   "fuselageRadius": 3.06,
+   "fuselageHalfWidth": 2.95,
+   "icaoTypes": [
+    "B788",
+    "B762",
+    "B763",
+    "B764",
+    "A306",
+    "A30B",
+    "A310"
+   ],
+   "triangles": 3378,
+   "bytes": 200820,
+   "materials": [
+    "02 - Default.001"
+   ],
+   "textures": [
+    "image/png 1024x1024"
+   ],
+   "hints": {
+    "livery": "single texture atlas"
+   },
+   "title": "B787 (no-logo variant)",
+   "author": "amvlab",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "amvlab/aircraft-models (GitHub)",
+   "url": "https://github.com/amvlab/aircraft-models/blob/main/models/B787_nologo.glb",
+   "importScale": 1,
+   "sourceForwardAxis": "+X"
+  },
+  "wide_b789": {
+   "file": "models/web/wide_b789.glb",
+   "category": "wide",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 4.45,
+   "length": 62.8,
+   "span": 59.87,
+   "height": 15.63,
+   "radius": 44.08,
+   "radiusFromOrigin": 32.87,
+   "lights": {
+    "navL": [
+     -11.43,
+     29.93,
+     2.36
+    ],
+    "navR": [
+     -11.43,
+     -29.93,
+     2.31
+    ],
+    "tail": [
+     -31.4,
+     0,
+     0.15
+    ],
+    "beaconTop": [
+     4.75,
+     0,
+     3.24
+    ],
+    "beaconBot": [
+     6.63,
+     0,
+     -3.24
+    ],
+    "landL": [
+     8.92,
+     3.32,
+     -1.75
+    ],
+    "landR": [
+     8.92,
+     -3.32,
+     -1.75
+    ],
+    "taxi": [
+     23.96,
+     0,
+     -3.14
+    ],
+    "logo": [
+     -18.84,
+     0,
+     2.55
+    ]
+   },
+   "cabin": [
+    -12.56,
+    21.35,
+    0.96,
+    0.27,
+    1.75
+   ],
+   "fuselageRadius": 3.19,
+   "fuselageHalfWidth": 2.92,
+   "icaoTypes": [
+    "B789",
+    "B78X"
+   ],
+   "triangles": 9472,
+   "bytes": 462428,
+   "materials": [
+    "Material.004",
+    "material11",
+    "Material.007",
+    "material07",
+    "material_0",
+    "material04",
+    "material00",
+    "Material.006",
+    "material01",
+    "Material.008",
+    "material02"
+   ],
+   "textures": [
+    "image/webp 256x128"
+   ],
+   "title": "Boeing 787-9",
+   "author": "Nobilis 2",
+   "authorUrl": "https://sketchfab.com/nobilishornet2",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "Sketchfab original, optimised copy mirrored in bilawalsidhu/gods-eye-view (GitHub, commit 880a672)",
+   "url": "https://sketchfab.com/3d-models/boeing-787-9-b6711e2e698e4e469675c1154a50b7a3",
+   "mirror": "https://github.com/bilawalsidhu/gods-eye-view/tree/880a672b5e16ad3e41d318801d3a5203f9201923/public/models",
+   "importScale": 1,
+   "sourceForwardAxis": "-X"
+  },
+  "heavy": {
+   "file": "models/web/heavy.glb",
+   "category": "heavy",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 5.32,
+   "length": 72.72,
+   "span": 79.14,
+   "height": 21.92,
+   "radius": 54.84,
+   "radiusFromOrigin": 43.12,
+   "lights": {
+    "navL": [
+     -12.26,
+     39.57,
+     -0.06
+    ],
+    "navR": [
+     -12.26,
+     -39.57,
+     -0.06
+    ],
+    "tail": [
+     -34.53,
+     0,
+     1.57
+    ],
+    "beaconTop": [
+     9.09,
+     0,
+     4.01
+    ],
+    "beaconBot": [
+     11.27,
+     0,
+     -4.01
+    ],
+    "landL": [
+     11.3,
+     4.91,
+     -2.18
+    ],
+    "landR": [
+     11.3,
+     -4.91,
+     -2.18
+    ],
+    "taxi": [
+     27.73,
+     0,
+     -3.91
+    ],
+    "logo": [
+     -21.82,
+     0,
+     3.17
+    ]
+   },
+   "cabin": [
+    -14.54,
+    24.72,
+    1.19,
+    0.34,
+    2.18
+   ],
+   "fuselageRadius": 3.96,
+   "fuselageHalfWidth": 4.51,
+   "icaoTypes": [
+    "A388",
+    "A124",
+    "A225"
+   ],
+   "triangles": 3338,
+   "bytes": 238600,
+   "materials": [
+    "07 - Default"
+   ],
+   "textures": [
+    "image/png 1024x1024"
+   ],
+   "hints": {
+    "livery": "single texture atlas"
+   },
+   "title": "A380 (no-logo variant)",
+   "author": "amvlab",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "amvlab/aircraft-models (GitHub)",
+   "url": "https://github.com/amvlab/aircraft-models/blob/main/models/A380_nologo.glb",
+   "importScale": 0.41,
+   "sourceForwardAxis": "+X"
+  },
+  "heavy_b744": {
+   "file": "models/web/heavy_b744.glb",
+   "category": "heavy",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 5.27,
+   "length": 70.66,
+   "span": 64.43,
+   "height": 19.11,
+   "radius": 48.76,
+   "radiusFromOrigin": 36.02,
+   "lights": {
+    "navL": [
+     -12.72,
+     32.22,
+     4.18
+    ],
+    "navR": [
+     -12.72,
+     -32.22,
+     4.18
+    ],
+    "tail": [
+     -35.33,
+     0,
+     2.22
+    ],
+    "beaconTop": [
+     1.97,
+     0,
+     5.32
+    ],
+    "beaconBot": [
+     4.09,
+     0,
+     -5.32
+    ],
+    "landL": [
+     -0.4,
+     4.09,
+     -2.9
+    ],
+    "landR": [
+     -0.4,
+     -4.09,
+     -2.9
+    ],
+    "taxi": [
+     20.59,
+     0,
+     -4.67
+    ],
+    "logo": [
+     -21.2,
+     0,
+     4.22
+    ]
+   },
+   "cabin": [
+    -14.13,
+    24.02,
+    1.58,
+    0.45,
+    2.9
+   ],
+   "fuselageRadius": 5.27,
+   "fuselageHalfWidth": 3.69,
+   "icaoTypes": [
+    "B741",
+    "B742",
+    "B743",
+    "B744",
+    "B748",
+    "B74S",
+    "B74R"
+   ],
+   "triangles": 4364,
+   "bytes": 242276,
+   "materials": [
+    "#f4f3ee",
+    "#253e76",
+    "#233747",
+    "#69727a",
+    "#252a2e",
+    "#212327"
+   ],
+   "textures": [],
+   "hints": {
+    "bodyMaterial": "#f4f3ee",
+    "tailAccentMaterial": "#253e76",
+    "windowsMaterial": "#233747"
+   },
+   "title": "B744",
+   "author": "Zuujis",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "zuujis-cc0/free-game-assets (GitHub release v1.0.0)",
+   "url": "https://github.com/zuujis-cc0/free-game-assets/releases/download/v1.0.0/b744.glb",
+   "importScale": 1,
+   "sourceForwardAxis": "-Z"
+  },
+  "regional": {
+   "file": "models/web/regional.glb",
+   "category": "regional",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 2.29,
+   "length": 31.7,
+   "span": 29.91,
+   "height": 9.94,
+   "radius": 22.35,
+   "radiusFromOrigin": 17.6,
+   "lights": {
+    "navL": [
+     -4.65,
+     14.96,
+     0.68
+    ],
+    "navR": [
+     -4.65,
+     -14.96,
+     0.68
+    ],
+    "tail": [
+     -15.77,
+     0,
+     1.19
+    ],
+    "beaconTop": [
+     1.5,
+     0,
+     1.75
+    ],
+    "beaconBot": [
+     2.45,
+     0,
+     -1.75
+    ],
+    "landL": [
+     2.88,
+     2.01,
+     -0.93
+    ],
+    "landR": [
+     2.88,
+     -2.01,
+     -0.93
+    ],
+    "taxi": [
+     12.15,
+     0,
+     -1.65
+    ],
+    "logo": [
+     -9.51,
+     0,
+     1.36
+    ]
+   },
+   "cabin": [
+    -6.34,
+    10.78,
+    0.51,
+    0.14,
+    0.93
+   ],
+   "fuselageRadius": 1.7,
+   "fuselageHalfWidth": 1.61,
+   "icaoTypes": [
+    "E170",
+    "E75L",
+    "E75S",
+    "E190",
+    "E195",
+    "E290",
+    "E295",
+    "CRJ1",
+    "CRJ2",
+    "CRJ7",
+    "CRJ9",
+    "CRJX",
+    "E135",
+    "E145",
+    "F70",
+    "F100",
+    "RJ85",
+    "RJ1H",
+    "SU95",
+    "A148"
+   ],
+   "triangles": 2670,
+   "bytes": 174356,
+   "materials": [
+    "07 - Default"
+   ],
+   "textures": [
+    "image/png 1024x1024"
+   ],
+   "hints": {
+    "livery": "single texture atlas",
+    "note": "stand-in: no openly licensed CRJ/E-Jet found"
+   },
+   "title": "B737 (no-logo variant), scaled to E175 size as a regional-jet stand-in",
+   "author": "amvlab",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "amvlab/aircraft-models (GitHub)",
+   "url": "https://github.com/amvlab/aircraft-models/blob/main/models/B737_nologo.glb",
+   "importScale": 0.84,
+   "sourceForwardAxis": "+X"
+  },
+  "bizjet": {
+   "file": "models/web/bizjet.glb",
+   "category": "bizjet",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 1.87,
+   "length": 15.8,
+   "span": 14.92,
+   "height": 5.73,
+   "radius": 11.24,
+   "radiusFromOrigin": 9.09,
+   "lights": {
+    "navL": [
+     -3.3,
+     7.46,
+     0.23
+    ],
+    "navR": [
+     -3.35,
+     -7.46,
+     0.26
+    ],
+    "tail": [
+     -7,
+     0,
+     0.47
+    ],
+    "beaconTop": [
+     -1.65,
+     0,
+     1.62
+    ],
+    "beaconBot": [
+     -1.15,
+     0,
+     -1.32
+    ],
+    "landL": [
+     0.68,
+     1.29,
+     -0.7
+    ],
+    "landR": [
+     0.68,
+     -1.29,
+     -0.7
+    ],
+    "taxi": [
+     5.39,
+     0,
+     -1.22
+    ],
+    "logo": [
+     -4.74,
+     0,
+     1.02
+    ]
+   },
+   "cabin": [
+    -3.16,
+    5.37,
+    0.38,
+    0.13,
+    0.7
+   ],
+   "fuselageRadius": 1.27,
+   "fuselageHalfWidth": 0.89,
+   "icaoTypes": [
+    "C500",
+    "C501",
+    "C510",
+    "C525",
+    "C25A",
+    "C25B",
+    "C25C",
+    "C550",
+    "C560",
+    "C56X",
+    "C650",
+    "C680",
+    "C68A",
+    "C700",
+    "C750",
+    "E50P",
+    "E55P",
+    "PRM1",
+    "HDJT"
+   ],
+   "triangles": 20131,
+   "bytes": 562388,
+   "materials": [
+    "Material.001"
+   ],
+   "textures": [
+    "image/webp 256x256"
+   ],
+   "title": "1990 Cessna Citation, Texture Detailed, Exterior",
+   "author": "BlenderCommunityHead",
+   "authorUrl": "https://sketchfab.com/maximgad",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "Sketchfab original, optimised copy mirrored in bilawalsidhu/gods-eye-view (GitHub, commit 880a672)",
+   "url": "https://sketchfab.com/3d-models/1990-cessna-citation-texture-detailed-exterior-a78839624fe64900a8352cb23462350a",
+   "mirror": "https://github.com/bilawalsidhu/gods-eye-view/tree/880a672b5e16ad3e41d318801d3a5203f9201923/public/models",
+   "importScale": 1,
+   "sourceForwardAxis": "-X"
+  },
+  "bizjet_lj45": {
+   "file": "models/web/bizjet_lj45.glb",
+   "category": "bizjet",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 1.04,
+   "length": 17.68,
+   "span": 14.56,
+   "height": 5.39,
+   "radius": 11.76,
+   "radiusFromOrigin": 9.71,
+   "lights": {
+    "navL": [
+     -1.41,
+     7.28,
+     1.04
+    ],
+    "navR": [
+     -1.41,
+     -7.28,
+     1.04
+    ],
+    "tail": [
+     -8.84,
+     0,
+     1.19
+    ],
+    "beaconTop": [
+     -3.7,
+     0,
+     1.09
+    ],
+    "beaconBot": [
+     -3.17,
+     0,
+     -1.09
+    ],
+    "landL": [
+     -3.56,
+     1.13,
+     -0.57
+    ],
+    "landR": [
+     -3.56,
+     -1.13,
+     -0.57
+    ],
+    "taxi": [
+     5.32,
+     0,
+     -0.44
+    ],
+    "logo": [
+     -5.3,
+     0,
+     0.83
+    ]
+   },
+   "cabin": [
+    -3.54,
+    6.01,
+    0.31,
+    0.13,
+    0.57
+   ],
+   "fuselageRadius": 1.04,
+   "fuselageHalfWidth": 0.73,
+   "icaoTypes": [
+    "LJ35",
+    "LJ40",
+    "LJ45",
+    "LJ55",
+    "LJ60",
+    "LJ75",
+    "H25B",
+    "H25C",
+    "CL30",
+    "CL35",
+    "G150",
+    "G280",
+    "FA10",
+    "FA20",
+    "ASTR"
+   ],
+   "triangles": 1828,
+   "bytes": 112076,
+   "materials": [
+    "#f2eee4",
+    "#772f37",
+    "#233747",
+    "#69727a",
+    "#252a2e",
+    "#212327"
+   ],
+   "textures": [],
+   "hints": {
+    "bodyMaterial": "#f2eee4",
+    "tailAccentMaterial": "#772f37",
+    "windowsMaterial": "#233747"
+   },
+   "title": "LJ45",
+   "author": "Zuujis",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "zuujis-cc0/free-game-assets (GitHub release v1.0.0)",
+   "url": "https://github.com/zuujis-cc0/free-game-assets/releases/download/v1.0.0/lj45.glb",
+   "importScale": 1,
+   "sourceForwardAxis": "-Z"
+  },
+  "bizjet_g650": {
+   "file": "models/web/bizjet_g650.glb",
+   "category": "bizjet",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 1.82,
+   "length": 30.41,
+   "span": 30.46,
+   "height": 8.06,
+   "radius": 21.89,
+   "radiusFromOrigin": 16.83,
+   "lights": {
+    "navL": [
+     -4.87,
+     15.23,
+     3.2
+    ],
+    "navR": [
+     -4.87,
+     -15.23,
+     3.2
+    ],
+    "tail": [
+     -15.2,
+     0,
+     2.07
+    ],
+    "beaconTop": [
+     -0.76,
+     0,
+     1.87
+    ],
+    "beaconBot": [
+     0.15,
+     0,
+     -1.87
+    ],
+    "landL": [
+     -5.37,
+     1.67,
+     -1
+    ],
+    "landR": [
+     -5.37,
+     -1.67,
+     -1
+    ],
+    "taxi": [
+     9.08,
+     0,
+     -1.22
+    ],
+    "logo": [
+     -9.12,
+     0,
+     1.46
+    ]
+   },
+   "cabin": [
+    -6.08,
+    10.34,
+    0.55,
+    0.15,
+    1
+   ],
+   "fuselageRadius": 1.82,
+   "fuselageHalfWidth": 1.27,
+   "icaoTypes": [
+    "GLF4",
+    "GLF5",
+    "GLF6",
+    "GA5C",
+    "GA6C",
+    "GL5T",
+    "GL7T",
+    "GLEX",
+    "GLXS",
+    "CL60",
+    "F900",
+    "FA7X",
+    "FA8X",
+    "F2TH",
+    "BBJ1",
+    "BBJ2"
+   ],
+   "triangles": 1932,
+   "bytes": 120492,
+   "materials": [
+    "#edefef",
+    "#2e5753",
+    "#233747",
+    "#69727a",
+    "#252a2e",
+    "#212327"
+   ],
+   "textures": [],
+   "hints": {
+    "bodyMaterial": "#edefef",
+    "tailAccentMaterial": "#2e5753",
+    "windowsMaterial": "#233747"
+   },
+   "title": "G650",
+   "author": "Zuujis",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "zuujis-cc0/free-game-assets (GitHub release v1.0.0)",
+   "url": "https://github.com/zuujis-cc0/free-game-assets/releases/download/v1.0.0/g650.glb",
+   "importScale": 1,
+   "sourceForwardAxis": "-Z"
+  },
+  "turboprop": {
+   "file": "models/web/turboprop.glb",
+   "category": "turboprop",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 2.05,
+   "length": 27.17,
+   "span": 26.84,
+   "height": 7.61,
+   "radius": 19.47,
+   "radiusFromOrigin": 14.64,
+   "lights": {
+    "navL": [
+     1.54,
+     13.42,
+     1.4
+    ],
+    "navR": [
+     1.54,
+     -13.42,
+     1.4
+    ],
+    "tail": [
+     -13.53,
+     0,
+     0.86
+    ],
+    "beaconTop": [
+     4.13,
+     0,
+     1.36
+    ],
+    "beaconBot": [
+     4.94,
+     0,
+     -1.36
+    ],
+    "landL": [
+     4.13,
+     1.8,
+     -0.72
+    ],
+    "landR": [
+     4.13,
+     -1.8,
+     -0.72
+    ],
+    "taxi": [
+     12.2,
+     0,
+     -1.26
+    ],
+    "logo": [
+     -8.15,
+     0,
+     1.05
+    ]
+   },
+   "cabin": [
+    -5.43,
+    9.24,
+    0.39,
+    0.13,
+    0.72
+   ],
+   "fuselageRadius": 1.31,
+   "fuselageHalfWidth": 1.4,
+   "icaoTypes": [
+    "AT43",
+    "AT45",
+    "AT46",
+    "AT72",
+    "AT73",
+    "AT75",
+    "AT76",
+    "DH8A",
+    "DH8B",
+    "DH8C",
+    "DH8D",
+    "SF34",
+    "SB20",
+    "D328",
+    "JS41",
+    "F50",
+    "E120",
+    "AN24",
+    "AN26",
+    "C130",
+    "C30J",
+    "A400"
+   ],
+   "triangles": 8946,
+   "bytes": 238232,
+   "materials": [
+    "Cube.030__0",
+    "Body_Wings",
+    "Jendela",
+    "Silver",
+    "Wings",
+    "Engines_Wing",
+    "Black",
+    "Body_White",
+    "Roda",
+    "Yellow"
+   ],
+   "textures": [],
+   "hints": {
+    "windowsMaterial": "Jendela",
+    "engineMaterial": "Engines_Wing"
+   },
+   "title": "ATR 72 - 600",
+   "author": "Sofyan Kurniawan (Oyan3D)",
+   "authorUrl": "https://sketchfab.com/sofyankurniawan",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "Sketchfab original, optimised copy mirrored in bilawalsidhu/gods-eye-view (GitHub, commit 880a672)",
+   "url": "https://sketchfab.com/3d-models/atr-72-600-1e1a7186f7444d288675262fcee44744",
+   "mirror": "https://github.com/bilawalsidhu/gods-eye-view/tree/880a672b5e16ad3e41d318801d3a5203f9201923/public/models",
+   "importScale": 1,
+   "sourceForwardAxis": "-X"
+  },
+  "light": {
+   "file": "models/web/light.glb",
+   "category": "light",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 1.27,
+   "length": 8.28,
+   "span": 11.05,
+   "height": 2.73,
+   "radius": 7.04,
+   "radiusFromOrigin": 5.86,
+   "lights": {
+    "navL": [
+     1.96,
+     5.53,
+     0.78
+    ],
+    "navR": [
+     1.95,
+     -5.53,
+     0.78
+    ],
+    "tail": [
+     -4,
+     0,
+     0.92
+    ],
+    "beaconTop": [
+     1.31,
+     0,
+     0.79
+    ],
+    "beaconBot": [
+     1.81,
+     0,
+     -0.79
+    ],
+    "landL": [
+     1.54,
+     0.96,
+     -0.41
+    ],
+    "landR": [
+     1.54,
+     -0.96,
+     -0.41
+    ],
+    "taxi": [
+     3.52,
+     0,
+     -0.67
+    ],
+    "logo": [
+     -2.48,
+     0,
+     0.59
+    ]
+   },
+   "cabin": [
+    0,
+    0,
+    0,
+    0,
+    99
+   ],
+   "fuselageRadius": 0.74,
+   "fuselageHalfWidth": 0.56,
+   "icaoTypes": [
+    "C150",
+    "C152",
+    "C162",
+    "C170",
+    "C172",
+    "C177",
+    "C182",
+    "C206",
+    "C210",
+    "P28A",
+    "P28B",
+    "P28R",
+    "PA24",
+    "PA32",
+    "SR20",
+    "SR22",
+    "DA40",
+    "DA42",
+    "BE33",
+    "BE35",
+    "BE36",
+    "M20P",
+    "M20T"
+   ],
+   "triangles": 14240,
+   "bytes": 526328,
+   "materials": [
+    "material",
+    "material_1"
+   ],
+   "textures": [
+    "image/webp 256x256",
+    "image/webp 256x256",
+    "image/webp 256x256",
+    "image/webp 256x256",
+    "image/webp 256x256",
+    "image/webp 256x256"
+   ],
+   "title": "Cessna 172",
+   "author": "Nobilis the Palaeovespa (nobilishornet)",
+   "authorUrl": "https://sketchfab.com/nobilishornet",
+   "license": "CC-BY-4.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+   "source": "Sketchfab original, optimised copy mirrored in bilawalsidhu/gods-eye-view (GitHub, commit 880a672)",
+   "url": "https://sketchfab.com/3d-models/cessna-172-64cddaee5aff470682659a8c08525046",
+   "mirror": "https://github.com/bilawalsidhu/gods-eye-view/tree/880a672b5e16ad3e41d318801d3a5203f9201923/public/models",
+   "importScale": 1,
+   "sourceForwardAxis": "-X"
+  },
+  "light_c208": {
+   "file": "models/web/light_c208.glb",
+   "category": "light",
+   "primary": false,
+   "paintable": false,
+   "groundOffset": 2.25,
+   "length": 12.67,
+   "span": 15.88,
+   "height": 5.09,
+   "radius": 10.47,
+   "radiusFromOrigin": 8.2,
+   "lights": {
+    "navL": [
+     1.88,
+     7.94,
+     1.16
+    ],
+    "navR": [
+     1.88,
+     -7.94,
+     1.16
+    ],
+    "tail": [
+     -6.34,
+     0,
+     0.29
+    ],
+    "beaconTop": [
+     0.69,
+     0,
+     1.13
+    ],
+    "beaconBot": [
+     1.19,
+     0,
+     -1.08
+    ],
+    "landL": [
+     0.42,
+     1.27,
+     -0.57
+    ],
+    "landR": [
+     0.42,
+     -1.27,
+     -0.57
+    ],
+    "taxi": [
+     4.86,
+     0,
+     -0.98
+    ],
+    "logo": [
+     -3.8,
+     0,
+     0.82
+    ]
+   },
+   "cabin": [
+    0,
+    0,
+    0,
+    0,
+    99
+   ],
+   "fuselageRadius": 1.03,
+   "fuselageHalfWidth": 0.87,
+   "icaoTypes": [
+    "C208",
+    "PC6T",
+    "PC12",
+    "TBM7",
+    "TBM8",
+    "TBM9",
+    "KODI",
+    "BE20",
+    "BE9L",
+    "BE99",
+    "DHC6",
+    "P46T"
+   ],
+   "triangles": 3292,
+   "bytes": 201680,
+   "materials": [
+    "#f0e8da",
+    "#a8432d",
+    "#233747",
+    "#69727a",
+    "#212327",
+    "#252a2e",
+    "#e9ba51"
+   ],
+   "textures": [],
+   "hints": {
+    "bodyMaterial": "#f0e8da",
+    "tailAccentMaterial": "#a8432d",
+    "windowsMaterial": "#233747"
+   },
+   "title": "C208B",
+   "author": "Zuujis",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "zuujis-cc0/free-game-assets (GitHub release v1.0.0)",
+   "url": "https://github.com/zuujis-cc0/free-game-assets/releases/download/v1.0.0/c208b.glb",
+   "importScale": 1,
+   "sourceForwardAxis": "-Z"
+  },
+  "heli_cc0": {
+   "file": "models/web/heli_cc0.glb",
+   "category": "heli",
+   "primary": true,
+   "paintable": false,
+   "groundOffset": 1.71,
+   "length": 12.1,
+   "span": 9.19,
+   "height": 3.62,
+   "radius": 7.81,
+   "radiusFromOrigin": 6.71,
+   "lights": {
+    "navL": [
+     2.42,
+     1.12,
+     0
+    ],
+    "navR": [
+     2.42,
+     -1.12,
+     0
+    ],
+    "tail": [
+     -5.49,
+     0,
+     -0.54
+    ],
+    "beaconTop": [
+     2.42,
+     0,
+     1.15
+    ],
+    "beaconBot": [
+     2.92,
+     0,
+     -1.15
+    ],
+    "landL": [
+     5.07,
+     1.17,
+     -1
+    ],
+    "landR": [
+     5.07,
+     -1.17,
+     -1
+    ],
+    "taxi": [
+     4.77,
+     0,
+     -1.05
+    ],
+    "logo": [
+     -3.63,
+     0,
+     0.88
+    ]
+   },
+   "cabin": [
+    0,
+    0,
+    0,
+    0,
+    99
+   ],
+   "fuselageRadius": 1.1,
+   "fuselageHalfWidth": 0.77,
+   "icaoTypes": [],
+   "triangles": 1094,
+   "bytes": 59336,
+   "materials": [
+    "Material.001",
+    "Material.003",
+    "Material.004",
+    "Material.002"
+   ],
+   "textures": [],
+   "hints": {
+    "note": "low-poly CC0 alternative to the primary heli (whose Sketchfab original page is no longer online)"
+   },
+   "title": "Helicopter",
+   "author": "kazuma",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Poly Pizza",
+   "url": "https://poly.pizza/m/EQJ2MECUbx",
+   "importScale": 2.61,
+   "sourceForwardAxis": "+Z"
+  }
+ },
+ "props": {
+  "follow_me": {
+   "file": "models/web/props/follow_me.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 4.6,
+   "span": 1.95,
+   "height": 2.51,
+   "radius": 2.8,
+   "radiusFromOrigin": 2.62,
+   "triangles": 2072,
+   "bytes": 91164,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "taxi (used as follow-me car)",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 1.67,
+   "widthScale": 0.78,
+   "sourceForwardAxis": "+Z"
+  },
+  "catering_truck": {
+   "file": "models/web/props/catering_truck.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 7.2,
+   "span": 2.4,
+   "height": 3.66,
+   "radius": 4.21,
+   "radiusFromOrigin": 5.07,
+   "triangles": 2476,
+   "bytes": 113516,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "delivery (box truck, used as catering truck)",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 2.22,
+   "widthScale": 0.72,
+   "sourceForwardAxis": "+Z"
+  },
+  "fire_truck": {
+   "file": "models/web/props/fire_truck.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 10.5,
+   "span": 2.6,
+   "height": 5.25,
+   "radius": 6.01,
+   "radiusFromOrigin": 7.2,
+   "triangles": 2767,
+   "bytes": 129208,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "firetruck (ARFF)",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 3.09,
+   "widthScale": 0.56,
+   "sourceForwardAxis": "+Z"
+  },
+  "ambulance": {
+   "file": "models/web/props/ambulance.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 6.2,
+   "span": 2.3,
+   "height": 3.43,
+   "radius": 3.73,
+   "radiusFromOrigin": 4.4,
+   "triangles": 2804,
+   "bytes": 128664,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "ambulance",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 1.91,
+   "widthScale": 0.8,
+   "sourceForwardAxis": "+Z"
+  },
+  "police": {
+   "file": "models/web/props/police.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 4.9,
+   "span": 1.95,
+   "height": 2.05,
+   "radius": 2.83,
+   "radiusFromOrigin": 2.75,
+   "triangles": 2304,
+   "bytes": 102224,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "police",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 1.58,
+   "widthScale": 0.82,
+   "sourceForwardAxis": "+Z"
+  },
+  "service_van": {
+   "file": "models/web/props/service_van.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 5,
+   "span": 2.1,
+   "height": 2.45,
+   "radius": 2.98,
+   "radiusFromOrigin": 3.19,
+   "triangles": 2082,
+   "bytes": 91128,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "van",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 1.82,
+   "widthScale": 0.77,
+   "sourceForwardAxis": "+Z"
+  },
+  "pickup": {
+   "file": "models/web/props/pickup.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 5.3,
+   "span": 2.05,
+   "height": 2.34,
+   "radius": 3.07,
+   "radiusFromOrigin": 3.01,
+   "triangles": 2082,
+   "bytes": 91080,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "truck (pickup)",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 1.8,
+   "widthScale": 0.76,
+   "sourceForwardAxis": "+Z"
+  },
+  "cone": {
+   "file": "models/web/props/cone.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 0.55,
+   "span": 0.55,
+   "height": 0.68,
+   "radius": 0.52,
+   "radiusFromOrigin": 0.69,
+   "triangles": 172,
+   "bytes": 20668,
+   "materials": [
+    "colormap"
+   ],
+   "textures": [
+    "image/png 512x512"
+   ],
+   "title": "cone",
+   "author": "Kenney (www.kenney.nl)",
+   "license": "CC0-1.0",
+   "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "source": "Kenney Car Kit 3.1 (kenney.nl)",
+   "url": "https://kenney.nl/assets/car-kit",
+   "importScale": 1.15,
+   "sourceForwardAxis": "+Z"
+  },
+  "apron_bus": {
+   "file": "models/web/props/apron_bus.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 13.5,
+   "span": 3,
+   "height": 4.18,
+   "radius": 7.22,
+   "radiusFromOrigin": 7.62,
+   "triangles": 2226,
+   "bytes": 45812,
+   "materials": [
+    "Mat"
+   ],
+   "textures": [
+    "image/png 256x256"
+   ],
+   "title": "Bus",
+   "author": "Poly by Google",
+   "license": "CC-BY-3.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+   "source": "Poly Pizza",
+   "url": "https://poly.pizza/m/4CPpvEmrMoF",
+   "importScale": 0.09,
+   "widthScale": 0.7,
+   "sourceForwardAxis": "+Z"
+  },
+  "fuel_truck": {
+   "file": "models/web/props/fuel_truck.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 9.5,
+   "span": 2.55,
+   "height": 4.13,
+   "radius": 5.33,
+   "radiusFromOrigin": 5.87,
+   "triangles": 780,
+   "bytes": 45316,
+   "materials": [
+    "Material.001",
+    "Material.007",
+    "Material.002",
+    "Material.004",
+    "Material.003",
+    "Material.006",
+    "Material"
+   ],
+   "textures": [],
+   "title": "Truck Tank",
+   "author": "KolosStudios",
+   "license": "CC-BY-3.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+   "source": "Poly Pizza",
+   "url": "https://poly.pizza/m/64ayx6pW3O",
+   "importScale": 0.87,
+   "widthScale": 0.66,
+   "sourceForwardAxis": "-X"
+  },
+  "baggage_tractor": {
+   "file": "models/web/props/baggage_tractor.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 2.9,
+   "span": 1.5,
+   "height": 2.23,
+   "radius": 1.98,
+   "radiusFromOrigin": 2.5,
+   "triangles": 1750,
+   "bytes": 99024,
+   "materials": [
+    "mat21",
+    "mat17",
+    "mat22",
+    "mat16",
+    "mat12",
+    "mat15",
+    "mat9",
+    "mat18"
+   ],
+   "textures": [],
+   "title": "Golf cart",
+   "author": "Eric Wilson",
+   "license": "CC-BY-3.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+   "source": "Poly Pizza",
+   "url": "https://poly.pizza/m/cHsYy--qKC0",
+   "importScale": 1.18,
+   "widthScale": 0.79,
+   "sourceForwardAxis": "-X"
+  },
+  "forklift": {
+   "file": "models/web/props/forklift.glb",
+   "paintable": false,
+   "groundOffset": 0,
+   "length": 3.3,
+   "span": 1.21,
+   "height": 2.03,
+   "radius": 2.03,
+   "radiusFromOrigin": 2.2,
+   "triangles": 1590,
+   "bytes": 135988,
+   "materials": [
+    "Material.002",
+    "Material.003",
+    "Material.014",
+    "Material.006"
+   ],
+   "textures": [],
+   "title": "Forklift",
+   "author": "KolosStudios",
+   "license": "CC-BY-3.0",
+   "licenseUrl": "https://creativecommons.org/licenses/by/3.0/",
+   "source": "Poly Pizza",
+   "url": "https://poly.pizza/m/DTQBuenKJY",
+   "importScale": 1.43,
+   "sourceForwardAxis": "+Z"
+  }
+ }
+}
