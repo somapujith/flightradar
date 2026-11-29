@@ -15,6 +15,7 @@ const MODEL_RANGE_OUT2 = (MODEL_RANGE * 1.1) ** 2;
 // on-screen size (px) of a category-1.0 icon: 64px sprite * 0.5 scale, art spans ~58/64 of it
 const ICON_PX = 29;
 const FADE_MS = 650; // icon -> model cross-fade
+const TOPBAR_PX = 70; // HUD top bar height
 const LABEL_NEAR = 400; // parked aircraft closer than this (m) still get a label
 
 const ALT_STOPS = [
@@ -100,9 +101,49 @@ export class AircraftLayer {
     this._p = new Cartesian3();
     this._v = new Cartesian3();
     this._n = new Cartesian3();
+    this._sc = new Cesium.Cartesian2();
+    this.web = null;
+    this.webBroken = new Set();
+    this.loadWebManifest();
   }
 
   // ------------------------------------------------------------------ models
+  /** Optional openly licensed web models (public/models/web/manifest.json). Procedural fleet stays the fallback. */
+  async loadWebManifest() {
+    try {
+      const r = await fetch("/models/web/manifest.json");
+      if (!r.ok) return;
+      const man = await r.json();
+      const primary = {};
+      for (const [name, a] of Object.entries(man.aircraft || {})) {
+        if (!a?.file || !a.radius || !a.groundOffset) continue;
+        const cat = a.category || name;
+        const base = this.fleet[cat] || this.fleet.narrow;
+        // registered on the shared fleet table so the camera finds groundOffset/length too
+        this.fleet[`web:${name}`] = {
+          ...a, web: true, glb: `/${a.file.replace(/^\//, "")}`,
+          lights: a.lights || base.lights, cabin: a.cabin || [0, 0, 0, 0, 99],
+        };
+        if (a.primary || !primary[cat]) primary[cat] = name;
+      }
+      // manifest's category -> primary model key wins over the per-model "primary" flag
+      for (const [cat, name] of Object.entries(man.categories || {})) if (this.fleet[`web:${name}`]) primary[cat] = name;
+      this.web = { typeToModel: man.typeToModel || {}, primary };
+      this.addCreditsUi(man);
+    } catch { /* no web models: procedural only */ }
+  }
+
+  modelKeyFor(ac) {
+    const cat = CATEGORY_INFO[ac.category]?.model || "narrow";
+    const W = this.web;
+    if (W) {
+      for (const name of [W.typeToModel[ac.meta?.type], W.primary[cat]]) {
+        if (name && this.fleet[`web:${name}`] && !this.webBroken.has(name)) return `web:${name}`;
+      }
+    }
+    return cat;
+  }
+
   acquireModel(type) {
     const free = (this.free[type] ||= []);
     if (free.length) return free.pop();
@@ -114,7 +155,14 @@ export class AircraftLayer {
     this.creating[type] = (this.creating[type] || 0) + 1;
     this.total[type] = (this.total[type] || 0) + 1;
     const meta = this.fleet[type];
-    const shader = new Cesium.CustomShader({
+    const fail = e => {
+      console.error("model load failed", type, e);
+      this.creating[type]--;
+      this.total[type]--;
+      if (meta.web) this.webBroken.add(type.slice(4)); // fall back to the procedural model
+    };
+    // procedural models are painted by part id; web models keep their own materials
+    const shader = meta.web ? null : new Cesium.CustomShader({
       uniforms: {
         u_tail: { type: Cesium.UniformType.VEC3, value: new Cartesian3(0.8, 0.1, 0.1) },
         u_accent: { type: Cesium.UniformType.VEC3, value: new Cartesian3(0.5, 0.5, 0.5) },
@@ -128,22 +176,66 @@ export class AircraftLayer {
     });
     try {
       const m = await Cesium.Model.fromGltfAsync({
-        url: `/models/${type}.glb`, customShader: shader, show: false, minimumPixelSize: 0,
+        url: meta.glb || `/models/${type}.glb`, show: false, minimumPixelSize: 0,
+        ...(shader ? { customShader: shader } : {}),
         shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false,
       });
-      m._shader = shader;
+      // add-ons call m._shader.setUniform(...) on pooled models: web models get a no-op stub
+      m._shader = shader || { setUniform() {} };
+      m._paintable = !!shader;
       m._type = type;
       this.scene.primitives.add(m);
+      m.errorEvent.addEventListener(err => {
+        if (m._ready) return;
+        this.scene.primitives.remove(m);
+        fail(err);
+      });
       m.readyEvent.addEventListener(() => {
+        m._ready = true;
         m.activeAnimations.addAll({ loop: Cesium.ModelAnimationLoop.REPEAT });
         m._gear = m.getNode("gear");
         this.creating[type]--;
         (this.free[type] ||= []).push(m);
       });
     } catch (e) {
-      console.error("model load failed", type, e);
-      this.creating[type]--;
+      fail(e);
     }
+  }
+
+  /** CC BY needs visible attribution: a small fixed "3D models: credits" link + panel. */
+  addCreditsUi(man) {
+    if (typeof document === "undefined" || document.getElementById("model-credits")) return;
+    const esc = v => String(v ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const href = u => (/^https?:\/\//.test(u || "") ? esc(u) : "");
+    const rows = Object.entries(man.aircraft || {}).map(([key, a]) => {
+      const t = href(a.url) ? `<a href="${href(a.url)}" target="_blank" rel="noopener">${esc(a.title || key)}</a>` : esc(a.title || key);
+      const au = href(a.authorUrl) ? `<a href="${href(a.authorUrl)}" target="_blank" rel="noopener">${esc(a.author)}</a>` : esc(a.author || "unknown");
+      const lic = href(a.licenseUrl) ? `<a href="${href(a.licenseUrl)}" target="_blank" rel="noopener">${esc(a.license)}</a>` : esc(a.license || "");
+      return `<li><b>${t}</b> by ${au} · ${lic}${a.source ? `<br><small>${esc(a.source)}</small>` : ""}</li>`;
+    }).join("");
+    const root = document.createElement("div");
+    root.id = "model-credits";
+    root.innerHTML = `
+<style>
+#model-credits{position:fixed;right:96px;bottom:1px;z-index:30;font:500 10px Inter,system-ui,sans-serif;color:#cfe3ee}
+#model-credits>button{all:unset;cursor:pointer;opacity:.55;padding:2px 4px;text-decoration:underline dotted}
+#model-credits>button:hover{opacity:1}
+#model-credits .panel{display:none;position:absolute;right:0;bottom:20px;width:min(380px,calc(100vw - 32px));max-height:min(60vh,460px);overflow:auto;
+  background:rgba(8,14,22,.94);border:1px solid rgba(94,231,255,.25);border-radius:10px;padding:10px 14px;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+#model-credits.open .panel{display:block}
+#model-credits h4{margin:0 0 6px;font-size:12px;color:#5ee7ff;display:flex;justify-content:space-between}
+#model-credits h4 button{all:unset;cursor:pointer;opacity:.7}
+#model-credits ul{margin:0;padding-left:16px;line-height:1.45}#model-credits li{margin:0 0 5px}
+#model-credits a{color:#9fdcf0}#model-credits small{opacity:.6}
+</style>
+<button type="button" aria-expanded="false">3D models: credits</button>
+<div class="panel" role="dialog" aria-label="3D model credits"><h4>3D aircraft models <button type="button" aria-label="Close">✕</button></h4>
+<ul>${rows}</ul><p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation. Procedural fallbacks © AeroScope.</p></div>`;
+    const [btn, panel] = [root.querySelector(":scope>button"), root.querySelector(".panel")];
+    const toggle = open => { root.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
+    btn.addEventListener("click", () => toggle(!root.classList.contains("open")));
+    panel.querySelector("h4 button").addEventListener("click", () => toggle(false));
+    document.body.appendChild(root);
   }
 
   releaseModel(e) {
@@ -224,14 +316,15 @@ export class AircraftLayer {
     let lightIdx = 0, models = 0;
     for (const e of want) {
       if (!e.model) {
-        const type = CATEGORY_INFO[e.ac.category]?.model || "narrow";
-        const m = this.acquireModel(type);
+        const m = this.acquireModel(this.modelKeyFor(e.ac));
         if (!m) continue;
         e.model = m;
         m.id = e.bb.id;
-        const [tail, acc] = liveryOf(e.ac.meta.al, e.ac.meta.reg || e.ac.id);
-        m._shader.setUniform("u_tail", new Cartesian3(...tail));
-        m._shader.setUniform("u_accent", new Cartesian3(...acc));
+        if (m._shader) {
+          const [tail, acc] = liveryOf(e.ac.meta.al, e.ac.meta.reg || e.ac.id);
+          m._shader.setUniform("u_tail", new Cartesian3(...tail));
+          m._shader.setUniform("u_accent", new Cartesian3(...acc));
+        }
         e.lastGear = -1;
         e.modelT = now;
       }
@@ -244,7 +337,7 @@ export class AircraftLayer {
     if (sel) {
       this.ring.show = true;
       this.ring.position = sel.pos;
-      this.ring.scale = sel.model ? 0.0 : 0.62 * (CATEGORY_INFO[sel.ac.category]?.scale || 1);
+      this.ring.scale = sel.model && sel.silOn ? 0.0 : 0.62 * (CATEGORY_INFO[sel.ac.category]?.scale || 1);
     } else this.ring.show = false;
     this.stats.icons = n;
     this.stats.models = models;
@@ -284,14 +377,21 @@ export class AircraftLayer {
     m.scale = s;
     e.s = s;
     m.show = e.ac.id !== this.hideId;
+    // Selection outline only while the model is shown near true size and reasonably large on
+    // screen: on inflated/far/tiny models (e.g. 4° tower zoom at long range) Cesium's silhouette
+    // degenerates into a cyan block, so the ring billboard marks the selection instead.
     const isSel = e.ac.id === this.selectedId;
-    if (isSel) m.silhouetteColor = SEL_COLOR;
-    m.silhouetteSize = isSel ? 2.2 : 0;
+    const onScreenPx = size * s / Math.max(1e-6, this.mpp * d);
+    e.silOn = isSel && s < 1.5 && d < 6000 && onScreenPx > 28;
+    if (e.silOn) m.silhouetteColor = SEL_COLOR;
+    m.silhouetteSize = e.silOn ? 2.2 : 0;
     // inflated (distant) models don't need to cast shadows; hysteresis avoids toggling
     if (s > 1.6 && m.shadows !== Cesium.ShadowMode.DISABLED) m.shadows = Cesium.ShadowMode.DISABLED;
     else if (s < 1.25 && m.shadows !== Cesium.ShadowMode.ENABLED) m.shadows = Cesium.ShadowMode.ENABLED;
-    m._shader.setUniform("u_night", this.night);
-    m._shader.setUniform("u_logo", e.lights?.logo ? this.night : 0);
+    if (m._shader) {
+      m._shader.setUniform("u_night", this.night);
+      m._shader.setUniform("u_logo", e.lights?.logo ? this.night : 0);
+    }
     if (m._gear && e.lastGear !== e.gear) { m._gear.show = !!e.gear; e.lastGear = e.gear; }
     // cross-fade: the icon fades out over the freshly shown model
     const f = clamp((now - (e.modelT ?? 0)) / FADE_MS, 0, 1);
@@ -405,14 +505,27 @@ export class AircraftLayer {
         });
         e.labelT = 0;
       }
-      e.label.position = e.pos;
-      // keep the label from being swallowed by its own 3D model (anchored at the wheels); the
-      // selected aircraft's label is never depth-tested
+      // Anchor on top of the 3D model (not at its wheels) and nudge it a little toward the camera so
+      // its own model doesn't swallow it, while other aircraft/buildings in front still occlude it.
+      // Only the selected aircraft's label ignores depth.
       const isSel = e.ac.id === this.selectedId;
-      const lift = e.model ? -Math.min(this.fleet[e.model._type].radius * (e.s || 1), 2000) : 0;
-      if (e.labelLift !== lift) { e.labelLift = lift; scratchLabelEye.z = lift; e.label.eyeOffset = scratchLabelEye; }
+      let lift = 0, pull = 0;
+      if (e.model) {
+        const mm = this.fleet[e.model._type], s = e.s || 1;
+        lift = mm.groundOffset * 1.9 * s;
+        pull = -Math.min(mm.radius * s * 0.3, 400);
+      }
+      if (lift) {
+        Ellipsoid.WGS84.geodeticSurfaceNormal(e.pos, scratchUp);
+        e.label.position = Cartesian3.add(e.pos, Cartesian3.multiplyByScalar(scratchUp, lift, scratchUp), scratchUp);
+      } else e.label.position = e.pos;
+      if (e.labelPull !== pull) { e.labelPull = pull; scratchLabelEye.z = pull; e.label.eyeOffset = scratchLabelEye; }
       const ddt = isSel ? Number.POSITIVE_INFINITY : 0;
       if (e.label.disableDepthTestDistance !== ddt) e.label.disableDepthTestDistance = ddt;
+      // the HUD top bar covers the top ~70 px: hide labels whose text would sit underneath it
+      const win = Cesium.SceneTransforms.worldToWindowCoordinates(this.scene, e.label.position, this._sc);
+      const vis = !win || win.y - 14 - 16 > TOPBAR_PX;
+      if (e.label.show !== vis) e.label.show = vis;
       if (now - e.labelT > 1000 || e.labelSel !== isSel) {
         e.labelSel = isSel;
         e.labelT = now;
@@ -466,3 +579,4 @@ const scratchColor = new Color();
 const scratchIcon = new Color();
 const scratchEye = new Cartesian3();
 const scratchLabelEye = new Cartesian3();
+const scratchUp = new Cartesian3();
