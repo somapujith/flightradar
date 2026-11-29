@@ -1,0 +1,29 @@
+/* Diorama mode: dock toggle + "museum plate" caption (dark-glass HUD style, see src/style.css) */
+.dio-btn svg { display: block; }
+.dio-btn.on { box-shadow: 0 0 0 1px rgba(255, 209, 102, 0.35), 0 0 16px rgba(255, 209, 102, 0.25); color: var(--accent2) !important; border-color: rgba(255, 209, 102, 0.55) !important; }
+.dio-btn.dio-fallback {
+  position: fixed; right: 12px; top: calc(50% + 120px); width: 38px; height: 38px; border-radius: 50%; z-index: 20;
+  border: 1px solid var(--line); background: var(--bg); backdrop-filter: blur(12px); color: var(--dim); display: grid; place-items: center;
+}
+.dio-btn.dio-fallback:hover { color: var(--accent); }
+
+.dio-plate {
+  position: absolute; left: 50%; top: 76px; transform: translate(-50%, -8px); opacity: 0; pointer-events: none;
+  min-width: 260px; max-width: min(520px, calc(100% - 32px)); text-align: center; padding: 9px 18px 10px;
+  border-radius: 14px; border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(255,255,255,0.05), rgba(255,255,255,0) 60%), var(--bg);
+  backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
+  box-shadow: 0 12px 36px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.05);
+  transition: opacity .45s ease, transform .45s cubic-bezier(.2,.8,.2,1);
+}
+.dio-plate.show { opacity: 1; transform: translate(-50%, 0); }
+.dio-plate .dio-k { font: 700 9.5px var(--mono); letter-spacing: 0.22em; color: var(--accent2); opacity: 0.9; }
+.dio-plate .dio-t { font: 700 19px var(--sans); letter-spacing: 0.01em; margin-top: 2px; color: var(--text); }
+.dio-plate .dio-s { font-size: 12px; color: var(--dim); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dio-plate .dio-st { font: 10.5px var(--mono); color: var(--dim); margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: center; gap: 7px; }
+.dio-spin { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid rgba(255, 209, 102, 0.25); border-top-color: var(--accent2); animation: dio-spin 0.9s linear infinite; display: inline-block; }
+@keyframes dio-spin { to { transform: rotate(360deg); } }
+/* the camera-mode pill shares the top-centre slot: push the plate below it */
+body.dio-on #cam-mode ~ .dio-plate { top: 116px; }
+@media (max-width: 720px) { .dio-plate { top: 70px; min-width: 0; padding: 7px 12px; } .dio-plate .dio-t { font-size: 16px; } }
+@media (prefers-reduced-motion: reduce) { .dio-plate { transition: none; } .dio-spin { animation: none; } }
