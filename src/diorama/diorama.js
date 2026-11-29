@@ -16,6 +16,7 @@ const AIRPORT_PALETTE = {
   hangarGlass: "#6a8c9a", mast: "#e2e4e6", towerRoof: "#dcdedf",
 };
 
+const AIR_FOG = 0.15; // fog "optical depth" at the camera height while the diorama is on (see clearAir)
 const FOV = 34; // narrow lens = miniature look
 const PITCH = -57;
 
@@ -41,6 +42,10 @@ export class Diorama {
     this.flyPending = false;
     this._onPre = () => { try { this.frame(); } catch (e) { if (!this._warned) { this._warned = true; console.warn("[diorama] frame", e); } } };
     this.viewer.scene.preRender.addEventListener(this._onPre);
+    // compile the post-process programs during idle time (core/prewarm.js); never fatal
+    setTimeout(() => {
+      try { window.__prewarm?.register?.("diorama-post", h => this.prewarmPost(h)); } catch (e) { console.warn("[diorama] prewarm", e); }
+    }, 0);
   }
 
   // ------------------------------------------------------------------ public
@@ -50,13 +55,11 @@ export class Diorama {
     const ap = apArg || this.pickAirport();
     if (!ap) { this.ui.toast("Fly to an airport first — the diorama builds around it"); return false; }
     if (!this.post) this.post = new DioramaPost(this.viewer);
+    this.prewarming = false; // entered while the post stages were pre-warming: take over now
     if (!this.on) {
       const scene = this.viewer.scene, sscc = scene.screenSpaceCameraController;
-      this.saved = {
-        atmo: scene.globe.showGroundAtmosphere, fog: scene.fog.enabled, maxZoom: sscc.maximumZoomDistance,
-      };
-      scene.globe.showGroundAtmosphere = false;
-      scene.fog.enabled = false;
+      this.saved = { maxZoom: sscc.maximumZoomDistance };
+      this.clearAir(true);
     }
     this.weatherClouds(false);
     this.airportPalette(true);
@@ -77,14 +80,68 @@ export class Diorama {
     this.ui.plate(null);
     this.airportPalette(false);
     const scene = this.viewer.scene;
-    if (this.saved) {
-      scene.globe.showGroundAtmosphere = this.saved.atmo;
-      scene.fog.enabled = this.saved.fog;
-      scene.screenSpaceCameraController.maximumZoomDistance = this.saved.maxZoom;
-    }
+    // the clear air stays until the painted layers are torn down (frame()): restoring it while the
+    // diorama imagery is still attached would only compile a second set of (hazy) globe variants
+    if (this.saved) scene.screenSpaceCameraController.maximumZoomDistance = this.saved.maxZoom;
     this.weatherClouds(true);
     this.fovEase = -1; // the lens widens back to 60° smoothly; the camera stays where it is
     return true;
+  }
+
+  /** Crisp, haze-free tabletop air WITHOUT toggling scene.fog.enabled / globe.showGroundAtmosphere:
+   *  each of those flips makes Cesium build new globe + model shader variants (~4 s of blocking
+   *  shader links on enter and again on exit). Instead fog stays on but invisible
+   *  (visualDensityScalar 0, no LOD penalty), and its density is raised just enough that every
+   *  tile around the diorama counts as a "fog" tile - fog tiles skip the ground-atmosphere
+   *  haze/exposure branch, so the painted map keeps its raw colours. Uniforms only: no recompiles. */
+  clearAir(on) {
+    const fog = this.viewer.scene.fog;
+    if (on) {
+      if (!this.air) this.air = { scalar: fog.visualDensityScalar, sse: fog.screenSpaceErrorFactor, density: fog.density, written: NaN };
+      this.applyAir();
+    } else if (this.air) {
+      const a = this.air;
+      if (fog.density === a.written) fog.density = a.density;
+      fog.visualDensityScalar = a.scalar;
+      fog.screenSpaceErrorFactor = a.sse;
+      this.air = null;
+    }
+  }
+
+  /** per frame (preRender, after the weather add-on's preUpdate fog writes) */
+  applyAir() {
+    const a = this.air;
+    if (!a) return;
+    const scene = this.viewer.scene, fog = scene.fog, cam = scene.camera;
+    if (fog.density !== a.written) a.density = fog.density; // someone else (weather mood) set a new base
+    // Cesium's effective density = density * heightScalar * (h / maxHeight)^-falloff * (1 - |view.up|);
+    // a tile is a fog tile when (distance * effective)^2 > 1e-3. Aim for distance*effective ~ AIR_FOG
+    // at the camera height (nearest tiles), i.e. comfortably above the threshold everywhere visible.
+    const h = Math.max(cam.positionCartographic?.height ?? 20000, 150);
+    const up = Cesium.Cartesian3.normalize(cam.positionWC, scratchA);
+    const tilt = Math.max(1 - Math.abs(Cesium.Cartesian3.dot(cam.directionWC, up)), 0.01);
+    const shape = fog.heightScalar * Math.pow(Math.max(h / fog.maxHeight, 1e-4), -Math.max(fog.heightFalloff, 0)) * tilt;
+    a.written = fog.density = Math.max(a.density, AIR_FOG / (h * shape));
+    fog.visualDensityScalar = 0;
+    fog.screenSpaceErrorFactor = 0;
+  }
+
+  /** compiles the diorama post-process programs ahead of time (window.__prewarm, see core/prewarm.js):
+   *  the stages run one invisible frame at strength 0, then are disabled; the programs stay cached */
+  async prewarmPost(h) {
+    if (this.on || this.post) return;
+    this.post = new DioramaPost(this.viewer);
+    this.post.state.strength = 0;
+    this.prewarming = true;
+    this.post.setEnabled(true);
+    try {
+      await h.frames(2);
+      await h.whenWarm(8000);
+      await h.frames(2);
+    } finally {
+      this.prewarming = false;
+      if (!this.on) this.post.setEnabled(false);
+    }
   }
 
   /** warm miniature palette for the airport scenes (airport palette API; appearance remap fallback) */
@@ -303,7 +360,8 @@ export class Diorama {
       cam.frustum.fov = Math.abs(nf - want) < 0.002 ? want : nf;
       if (cam.frustum.fov === want && this.fovEase < 0) this.fovEase = 0;
     }
-    if (!this.post) return;
+    if (this.air) this.applyAir();
+    if (!this.post || this.prewarming) return;
     // strength / hole animation
     const away = this.cur && this.on ? this.awayFactor(this.cur) : 1;
     const goal = this.target * away;
@@ -315,6 +373,7 @@ export class Diorama {
       if (this.post.main.enabled) {
         this.post.setEnabled(false);
         this.teardownCurrent(); // free the painted layers / buildings while off (bundle data stays cached)
+        this.clearAir(false);
         this.ap = null;
       }
       return;

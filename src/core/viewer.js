@@ -1,4 +1,5 @@
 import * as Cesium from "cesium";
+import { installPrewarm } from "./prewarm.js";
 
 export const MAP_STYLES = {
   satellite: () => new Cesium.UrlTemplateImageryProvider({
@@ -57,6 +58,8 @@ export function createViewer(container) {
   sm.maximumDistance = 4000;
   sm.darkness = 0.45;
   globe.shadows = Cesium.ShadowMode.RECEIVE_ONLY;
+  // async (KHR_parallel_shader_compile) shader linking, program retention and the pre-warm queue
+  try { installPrewarm(viewer); } catch (e) { console.warn("[viewer] prewarm unavailable:", e.message); }
 
   const layers = viewer.imageryLayers;
   const base = layers.get(0);

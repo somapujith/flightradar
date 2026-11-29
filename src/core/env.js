@@ -32,6 +32,12 @@ export class Environment {
     viewer.scene.light = this.sun;
     viewer.clock.shouldAnimate = false;
     this.shadowsWanted = true;
+    // shadow look as configured in viewer.js; update() fades it instead of toggling the map
+    const sm = viewer.scene.shadowMap;
+    this.shadowDarkness = sm?.darkness ?? 0.45;
+    this.shadowMaxDistance = sm?.maximumDistance ?? 4000;
+    this.shadowStrength = 0;
+    this.globeReceives = true;
     this._jd = new Cesium.JulianDate();
     this._date = new Date();
   }
@@ -96,9 +102,36 @@ export class Environment {
       // dimmed satellite ground; from orbit the whole image is the night side (no keyed fringes)
       nightLights.colorToAlphaThreshold = 0.1 * (1 - smoothstep(150000, 1.5e6, camH));
     }
+    this.updateShadows(scene, n, camH);
+  }
+
+  /** Shadows: the map stays enabled (every enabled flip re-derives the receive/cast shader variants
+   *  of everything on screen = a ~1 s hitch at the 25 km / day-night boundaries). Night and altitude
+   *  only fade the strength (darkness 1 = invisible); while invisible the cascade range collapses so
+   *  the map is "out of view" and Cesium skips the cast passes. Above ~30 km the globe stops
+   *  receiving (a command flag, no recompile) so high-altitude terrain variants don't also compile
+   *  shadow-receiving twins. Only the user setting (shadowsWanted) turns the map off. */
+  updateShadows(scene, n, camH) {
     const sm = scene.shadowMap;
-    const wantShadows = this.shadowsWanted && n < 0.6 && camH < 25000;
-    if (sm && sm.enabled !== wantShadows) sm.enabled = wantShadows;
+    if (!sm) return;
+    if (!this.shadowsWanted) {
+      if (sm.enabled) sm.enabled = false;
+      this.shadowStrength = 0;
+      return;
+    }
+    if (!sm.enabled) sm.enabled = true;
+    const k = (1 - smoothstep(0.45, 0.6, n)) * (1 - smoothstep(18000, 25000, camH));
+    this.shadowStrength = k;
+    sm.darkness = 1 - (1 - this.shadowDarkness) * k;
+    sm.maximumDistance = k > 0.002 ? this.shadowMaxDistance : 1;
+    const globe = scene.globe;
+    if (globe) {
+      const recv = this.globeReceives ? camH < 32000 : camH < 25000;
+      if (recv !== this.globeReceives) {
+        this.globeReceives = recv;
+        globe.shadows = recv ? Cesium.ShadowMode.RECEIVE_ONLY : Cesium.ShadowMode.DISABLED;
+      }
+    }
   }
 
   localTimeString() {
