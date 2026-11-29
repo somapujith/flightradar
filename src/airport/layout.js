@@ -8,12 +8,22 @@ export function buildLayout(ap, osm) {
   const L = (lat, lon) => toLocal(ap.lat, ap.lon, lat, lon);
   const lay = {
     ap, synthetic: !osm, taxiways: [], aprons: [], buildings: [], stands: [], holds: [], towers: [], windsocks: [],
+    parking: [], trees: [], treeRows: [], grass: [],
     graph: new TaxiGraph(), usableForSim: false,
   };
   if (osm && (osm.taxiways?.length || osm.aprons?.length)) {
     for (const t of osm.taxiways) lay.taxiways.push({ pts: t.pts.map(p => L(p[0], p[1])), ids: t.ids, w: t.w, ref: t.ref, lane: t.k === 1 });
     for (const a of osm.aprons) lay.aprons.push(a.map(p => L(p[0], p[1])));
-    for (const b of osm.buildings) lay.buildings.push({ pts: b.pts.map(p => L(p[0], p[1])), h: b.h, minH: b.minH || 0, kind: b.kind });
+    for (const b of osm.buildings) {
+      const lb = { pts: b.pts.map(p => L(p[0], p[1])), h: b.h, minH: b.minH || 0, kind: b.kind };
+      // optional OSM detail (cache schema >= 2): tag, roof shape, levels, colours, building:part
+      for (const k of ["id", "b", "roof", "lv", "rcol", "wcol", "rh", "part", "outline"]) if (b[k] !== undefined && b[k] !== "") lb[k] = b[k];
+      lay.buildings.push(lb);
+    }
+    for (const p of osm.parking || []) lay.parking.push({ pts: p.pts.map(q => L(q[0], q[1])), t: p.t, id: p.id });
+    for (const t of osm.trees || []) lay.trees.push(L(t[0], t[1]));
+    for (const r of osm.treeRows || []) lay.treeRows.push(r.map(q => L(q[0], q[1])));
+    for (const g of osm.grass || []) lay.grass.push(g.map(q => L(q[0], q[1])));
     for (const s of osm.stands) {
       const [x, y] = L(s.p[0], s.p[1]);
       lay.stands.push({ x, y, hdg: s.hdg, ref: s.ref, line: s.line ? s.line.map(p => L(p[0], p[1])) : null });
@@ -21,6 +31,16 @@ export function buildLayout(ap, osm) {
     if (!lay.stands.length) for (const g of osm.gates || []) { const [x, y] = L(g.p[0], g.p[1]); lay.stands.push({ x, y, hdg: null, ref: g.ref }); }
     for (const h of osm.holds) { const [x, y] = L(h.p[0], h.p[1]); lay.holds.push({ x, y, cat: h.cat, id: h.id }); }
     for (const t of osm.towers) { const [x, y] = L(t.p[0], t.p[1]); lay.towers.push({ x, y, h: t.h }); }
+    // control towers mapped only as building:parts (e.g. the cab as a part with min_height):
+    // stand the tower model at the tallest part, or raise a nearby tower to the part's height
+    for (const b of lay.buildings) {
+      if (b.kind !== "tower" || !b.part || !(b.h > 15)) continue;
+      const [x, y] = b.pts.reduce((s, p) => [s[0] + p[0] / b.pts.length, s[1] + p[1] / b.pts.length], [0, 0]);
+      const near = lay.towers.find(t => Math.hypot(t.x - x, t.y - y) < 60);
+      // parts: the tower is modelled by its OSM parts (cab glazing etc.); the scene adds lights only
+      if (near) { near.h = Math.max(near.h, b.h); near.parts = true; }
+      else lay.towers.unshift({ x, y, h: b.h, parts: true });
+    }
     for (const w of osm.windsocks || []) lay.windsocks.push(L(w[0], w[1]));
     // graph
     for (const t of osm.taxiways) lay.graph.addWay(t.ids, t.pts.map(p => L(p[0], p[1])), t.k === 1 ? "lane" : "twy");

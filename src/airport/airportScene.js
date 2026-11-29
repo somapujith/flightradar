@@ -5,21 +5,35 @@ import * as Cesium from "cesium";
 import { fromLocal, toLocal, clamp, D2R } from "../core/geo.js";
 import { glowTexture, flareTexture, poolTexture } from "../render/textures.js";
 import { SignAtlas, signGeometry, decalGeometry, signMaterial, arrowAngle } from "./signs.js";
+import { Mesh, detailAppearance, detailPrimitive, rng, hash2 } from "./mesh.js";
+import { addBuilding, addTower, detailPalette, prepRing } from "./buildings.js";
+import { CarParks, SpatialIndex, trees } from "./ground.js";
+import { apronPrimitive, standMarkings } from "./apron.js";
+import { ilsFurniture, approachPoles, windsock, windsockSpots } from "./furniture.js";
 
 const { Cartesian3, Color, GeometryInstance, ColorGeometryInstanceAttribute, NearFarScalar } = Cesium;
 const GRAN = 4e-5;
 // Layer heights (m above the ellipsoid). Separations of >=0.15 m keep the log-depth buffer from
 // z-fighting between stacked pavement layers out to ~20 km while staying invisible up close.
-const H = { apron: 0.1, twyShoulder: 0.25, twy: 0.4, rwyShoulder: 0.55, twyMark: 0.7, pool: 0.85, rwy: 1.0, rwyMark: 1.2, light: 1.45 };
+const H = { grass: 0.055, grassEdge: 0.07, lot: 0.085, apron: 0.1, twyShoulder: 0.25, twy: 0.4, rwyShoulder: 0.55, twyMark: 0.7, pool: 0.85, rwy: 1.0, rwyMark: 1.2, light: 1.45 };
 
 const DEFAULT_PALETTE = {
   asphalt: Color.fromBytes(46, 49, 54), asphaltLight: Color.fromBytes(62, 65, 70), shoulder: Color.fromBytes(70, 72, 72),
   twy: Color.fromBytes(58, 61, 66), apron: Color.fromBytes(118, 120, 122), white: Color.fromBytes(236, 238, 240),
   yellow: Color.fromBytes(240, 196, 40), roof: Color.fromBytes(150, 155, 162), hangarRoof: Color.fromBytes(170, 174, 178),
   tower: Color.fromBytes(205, 208, 212), unpaved: Color.fromBytes(96, 92, 70),
-  wall: Color.fromBytes(168, 172, 178), glass: Color.fromBytes(40, 62, 84), hangarWall: Color.fromBytes(186, 190, 194),
+  wall: Color.fromBytes(186, 188, 190), glass: Color.fromBytes(46, 92, 128), hangarWall: Color.fromBytes(186, 190, 194),
   hangarGlass: Color.fromBytes(52, 70, 88), mast: Color.fromBytes(150, 154, 158), towerRoof: Color.fromBytes(120, 124, 130),
   towerMast: Color.fromBytes(200, 60, 50), cabWall: Color.fromBytes(60, 70, 78), cabGlass: Color.fromBytes(30, 60, 70),
+  // building detail (facades, roofs, rooftop clutter)
+  facadeLight: Color.fromBytes(222, 222, 216), facadeWarm: Color.fromBytes(206, 194, 172), concrete: Color.fromBytes(188, 184, 176),
+  cladding: Color.fromBytes(176, 182, 188), claddingDark: Color.fromBytes(108, 118, 128), hangarDoor: Color.fromBytes(196, 200, 204),
+  roofMembrane: Color.fromBytes(214, 216, 214), roofConcrete: Color.fromBytes(168, 166, 160), roofMetal: Color.fromBytes(150, 156, 162),
+  roofGravel: Color.fromBytes(132, 128, 120), roofGreen: Color.fromBytes(98, 124, 70), solar: Color.fromBytes(30, 46, 86),
+  skylight: Color.fromBytes(150, 182, 204), hvac: Color.fromBytes(196, 198, 200), parapetTrim: Color.fromBytes(84, 88, 94),
+  // ground detail
+  deck: Color.fromBytes(96, 98, 102), carPark: Color.fromBytes(70, 72, 76), grass: Color.fromBytes(96, 128, 68),
+  grassEdge: Color.fromBytes(150, 176, 104), tree: Color.fromBytes(62, 98, 52), standRed: Color.fromBytes(214, 54, 44),
 };
 /** live palette (mutated by setAirportPalette); read at build time by every AirportScene */
 const C = Object.fromEntries(Object.entries(DEFAULT_PALETTE).map(([k, v]) => [k, v.clone()]));
@@ -56,27 +70,6 @@ const FONT = {
   L: [[0, 0, 1, 5], [0, 0, 3, 1]], R: [[0, 0, 1, 5], [0, 4, 2.4, 5], [2, 2.6, 3, 4.5], [0, 2, 2.4, 3], [1.3, 1.1, 2.3, 2.2], [2, 0, 3, 1.3]], C: [[0, 0, 1, 5], [0, 4, 3, 5], [0, 0, 3, 1]],
 };
 
-function facadeMaterial(bands, wall, glass, lo = 0.28, hi = 0.8) {
-  return new Cesium.Material({
-    fabric: {
-      uniforms: { wall, glass, warm: new Color(1, 0.84, 0.58, 1), night: 0, bands, lo, hi },
-      source: `czm_material czm_getMaterial(czm_materialInput materialInput) {
-        czm_material m = czm_getDefaultMaterial(materialInput);
-        float t = materialInput.st.t;
-        float s = materialInput.st.s;
-        float b = fract(t * bands);
-        float win = step(lo, b) * step(b, hi) * step(0.04, t) * step(t, 0.97);
-        m.diffuse = mix(wall.rgb, glass.rgb, win);
-        m.specular = win * 0.45;
-        m.shininess = 24.0;
-        float lit = 0.35 + 0.65 * step(0.3, fract(sin(floor(s * 41.0) * 12.9898 + floor(t * bands) * 4.1) * 43758.5453));
-        m.emission = warm.rgb * win * night * lit;
-        return m;
-      }`,
-    },
-  });
-}
-
 export class AirportScene {
   constructor(viewer, ap) {
     this.viewer = viewer;
@@ -105,10 +98,14 @@ export class AirportScene {
     this.glow = glowTexture();
     this.flare = flareTexture();
     this.layout = null;
+    this.job = null;
+    this.detail = null;
+    this.alsPts = []; // elevated approach lights [x, y, h] (stanchions are drawn under them)
+    this.wsPrim = null;
     this.buildRunways();
   }
 
-  destroy() { SCENES.delete(this); this.viewer.scene.primitives.remove(this.root); }
+  destroy() { SCENES.delete(this); this.job = null; this.viewer.scene.primitives.remove(this.root); }
 
   /** rebuild all geometry + lights (e.g. after a palette change), keeping the current layout */
   rebuild() {
@@ -329,10 +326,12 @@ export class AirportScene {
     const vis = isLE ? { cA: true } : { cB: true };
     const at = (d, y, h, color, size, o = {}) => {
       const [x, yy] = R(X0 + dir * d, isLE ? y : -y);
+      this.alsPts.push([x, yy, h]);
       return this.light(x, yy, h, color, size, { ...o, rw, along: X0, cA: vis.cA ? color : null, cB: vis.cB ? color : null });
     };
     const flasher = (d, delay) => {
       const [x, y] = R(X0 + dir * d, 0);
+      this.alsPts.push([x, y, pole(d) + 0.6]);
       const l = this.light(x, y, pole(d) + 0.8, L.white, 0.8, { flare: true, rw, along: X0, cA: vis.cA ? [1, 1, 1] : null, cB: vis.cB ? [1, 1, 1] : null, alpha: 0 });
       l.flashDelay = delay;
       this.flashers.push(l);
@@ -387,6 +386,8 @@ export class AirportScene {
     this.wigwags = []; this.beacons = []; this.obstruction = [];
     this.materials = [];
     this.poolMat = null;
+    this.job = null;
+    this.wsPrim = null;
     this.layout = layout;
     this.vis = -1;
     const R = this.layoutRoot = this.root.add(new Cesium.PrimitiveCollection());
@@ -397,8 +398,9 @@ export class AirportScene {
       const al = dx * rw.u[0] + dy * rw.u[1], lat = dx * rw.v[0] + dy * rw.v[1];
       return al > -60 && al < rw.lenLocal + 60 && Math.abs(lat) < rw.widthM / 2 + pad;
     });
-    // pavement
-    this.prim(layout.aprons.map(a => this.poly(a, H.apron, C.apron)), R);
+    // pavement: aprons carry a slab-joint material (metre texture coordinates)
+    const ap0 = apronPrimitive(this, layout.aprons.map(a => cleanRing(a)).filter(Boolean), C.apron, H.apron, GRAN);
+    if (ap0) R.add(ap0.primitive);
     const tw = layout.taxiways.filter(t => t.pts.length >= 2);
     this.prim(tw.filter(t => !t.lane).map(t => this.corridor(t.pts, t.w + 7, H.twyShoulder, C.shoulder)), R);
     this.prim(tw.map(t => this.corridor(t.pts, t.w, t.lane ? H.twy - 0.08 : H.twy, t.lane ? C.asphaltLight : C.twy)), R);
@@ -456,42 +458,9 @@ export class AirportScene {
     }
     this.prim(marks, R);
     this.buildSigns(layout, tw, holds, R, onRunway);
-    // buildings: walls with window bands + roofs
-    const walls = new Map(), roofs = [];
-    for (const b0 of layout.buildings) {
-      const pts = cleanRing(cleanLine(b0.pts, 0.5) || []);
-      if (!pts) continue;
-      const b = { ...b0, pts };
-      const ring = [...pts, pts[0]];
-      const top = Math.max(4, Number.isFinite(b.h) ? b.h : 8);
-      const key = b.kind === "hangar" ? "hangar" : String(clamp(Math.round(top / 4.2), 1, 14));
-      if (!walls.has(key)) walls.set(key, []);
-      try {
-        walls.get(key).push(new GeometryInstance({
-          geometry: new Cesium.WallGeometry({
-            positions: this.carts(ring), maximumHeights: ring.map(() => top), minimumHeights: ring.map(() => 0),
-            vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat, granularity: GRAN,
-          }),
-        }));
-      } catch { /* degenerate footprint */ }
-      roofs.push(this.poly(b.pts, top, b.kind === "hangar" ? C.hangarRoof : C.roof));
-      if (top > 28) this.obstruction.push(this.light(...centroid(b.pts), top + 1, L.red, 0.45, { layout: true }));
-    }
-    // facades grouped by storey count so window bands are ~4 m apart on every building
-    for (const [key, inst] of walls) {
-      if (!inst.length) continue;
-      const mat = key === "hangar"
-        ? facadeMaterial(1, C.hangarWall, C.hangarGlass, 0.62, 0.78)
-        : facadeMaterial(+key, C.wall, C.glass);
-      this.materials.push(mat);
-      R.add(new Cesium.Primitive({
-        geometryInstances: inst, appearance: new Cesium.MaterialAppearance({ material: mat, faceForward: true, translucent: false, closed: false }),
-        asynchronous: true, allowPicking: false, shadows: Cesium.ShadowMode.ENABLED,
-      }));
-    }
-    this.prim(roofs, R, { shadows: Cesium.ShadowMode.CAST_ONLY }); // flat roofs receiving shadows show acne rings
-    // control tower(s)
-    for (const t of layout.towers.slice(0, 2)) this.tower(t, R);
+    // buildings, towers, roof clutter, stand markings, car parks, trees, grass: built incrementally
+    // over the next frames (see stepJob) so a big hub never stalls the render loop
+    this.job = this.detailJob(layout, R, tw, onRunway);
     // ---- lights
     const paved = pavementIndex(tw, layout.aprons);
     for (const t of tw) {
@@ -569,6 +538,149 @@ export class AirportScene {
     if (pools.length) {
       this.poolMat = Cesium.Material.fromType("Image", { image: poolTexture(), color: new Color(...(led ? L.floodLed : L.flood), 0) });
       R.add(new Cesium.Primitive({ geometryInstances: pools, appearance: new Cesium.MaterialAppearance({ material: this.poolMat, translucent: true, flat: true }), asynchronous: true, allowPicking: false }));
+    }
+  }
+
+  // --------------------------------------------------------------- building / ground detail
+  /** generator: builds all static detail into merged meshes, yielding often; primitives are
+   *  created one per step. Layers: body (buildings + tower, always drawn), near (roof clutter,
+   *  doors, lamps, cars, trees; < 3.5 km), marks (stand markings; < 7 km), grass + lot surfaces. */
+  *detailJob(layout, R, tw, onRunway) {
+    const t0 = performance.now();
+    const stats = this.detailStats = { buildings: 0, lots: 0, cars: 0, trees: 0, stands: 0, verts: {}, prims: 0, ms: 0 };
+    const P = detailPalette(C);
+    const cart = (x, y, h) => this.cart(x, y, h);
+    const M = new Mesh(cart), N = new Mesh(cart), K = new Mesh(cart);
+    // spatial indexes
+    const aIdx = new SpatialIndex(150), bIdx = new SpatialIndex(100), blk = new SpatialIndex(100);
+    for (const a of layout.aprons) aIdx.addPoly(a);
+    const rings = [];
+    for (const b of layout.buildings) {
+      if (b.outline || b.kind === "tower" && b.part) continue;
+      const r = prepRing(b.pts);
+      if (r && !(b.minH > 2)) { bIdx.addPoly(r, b); rings.push(r); }
+    }
+    for (const t of tw) if (!t.lane) for (let i = 0; i < t.pts.length - 1; i++) blk.addSeg(t.pts[i][0], t.pts[i][1], t.pts[i + 1][0], t.pts[i + 1][1], t.w / 2 + 1.5);
+    const apronCentroids = layout.aprons.map(a => centroid(a));
+    const apronDir = (x, y) => {
+      let best = null, bd = 700;
+      for (const [ax, ay] of apronCentroids) { const d = Math.hypot(ax - x, ay - y); if (d < bd) { bd = d; best = [ax - x, ay - y]; } }
+      return best;
+    };
+    const parks = new CarParks(N, P, bIdx, stats, this.ap.size === 3 ? 3200 : 1800);
+    const ctx = { P, stats, apronDir, lot: (ring, z, seed, deck, under) => parks.lot(ring, z, seed, deck, under) };
+    yield;
+    // control tower(s)
+    this.jobPhase = "towers";
+    for (const t of layout.towers.slice(0, 2)) {
+      if (!Number.isFinite(t.x) || !Number.isFinite(t.y)) continue;
+      const top = t.parts ? t.h + 1 : addTower(M, N, t, P);
+      this.obstruction.push(this.light(t.x, t.y, top + 6.8, L.red, 0.55, { layout: true, flare: true }));
+      const bcn = this.light(t.x, t.y, top + 2.0, L.green, 0.9, { layout: true, flare: true, sbd: SBD_BEACON });
+      bcn.beacon = true;
+      this.beacons.push(bcn);
+    }
+    // airfield furniture: ILS localizer arrays / glideslopes / shelters, approach-light stanchions
+    try {
+      const clear = (x, y) => !!bIdx.hit(x, y) || !!blk.hit(x, y) || !!aIdx.hit(x, y) || onRunway(x, y, 40);
+      Object.assign(stats, ilsFurniture(M, N, this.ap, clear));
+      approachPoles(N, this.alsPts);
+    } catch (e) { console.warn("[airport] furniture", e); }
+    this.wsSpots = windsockSpots(this.ap, layout);
+    this.buildWindsocks(R);
+    // buildings
+    this.jobPhase = "buildings";
+    let k = 0;
+    for (const b of layout.buildings) {
+      try { addBuilding(M, N, b, ctx); } catch (e) { if (!this._bWarn) { this._bWarn = true; console.warn("[airport] building", e); } }
+      if (!b.outline && b.h > 28 && b.kind !== "tower") this.obstruction.push(this.light(...centroid(b.pts), b.h + 1, L.red, 0.45, { layout: true }));
+      if (++k % 25 === 0) yield;
+    }
+    yield;
+    // stand markings
+    this.jobPhase = "marks";
+    const mq = {
+      P, onApron: (x, y) => !!aIdx.hit(x, y),
+      blocked: (x, y) => !!bIdx.hit(x, y) || !!blk.hit(x, y) || onRunway(x, y, 20),
+    };
+    for (let i0 = 0; i0 < layout.stands.length; i0 += 40) {
+      try { standMarkings(K, layout.stands, mq, stats, i0, i0 + 40); } catch (e) { console.warn("[airport] stand markings", e); break; }
+      yield;
+    }
+    this.jobPhase = "lots";
+    // car parks (surface lots; multi-storey decks come from their buildings)
+    k = 0;
+    const lots = (layout.parking || []).map(p => ({ p, d: Math.hypot(...centroid(p.pts)) })).sort((a, b) => a.d - b.d).map(e => e.p);
+    for (const p of lots) {
+      if (p.t === "multi-storey" || p.t === "rooftop") continue;
+      try { parks.lot(p.pts, 0, hash2(p.id || 0, k)); } catch (e) { if (!this._pWarn) { this._pWarn = true; console.warn("[airport] car park", e); } }
+      if (++k % 8 === 0) yield;
+    }
+    // trees
+    this.jobPhase = "trees";
+    try { trees(N, layout, P, stats, bIdx); } catch (e) { console.warn("[airport] trees", e); }
+    yield;
+    this.jobPhase = "ground";
+    // flat ground polygons: grass islands (+ light edge) and car-park asphalt
+    const ground = [], edges = [];
+    for (const g of layout.grass || []) {
+      const ring = cleanRing(g);
+      if (!ring) continue;
+      ground.push(this.poly(ring, H.grass, C.grass));
+      edges.push(this.corridor([...ring, ring[0]], 2.4, H.grassEdge, C.grassEdge));
+    }
+    for (const ring of parks.surfaces) ground.push(this.poly(ring, H.lot, C.carPark));
+    if (ground.length) this.prim(ground, R);
+    if (edges.length) this.prim(edges, R);
+    // detail primitives
+    this.jobPhase = "meshes";
+    stats.verts = { body: M.verts, near: N.verts, marks: K.verts };
+    if (!this.detail) this.detail = detailAppearance(C.glass);
+    this.materials.push(this.detail.material);
+    const SH = Cesium.ShadowMode;
+    const layers = [[M, null, SH.CAST_ONLY], [N, [0, 3500], SH.ENABLED], [K, [0, 7000], SH.RECEIVE_ONLY]];
+    for (const [mesh, ddc, shadows] of layers) {
+      if (mesh.empty) continue;
+      yield* mesh.build(ddc, group => { R.add(detailPrimitive(group, this.detail.appearance, shadows)); stats.prims++; }, 90000);
+    }
+    this.vis = -1; // colour the lights created above
+    stats.ms = Math.round(performance.now() - t0);
+  }
+
+  /** windsocks (own small primitive: rebuilt when the reported wind changes) */
+  buildWindsocks(parent = this.layoutRoot) {
+    if (!parent || !this.wsSpots?.length) return;
+    const wind = globalThis.__radar?.ctx?.sim?.ops?.peek?.(this.ap.icao)?.wind;
+    this.wsWind = { dir: Number.isFinite(wind?.dir) ? wind.dir : 240, spd: Number.isFinite(wind?.spd) ? wind.spd : 8 };
+    const W = new Mesh((x, y, h) => this.cart(x, y, h));
+    for (const [x, y] of this.wsSpots.slice(0, 24)) windsock(W, x, y, this.wsWind.dir, this.wsWind.spd);
+    if (!this.detail) this.detail = detailAppearance(C.glass);
+    const groups = W.instances([0, 6000]);
+    if (this.wsPrim && !this.wsPrim.isDestroyed()) parent.remove(this.wsPrim);
+    this.wsPrim = groups.length ? parent.add(detailPrimitive(groups[0], this.detail.appearance, Cesium.ShadowMode.ENABLED)) : null;
+  }
+
+  checkWind(now) {
+    if (!this.wsPrim || now - (this.wsCheck || 0) < 10000) return;
+    this.wsCheck = now;
+    const w = globalThis.__radar?.ctx?.sim?.ops?.peek?.(this.ap.icao)?.wind;
+    if (!w || !Number.isFinite(w.dir)) return;
+    const dd = Math.abs(((w.dir - this.wsWind.dir) % 360 + 540) % 360 - 180);
+    if (dd > 15 || Math.abs((w.spd || 0) - this.wsWind.spd) > 5) this.buildWindsocks();
+  }
+
+  /** advance the detail job within a small time budget (called every frame) */
+  stepJob(budget = 7) {
+    const t0 = performance.now();
+    try {
+      while (this.job && performance.now() - t0 < budget) {
+        const r = this.job.next();
+        if (r.done) { this.job = null; break; }
+      }
+      if (this.detailStats) { const ds = this.detailStats, dt = performance.now() - t0; ds.phases = ds.phases || {}; ds.phases[this.jobPhase] = Math.round((ds.phases[this.jobPhase] || 0) + dt); ds.cpu = Math.round((ds.cpu || 0) + dt); this.detailStats.maxStep = Math.max(this.detailStats.maxStep || 0, Math.round(performance.now() - t0)); }
+    } catch (e) {
+      this.job = null;
+      if (!this._jobWarn) { this._jobWarn = true; console.warn("[airport] detail build failed", e); }
     }
   }
 
@@ -702,36 +814,10 @@ export class AirportScene {
     for (const sg of signs) this.signStats[sg.kind] = (this.signStats[sg.kind] || 0) + 1;
   }
 
-  tower(t, parent) {
-    const pos = this.cart(t.x, t.y, 0);
-    const enu = Cesium.Transforms.eastNorthUpToFixedFrame(pos);
-    const at = z => Cesium.Matrix4.multiplyByTranslation(enu, new Cartesian3(0, 0, z), new Cesium.Matrix4());
-    const h = t.h, cabH = Math.max(5, h * 0.09), shaftR = Math.max(2.5, h * 0.055), cabR = Math.max(5.5, h * 0.11);
-    const cyl = (len, rTop, rBot, z, color) => new GeometryInstance({
-      geometry: new Cesium.CylinderGeometry({ length: len, topRadius: rTop, bottomRadius: rBot, slices: 24, vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT }),
-      modelMatrix: at(z), attributes: { color: ColorGeometryInstanceAttribute.fromColor(color) },
-    });
-    this.prim([
-      cyl(h - cabH, shaftR, shaftR * 1.25, (h - cabH) / 2, C.tower),
-      cyl(1.6, cabR * 1.05, cabR * 0.85, h - cabH - 0.8, C.tower),
-      cyl(1.2, cabR * 0.7, cabR * 1.08, h + 0.6, C.towerRoof),
-      cyl(6, 0.25, 0.25, h + 4.2, C.towerMast),
-    ], parent, { closed: true, shadows: Cesium.ShadowMode.ENABLED });
-    const mat = facadeMaterial(1.0, C.cabWall, C.cabGlass);
-    mat.uniforms.warm = new Color(0.55, 1.0, 0.8, 1);
-    this.materials.push(mat);
-    parent.add(new Cesium.Primitive({
-      geometryInstances: new GeometryInstance({ geometry: new Cesium.CylinderGeometry({ length: cabH, topRadius: cabR * 1.08, bottomRadius: cabR, slices: 24, vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat }), modelMatrix: at(h - cabH / 2) }),
-      appearance: new Cesium.MaterialAppearance({ material: mat, faceForward: true, closed: true }), asynchronous: true, allowPicking: false,
-    }));
-    this.obstruction.push(this.light(t.x, t.y, h + 7.4, L.red, 0.55, { layout: true, flare: true }));
-    const b = this.light(t.x, t.y, h + 2.2, L.green, 0.9, { layout: true, flare: true, sbd: SBD_BEACON });
-    b.beacon = true;
-    this.beacons.push(b);
-  }
-
   // --------------------------------------------------------------- animation
   update(now, camera, night) {
+    if (this.job) this.stepJob();
+    else this.checkWind(now);
     const t = now / 1000;
     const vis = Math.round((0.22 + 0.78 * night) * 50) / 50;
     const camCarto = camera.positionCartographic;
