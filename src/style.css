@@ -95,6 +95,47 @@ svg.i.sm { width: 15px; height: 15px; }
 #addon-dock button.on, #addon-dock button[aria-pressed="true"], #addon-dock button.active { color: var(--accent); background: var(--accent-soft); border-color: rgba(94,231,255,0.45); }
 #addon-dock > button svg { max-width: 20px; max-height: 20px; }
 #addon-dock > button + button { margin-top: 0; }
+/* compact dock (src/ui/dock.js): More (⋯) button + popover holding the secondary add-on buttons */
+#addon-dock > .dk-more { order: 4; }
+#addon-dock > .dk-more.dk-auto::after { content: ""; position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px rgba(9,13,20,0.9), 0 0 8px rgba(56,224,140,0.7); }
+#addon-dock > .dk-more.dk-attn::after { content: ""; position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 0 2px rgba(9,13,20,0.9), 0 0 8px rgba(255,209,102,0.8); }
+body.dk-menu-open #tip { display: none; }
+#dock-more { position: fixed; z-index: 30; pointer-events: auto; width: 252px; max-width: calc(100vw - 24px); max-height: calc(100vh - 100px); overflow: hidden auto; scrollbar-width: none; padding: 4px;
+  background: rgba(12, 17, 26, 0.95); backdrop-filter: var(--glass); -webkit-backdrop-filter: var(--glass); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-2); font: 500 var(--fs-md) var(--sans); color: var(--text); }
+#dock-more[hidden] { display: none; }
+#dock-more.in { animation: dk-in .16s var(--ease); }
+@keyframes dk-in { from { opacity: 0; transform: translateX(6px) scale(0.98); } }
+#dock-more .dk-sec[hidden] { display: none; }
+#dock-more .dk-sec + .dk-sec { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--line); }
+#dock-more .dk-h { display: flex; align-items: center; justify-content: space-between; padding: 7px 9px 4px; font-size: var(--fs-2xs); font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); }
+#dock-more .dk-live { display: inline-flex; align-items: center; gap: 5px; font: 600 var(--fs-2xs) var(--mono); font-style: normal; letter-spacing: 0.04em; text-transform: none; color: var(--faint); }
+#dock-more .dk-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+#dock-more .dk-live.on { color: var(--ok); }
+#dock-more .dk-live.on::before { background: var(--ok); box-shadow: 0 0 6px rgba(56,224,140,0.8); animation: dk-pulse 1.8s ease-in-out infinite; }
+@keyframes dk-pulse { 50% { opacity: 0.35; } }
+#dock-more .dk-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto auto; align-items: center; gap: 9px; min-height: 36px; padding: 3px 8px 3px 4px; border-radius: var(--r-md); cursor: pointer; outline: none; user-select: none; transition: background .12s; }
+#dock-more .dk-row[hidden] { display: none; }
+#dock-more .dk-row:hover, #dock-more .dk-row:focus { background: var(--surface-2); }
+#dock-more .dk-row:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-line); }
+#dock-more .dk-ic { position: relative; display: grid; place-items: center; width: 30px; height: 30px; }
+#dock-more .dk-ic > *, #dock-more .dk-ic > * > button { position: relative !important; inset: auto !important; transform: none !important; margin: 0 !important; z-index: auto !important; }
+#dock-more .dk-ic .cl-dot { top: 2px; right: 2px; }
+#dock-more .dk-ic button { pointer-events: none; width: 30px !important; height: 30px !important; padding: 0; border-radius: 50%; border: 1px solid transparent; background: var(--surface); box-shadow: none !important; color: var(--dim); display: grid; place-items: center; transition: color .15s, background .15s, border-color .15s; }
+#dock-more .dk-ic button svg { max-width: 17px; max-height: 17px; }
+#dock-more .dk-row.on .dk-ic button { color: var(--accent); background: var(--accent-soft); border-color: rgba(94,231,255,0.4); }
+#dock-more .dk-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+#dock-more .dk-txt b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#dock-more .dk-txt small { font-size: var(--fs-2xs); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#dock-more .dk-row.on .dk-txt small { color: rgba(94,231,255,0.7); }
+#dock-more .dk-row.manual .dk-txt small { color: var(--accent2); }
+#dock-more .dk-row kbd { margin: 0; color: var(--faint); }
+#dock-more .dk-sw { position: relative; width: 26px; height: 15px; border-radius: var(--r-pill); background: rgba(255,255,255,0.08); border: 1px solid var(--line-strong); transition: background .15s, border-color .15s; }
+#dock-more .dk-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--dim); transition: transform .18s var(--ease), background .15s; }
+#dock-more .dk-row.on .dk-sw { background: var(--accent-soft); border-color: var(--accent-line); }
+#dock-more .dk-row.on .dk-sw::after { transform: translateX(11px); background: var(--accent); box-shadow: 0 0 6px rgba(94,231,255,0.6); }
+#dock-more .dk-go { width: 26px; height: 15px; display: grid; place-items: center; color: var(--faint); }
+#dock-more .dk-go::after { content: ""; width: 6px; height: 6px; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); margin-left: -3px; }
+@media (max-height: 760px) { #dock-more .dk-row { min-height: 32px; } #dock-more .dk-h { padding-top: 5px; } }
 
 /* --------------------------------------------------------------- top bar */
 #topbar { position: absolute; top: var(--edge); left: var(--edge); right: var(--edge); height: 52px; display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s2) 0 var(--s4);
@@ -195,6 +236,7 @@ svg.i.sm { width: 15px; height: 15px; }
     linear-gradient(180deg, rgba(255,255,255,0.03), rgba(0,0,0,0.25)); }
 .fc-art { position: absolute; inset: 0; display: grid; place-items: center; }
 .fc-art img { max-width: 100%; max-height: 100%; object-fit: contain; animation: fc-in .5s ease-out; }
+.fc-art img.fc-sil { width: 88px; height: 88px; opacity: 0.55; filter: drop-shadow(0 6px 10px rgba(0,0,0,.5)); transform: rotate(45deg); }
 @keyframes fc-in { from { opacity: 0; transform: translate(-10px, 8px) scale(0.97); } }
 .fc-photo { position: absolute; inset: 0; background: #0b0f16 center/cover; }
 .fc-photo span { position: absolute; right: 8px; bottom: 6px; font-size: 9px; color: rgba(255,255,255,0.8); text-shadow: 0 1px 2px #000; }

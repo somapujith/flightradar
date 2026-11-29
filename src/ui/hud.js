@@ -198,7 +198,11 @@ export class HUD {
       const off = !s.connected;
       pills.push(`<span class="src ${off ? "bad" : "warn"} feed" role="status" title="${esc(off ? `${this.feedMsg} The radar server is not reachable; reconnecting automatically.` : `${this.feedMsg} Connected to the radar server; the first sweep of the live sources is on its way.`)}"><i></i>${esc(this.feedMsg)}</span>`);
     }
-    if (s.connected) for (const [key, st] of sourceEntries(s.sources)) pills.push(sourcePill(key, st));
+    // skip the server's combined "adsb" alias entry and sources switched off in config (less clutter)
+    if (s.connected) for (const [key, st] of sourceEntries(s.sources)) {
+      if (st && (st.alias || st.state === "disabled" || st.enabled === false)) continue;
+      pills.push(sourcePill(key, st));
+    }
     const html = pills.join("");
     if (html !== this.cache.src) { this.cache.src = html; $("#sources").innerHTML = html; }
     const cnt = s.count.toLocaleString();

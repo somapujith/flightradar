@@ -13,6 +13,7 @@ import { SimWorld } from "./sim/simWorld.js";
 import { AircraftLayer } from "./render/aircraftLayer.js";
 import { AirportManager, LayoutStore } from "./airport/airportManager.js";
 import { HUD, fmtUtc } from "./ui/hud.js";
+import "./ui/dock.js"; // compact right dock + automatic airport visual modes (self-installing)
 
 const state = {
   mode: "live", // live-only (see setMode)
