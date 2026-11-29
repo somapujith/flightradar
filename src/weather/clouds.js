@@ -275,14 +275,19 @@ export class CloudSystem {
     const tower = !deck && s.kind === "low" && (this.storm ? r() < 0.42 : this.convective ? r() < 0.25 : s.cover > 0.4 && r() < 0.08);
     if (tower) {
       const top = this.storm ? 7000 + r() * 4000 : 2500 + r() * 2500;
-      let z = H * 0.8, w = W * 0.85;
-      while (z < top) {
+      // Bounded: puff width shrinks geometrically, which on its own converges below `top` for
+      // small cells (infinite loop + unbounded puff allocation). Floor the width so each step
+      // rises, and hard-cap the number of steps.
+      let z = H * 0.8, w = W * 0.85, steps = 0;
+      const minW = W * 0.4;
+      while (z < top && steps++ < 28) {
         const hh = w * 0.62;
         add((r() - 0.5) * w * 0.25, (r() - 0.5) * w * 0.25, z + hh * 0.4, w, hh, 1);
         z += hh * 0.62;
-        w *= this.storm ? 0.93 : 0.86;
+        w = Math.max(minW, w * (this.storm ? 0.93 : 0.86));
       }
-      if (this.storm) { const aw = W * (2.6 + r()); add(aw * 0.15, 0, top + 200, aw, aw * 0.18, 1); add(-aw * 0.2, aw * 0.1, top, aw * 0.8, aw * 0.16, 1); }
+      const anvilZ = Math.min(top, z);
+      if (this.storm) { const aw = W * (2.6 + r()); add(aw * 0.15, 0, anvilZ + 200, aw, aw * 0.18, 1); add(-aw * 0.2, aw * 0.1, anvilZ, aw * 0.8, aw * 0.16, 1); }
     }
     return puffs;
   }
