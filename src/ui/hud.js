@@ -1,6 +1,6 @@
 // Heads-up display: top bar, flight card, airport panel, controls, legend, toasts.
 import { ALT_LEGEND } from "../render/aircraftLayer.js";
-import { AIRLINE_NAMES, TYPE_NAMES, CATEGORY_INFO } from "../data/aircraftTypes.js";
+import { FlightCard } from "./flightCard.js";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -14,6 +14,22 @@ const pad2 = n => String(n).padStart(2, "0");
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+};
+
+const svg = (d, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+export const ICONS = {
+  mark: `<svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="5" opacity=".5"/><path d="M12 12L19 5.5" stroke-linecap="round"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>`,
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>', "i sm"),
+  help: svg('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.8"/><circle cx="12" cy="17" r=".6" fill="currentColor"/>'),
+  close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  orbit: svg('<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4.5h-4.5"/><circle cx="12" cy="12" r="2"/>'),
+  tower: svg('<path d="M9 21h6M10.5 21l.8-9h1.4l.8 9M7.5 8h9l-1.4 4H8.9z"/><path d="M12 8V5M9.6 3.6a3.4 3.4 0 0 1 4.8 0"/>'),
+  layers: svg('<path d="M12 4l8.5 4.5L12 13 3.5 8.5z"/><path d="M3.5 12.5L12 17l8.5-4.5"/><path d="M3.5 16.5L12 21l8.5-4.5"/>', "i sm"),
+  plane: svg('<path d="M10.5 3.5c0-.8.7-1.5 1.5-1.5s1.5.7 1.5 1.5V9l7 4.5v2l-7-2.2v4.4l2 1.6v1.7L12 20l-3.5 1v-1.7l2-1.6v-4.4l-7 2.2v-2l7-4.5z"/>', "i sm"),
+  pin: svg('<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>', "i sm"),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>', "i sm"),
+  moon: svg('<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>', "i sm"),
+  dusk: svg('<path d="M4 18h16M7 14.5a5 5 0 0 1 10 0"/><path d="M12 5v3M5.6 8.6l1.6 1.6M18.4 8.6l-1.6 1.6"/>', "i sm"),
 };
 
 export const QUICK_AIRPORTS = ["KJFK", "KLAX", "KATL", "KSFO", "KORD", "EGLL", "LFPG", "EDDF", "EHAM", "LEMD", "OMDB", "OTHH", "LTFM", "VIDP", "VABB", "WSSS", "VHHH", "RJTT", "RKSI", "YSSY", "CYYZ", "SBGR", "FAOR", "ZBAA"];
@@ -40,6 +56,7 @@ export class HUD {
     this.toasts = new Map();
     this.bindTop();
     this.bindControls();
+    this.bindTips();
     this.renderLegend();
   }
 
@@ -58,7 +75,7 @@ export class HUD {
     input.addEventListener("input", () => {
       res = this.h.search(input.value) || [];
       active = 0;
-      results.innerHTML = res.map((r, i) => `<button class="res" data-i="${i}"><span class="tag ${r.kind}">${r.kind === "airport" ? "APT" : "FLT"}</span><b>${esc(r.title)}</b><small>${esc(r.sub)}</small></button>`).join("")
+      results.innerHTML = res.map((r, i) => `<button class="res" data-i="${i}" role="option"><span class="rico ${r.kind}">${r.kind === "airport" ? ICONS.pin : ICONS.plane}</span><span class="rtxt"><b>${esc(r.title)}</b><small>${esc(r.sub)}</small></span><span class="tag ${r.kind}">${r.kind === "airport" ? "AIRPORT" : "FLIGHT"}</span></button>`).join("")
         || (input.value.trim().length >= 2 ? `<div class="res none">No matching flights or airports</div>` : "");
       results.hidden = !results.innerHTML;
       paint();
@@ -73,8 +90,48 @@ export class HUD {
     });
     document.addEventListener("pointerdown", e => { if (!e.target.closest(".searchbox")) results.hidden = true; });
     this.root.querySelectorAll("[data-mode]").forEach(b => b.addEventListener("click", () => this.h.setMode(b.dataset.mode)));
-    $("#quick").innerHTML = QUICK_AIRPORTS.map(c => `<button data-ap="${c}">${c}</button>`).join("");
+    const chips = $("#quick .qchips");
+    chips.innerHTML = QUICK_AIRPORTS.map(c => `<button data-ap="${c}" aria-label="Fly to ${c}">${c}</button>`).join("");
+    chips.addEventListener("wheel", e => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); chips.scrollLeft += e.deltaY; } }, { passive: false });
     $("#quick").addEventListener("click", e => { const b = e.target.closest("[data-ap]"); if (b) this.h.goAirport(b.dataset.ap); });
+  }
+
+  bindTips() {
+    const tip = document.createElement("div");
+    tip.id = "tip"; tip.setAttribute("role", "tooltip");
+    document.body.appendChild(tip);
+    let cur = null, saved = null, timer = 0;
+    const target = e => e.target.closest?.("#addon-dock button, #hud [data-tip]");
+    const hide = () => {
+      clearTimeout(timer);
+      if (cur && saved != null && !cur.getAttribute("title")) cur.setAttribute("title", saved);
+      cur = null; saved = null; tip.classList.remove("show");
+    };
+    document.addEventListener("pointerover", e => {
+      const el = target(e);
+      if (el === cur) return;
+      hide();
+      if (!el) return;
+      const text = el.dataset.tip || el.getAttribute("title") || el.getAttribute("aria-label") || "";
+      if (!text) return;
+      cur = el;
+      if (el.hasAttribute("title")) { saved = el.getAttribute("title"); el.removeAttribute("title"); }
+      // "Name (K)" -> name + key cap
+      const m = text.match(/^(.*?)\s*\(([A-Z?/]|Esc)\)\s*$/);
+      tip.innerHTML = m ? `${esc(m[1])}<kbd>${esc(m[2])}</kbd>` : esc(text);
+      timer = setTimeout(() => {
+        if (cur !== el || !el.isConnected) return;
+        const r = el.getBoundingClientRect(), dock = !!el.closest("#addon-dock");
+        tip.classList.toggle("below", !dock);
+        const w = tip.offsetWidth, h = tip.offsetHeight;
+        let x = dock ? r.left - w - 12 : r.left + r.width / 2 - w / 2, y = dock ? r.top + r.height / 2 - h / 2 : r.bottom + 8;
+        x = Math.max(8, Math.min(innerWidth - w - 8, x)); y = Math.max(8, Math.min(innerHeight - h - 8, y));
+        tip.style.left = `${x}px`; tip.style.top = `${y}px`;
+        tip.classList.add("show");
+      }, 280);
+    });
+    document.addEventListener("pointerdown", hide, true);
+    document.addEventListener("pointerout", e => { if (cur && !cur.contains(e.relatedTarget)) hide(); });
   }
 
   bindControls() {
@@ -95,9 +152,12 @@ export class HUD {
     $("#t-now").addEventListener("click", () => { slider.value = 0; slider.dispatchEvent(new Event("input")); });
     $("#t-now").disabled = true;
     const controls = $("#controls");
+    const syncExp = () => $("#panel-toggle").setAttribute("aria-expanded", String(!controls.classList.contains("collapsed")));
     if (store.get("hud.controls") === "open") controls.classList.remove("collapsed");
+    syncExp();
     $("#panel-toggle").addEventListener("click", () => {
       controls.classList.toggle("collapsed");
+      syncExp();
       store.set("hud.controls", controls.classList.contains("collapsed") ? "closed" : "open");
     });
     const typing = t => t && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName || ""));
@@ -163,7 +223,7 @@ export class HUD {
       html += `<em title="Sun position shifted by ${offset > 0 ? "+" : ""}${offset} h">☀ ${pad2(t.getUTCHours())}:${pad2(t.getUTCMinutes())}Z</em>`;
     }
     const night = env?.night ?? 0;
-    const icon = night > 0.85 ? "☾" : night > 0.15 ? "◐" : "☀";
+    const icon = night > 0.85 ? ICONS.moon : night > 0.15 ? ICONS.dusk : ICONS.sun;
     html = `<span class="sunico" title="${night > 0.85 ? "Night" : night > 0.15 ? "Twilight" : "Day"} at the view centre (sun ${Math.round(env?.sunElev ?? 0)}°)">${icon}</span>${html}`;
     if (html !== this.cache.clock) { this.cache.clock = html; $("#clock").innerHTML = html; }
   }
@@ -195,92 +255,41 @@ export class HUD {
     $("#loading-text").textContent = text;
   }
 
-  // ------------------------------------------------------------------ flight card
+  // ------------------------------------------------------------------ flight card (see flightCard.js)
   showFlight(f) {
     this.flight = f;
-    const m = f.meta;
-    const airline = f.details?.airline || AIRLINE_NAMES[m.al] || "";
-    const model = f.details?.model || TYPE_NAMES[m.type] || (m.type ? m.type : CATEGORY_INFO[f.category]?.name || "");
-    const o = f.route.from, d = f.route.to;
-    const img = f.details?.image;
-    this.flightEl.innerHTML = `
-      <header>
-        <div><div class="cs">${esc(m.cs || m.fl || m.reg || f.id.toUpperCase())}${f.kind === "sim" ? `<span class="badge">SIM</span>` : `<span class="badge live">LIVE</span>`}</div>
-        <div class="sub">${esc([m.fl && m.fl !== m.cs ? m.fl : "", airline].filter(Boolean).join(" · ") || (f.kind === "sim" ? "Simulated flight" : "Unknown operator"))}</div></div>
-        <button class="x" id="f-close" title="Close (Esc)">✕</button>
-      </header>
-      ${img ? `<div class="photo" style="background-image:url('${esc(img)}')"><span>${esc(f.details.imageCredit || "")}</span></div>` : ""}
-      ${!o.code && !d.code ? `<div class="noroute">Route not broadcast by this aircraft<em id="f-arr"></em></div>` : `<div class="route">
-        <div class="ap" title="${esc(o.ap?.name || "")}"><b>${esc(o.code || "—")}</b><small>${esc(o.city || "")}</small><em id="f-dep">${esc(o.time || "")}</em></div>
-        <div class="track"><small id="f-pct"></small><div class="line"><div class="fill" id="f-prog"></div><div class="plane" id="f-plane">✈</div></div><small id="f-dist"></small></div>
-        <div class="ap r" title="${esc(d.ap?.name || "")}"><b>${esc(d.code || "—")}</b><small>${esc(d.city || "")}</small><em id="f-arr">${esc(d.time || "")}</em></div>
-      </div>`}
-      <div class="phase"><i></i><span id="f-phase"></span></div>
-      <div class="grid">
-        <div><label>Altitude</label><span id="f-alt"></span></div>
-        <div><label>Ground speed</label><span id="f-gs"></span></div>
-        <div><label>Vertical speed</label><span id="f-vs"></span></div>
-        <div><label>Track</label><span id="f-hdg"></span></div>
-        <div><label>Aircraft</label><span title="${esc(model)}">${esc(model || "—")}</span></div>
-        <div><label>Registration</label><span>${esc(m.reg || "—")}</span></div>
-        <div><label>Squawk</label><span>${esc(m.sq || "—")}</span></div>
-        <div><label>Source</label><span>${esc(f.kind === "sim" ? "Simulator" : sourceName(m.src))}${m.type ? ` · ${esc(m.type)}` : ""}</span></div>
-        ${f.extra ? f.extra.map(([k, v]) => `<div><label>${esc(k)}</label><span>${esc(v)}</span></div>`).join("") : ""}
-      </div>
-      <div class="cams">
-        ${["follow", "chase", "cockpit", "tower"].map(c => `<button data-cam="${c}" class="${this.cameraMode === c ? "on" : ""}">${{ follow: "Follow", chase: "Chase", cockpit: "Cockpit", tower: "Tower" }[c]}<kbd>${{ follow: "F", chase: "C", cockpit: "V", tower: "T" }[c]}</kbd></button>`).join("")}
-      </div>`;
-    this.flightEl.hidden = false;
-    this.fcache = {};
-    this.hasArrTime = !!d.time;
-    $("#f-close").addEventListener("click", () => this.h.deselect());
-    this.flightEl.querySelectorAll("[data-cam]").forEach(b => b.addEventListener("click", () => this.h.camera(b.dataset.cam)));
+    this.card?.destroy();
+    openPanel(this.flightEl);
+    this.card = new FlightCard(this.flightEl, f, this.h, this.cameraMode);
   }
 
   updateFlight(s) {
-    if (!this.flight || this.flightEl.hidden) return;
-    const c = this.fcache;
-    const set = (id, v) => { if (c[id] !== v) { c[id] = v; const el = $(id, this.flightEl); if (el) el.textContent = v; } };
-    set("#f-alt", s.gnd ? "On ground" : `${Math.round(s.altFt).toLocaleString()} ft`);
-    set("#f-gs", `${Math.round(s.gs / 0.514444)} kt`);
-    const fpm = Math.round(s.vs / 0.00508 / 50) * 50;
-    set("#f-vs", s.gnd ? "—" : `${fpm > 0 ? "▲ " : fpm < 0 ? "▼ " : ""}${Math.abs(fpm).toLocaleString()} fpm`);
-    set("#f-hdg", `${String(Math.round(s.hdg) % 360).padStart(3, "0")}°`);
-    set("#f-phase", s.phase || "");
-    if (s.progress != null) {
-      const p = Math.round(s.progress * 1000) / 10;
-      if (c.p !== p) {
-        c.p = p;
-        $("#f-prog", this.flightEl).style.width = `${p}%`;
-        $("#f-plane", this.flightEl).style.left = `${p}%`;
-      }
-      set("#f-pct", `${Math.round(p)}%`);
-    } else set("#f-pct", "");
-    set("#f-dist", s.remainKm != null ? `${Math.round(s.remainKm).toLocaleString()} km to go` : "");
-    if (!this.hasArrTime) set("#f-arr", s.eta ? `ETA ~${fmtUtc(s.eta)}` : "");
+    if (!this.flight || this.flightEl.hidden || !this.card) return;
+    this.card.update(s);
   }
 
   setCameraMode(mode) {
     this.cameraMode = mode;
-    this.flightEl.querySelectorAll("[data-cam]").forEach(b => b.classList.toggle("on", b.dataset.cam === mode));
+    this.card?.setCameraMode(mode);
     $("#cam-mode").textContent = CAM_LABEL[mode] || "";
     $("#cam-mode").hidden = mode === "free";
     this.root.classList.toggle("immersive", mode === "cockpit" || mode === "tower");
   }
 
-  hideFlight() { this.flight = null; this.flightEl.hidden = true; }
+  hideFlight() { this.flight = null; this.card?.destroy(); this.card = null; closePanel(this.flightEl); }
 
   // ------------------------------------------------------------------ airport panel
   showAirport(ap, extra = {}) {
-    if (!ap) { this.airportEl.hidden = true; this.ap = null; this.board = null; return; }
+    this.markQuick(ap);
+    if (!ap) { closePanel(this.airportEl); this.ap = null; this.board = null; return; }
     this.ap = ap;
     this.board = null;
     this.cache.board = null; // fresh DOM: the next board must render even if unchanged
-    this.airportEl.hidden = false;
+    openPanel(this.airportEl);
     this.airportEl.innerHTML = `
       <header>
         <div><div class="cs">${esc(ap.iata || ap.icao)} <small>${esc(ap.icao)}</small></div><div class="sub">${esc(ap.name)}</div><div class="sub dim">${esc([ap.city, ap.country].filter(Boolean).join(", "))} · elev ${Math.round(ap.elevFt).toLocaleString()} ft</div></div>
-        <div class="apbtns"><button id="a-orbit" title="Cinematic orbit (O)">⟳</button><button id="a-tower" title="Tower view (T)">♜</button><button class="x" id="a-close" title="Close">✕</button></div>
+        <div class="apbtns"><button class="icon-btn" id="a-orbit" data-tip="Cinematic orbit (O)" aria-label="Cinematic orbit">${ICONS.orbit}</button><button class="icon-btn" id="a-tower" data-tip="Tower view (T)" aria-label="Tower view">${ICONS.tower}</button><button class="icon-btn" id="a-close" data-tip="Close airport (Esc)" aria-label="Close airport panel">${ICONS.close}</button></div>
       </header>
       <div class="metar" id="a-metar"><span class="dim">Weather loading…</span></div>
       <div class="rwys" id="a-rwys">${ap.runways.map(r => `<span class="rwy" title="${Math.round(r.lenM)} m × ${Math.round(r.widthM)} m${r.lighted ? " · lit" : ""}">${esc(r.le)}/${esc(r.he)} <small>${(r.lenM / 0.3048 / 1000).toFixed(1)}k ft</small></span>`).join("")}</div>
@@ -297,6 +306,11 @@ export class HUD {
     }));
     $("#a-board").addEventListener("click", e => { const tr = e.target.closest("tr.click"); if (tr) this.h.select(tr.dataset.id, true); });
     if (extra.board) this.setBoard(extra.board);
+  }
+
+  markQuick(ap) {
+    const code = ap && (QUICK_AIRPORTS.includes(ap.icao) ? ap.icao : "");
+    this.root.querySelectorAll("#quick [data-ap]").forEach(b => b.classList.toggle("on", b.dataset.ap === code));
   }
 
   setMetar(m) {
@@ -332,27 +346,42 @@ export class HUD {
   }
 }
 
-function sourceName(s) { return { fr24: "FlightRadar24", adsb: "adsb.lol (ADS-B)" }[s] || s || "—"; }
 export { fmtTime, fmtUtc, esc };
 
+/** show a side panel (cancels a running close animation) */
+function openPanel(el) {
+  clearTimeout(el._closeT);
+  el.classList.remove("closing");
+  el.hidden = false;
+}
+/** hide a side panel after a short slide-out */
+function closePanel(el) {
+  if (el.hidden) return;
+  clearTimeout(el._closeT);
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { el.hidden = true; return; }
+  el.classList.add("closing");
+  el._closeT = setTimeout(() => { el.classList.remove("closing"); el.hidden = true; }, 180);
+}
+
 const TEMPLATE = `
-<div id="loading"><div class="logo"><span class="ring"></span><span class="ring r2"></span><span class="dot"></span></div><div class="brand">AERO<b>SCOPE</b> 3D</div><div id="loading-text">Initialising globe…</div></div>
+<div id="loading"><div class="logo"><span class="sweep"></span><span class="ring"></span><span class="ring r2"></span><span class="dot"></span></div><div class="brand">AERO<b>SCOPE</b>&nbsp;3D</div><div class="bar" aria-hidden="true"></div><div id="loading-text" role="status">Initialising globe…</div></div>
 <div id="topbar">
-  <div class="brand">AERO<b>SCOPE</b><span>3D</span></div>
-  <div class="searchbox"><input id="search" placeholder="Search flight, callsign, registration or airport" autocomplete="off" spellcheck="false"><kbd class="slash">/</kbd><div id="results" hidden></div></div>
-  <div class="modes"><button data-mode="live" class="on" title="Real-time traffic"><i class="live-dot"></i>LIVE</button><button data-mode="sim" title="Simulated worldwide traffic">SIM</button></div>
+  <div class="brand">${ICONS.mark}<div>AERO<b>SCOPE</b></div><span>3D</span></div>
+  <div class="searchbox">${ICONS.search}<input id="search" placeholder="Search flight, callsign, registration or airport" autocomplete="off" spellcheck="false" aria-label="Search flights and airports" aria-controls="results"><kbd class="slash">/</kbd><div id="results" role="listbox" hidden></div></div>
+  <div class="modes" role="group" aria-label="Traffic source"><button data-mode="live" class="on" data-tip="Real-time traffic"><i class="live-dot"></i>LIVE</button><button data-mode="sim" data-tip="Simulated worldwide traffic">SIM</button></div>
+  <span class="tb-sep"></span>
   <div class="stat"><b id="count">0</b><small id="count-label">aircraft live</small></div>
   <div id="sources"></div>
   <div class="clock" id="clock"></div>
-  <button id="help-btn" class="ghost" title="Shortcuts (?)">?</button>
+  <button id="help-btn" class="icon-btn" data-tip="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts and credits">${ICONS.help}</button>
 </div>
 <div id="cam-mode" hidden></div>
 <div id="left-col" class="col">
   <aside id="flight" class="panel" hidden></aside>
   <div class="spacer"></div>
   <div id="controls" class="panel small collapsed">
-    <button id="panel-toggle" class="ghost"><span>Layers &amp; time</span><i class="chev"></i></button>
-    <div class="body">
+    <button id="panel-toggle" class="ghost" aria-expanded="false" aria-controls="controls-body">${ICONS.layers}<span>Layers &amp; time</span><i class="chev"></i></button>
+    <div class="body" id="controls-body">
       <label class="row"><input type="checkbox" id="t-labels" checked> Flight labels <kbd>L</kbd></label>
       <label class="row" id="airsim-row"><input type="checkbox" id="t-airsim"> Simulated ground ops at airports</label>
       <label class="row"><input type="checkbox" id="t-shadows" checked> Sun shadows</label>
@@ -368,12 +397,13 @@ const TEMPLATE = `
   <aside id="airport" class="panel right" hidden></aside>
 </div>
 <div id="addon-dock"></div>
-<div id="quick"></div>
+<nav id="quick" aria-label="Quick airports"><span class="qlabel">${ICONS.pin}Airports</span><div class="qchips"></div></nav>
 <div id="legend"></div>
 <div id="perf"></div>
 <div id="toasts"></div>
-<div id="help" hidden><div class="card">
-  <h3>Controls</h3>
+<div id="help" hidden><div class="card" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <button class="icon-btn hx" aria-label="Close help">${ICONS.close}</button>
+  <h3 id="help-title">Controls</h3>
   <h4>Mouse</h4>
   <p><kbd>Click</kbd> aircraft / airport to inspect · <kbd>Left-drag</kbd> rotate · <kbd>Right-drag</kbd> / <kbd>Wheel</kbd> zoom · <kbd>Middle-drag</kbd> / <kbd>Ctrl</kbd>+drag tilt</p>
   <h4>Camera</h4>
