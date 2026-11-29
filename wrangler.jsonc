@@ -13,8 +13,9 @@
     // the Worker runs first only for the live-data routes; everything else is a static asset
     "run_worker_first": ["/api/*", "/ws"]
   },
-  // BACKEND_ORIGIN is set in the dashboard (Settings -> Variables and Secrets) so a deploy never
-  // overwrites it
+  // the Node backend (server/index.js) the Worker forwards /api and /ws to: Render web service
+  "vars": { "BACKEND_ORIGIN": "https://aeroscope3d.onrender.com" },
+  // keep any other variables added in the dashboard across deploys
   "keep_vars": true,
   "observability": { "enabled": true }
 }

@@ -5,8 +5,8 @@
 // through a cloudflared tunnel:
 //   /api/*  -> BACKEND_ORIGIN/api/*   (HTTP, passed through as-is)
 //   /ws     -> BACKEND_ORIGIN/ws      (WebSocket upgrade passed through)
-// BACKEND_ORIGIN is a Worker variable (dashboard: Settings -> Variables), e.g.
-// https://radar-backend.example.com or a https://<random>.trycloudflare.com quick tunnel.
+// BACKEND_ORIGIN (wrangler.jsonc "vars") is the backend's URL, e.g. the Render web service
+// https://aeroscope3d.onrender.com (or a cloudflared tunnel URL).
 
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, HEAD, OPTIONS", "access-control-allow-headers": "*" };
 
@@ -23,7 +23,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...CORS, "access-control-max-age": "86400" } });
 
     const origin = (env.BACKEND_ORIGIN || "").trim().replace(/\/+$/, "");
-    if (!/^https?:\/\//.test(origin)) return json(503, { error: "backend not configured", hint: "set the BACKEND_ORIGIN variable on this Worker to the cloudflared tunnel URL" });
+    if (!/^https?:\/\//.test(origin)) return json(503, { error: "backend not configured", hint: "set the BACKEND_ORIGIN variable (wrangler.jsonc vars) to the backend URL" });
 
     const target = new URL(url.pathname + url.search, origin);
     // new Request(target, request) keeps method, headers (incl. Upgrade: websocket) and body,
