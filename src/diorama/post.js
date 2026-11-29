@@ -173,8 +173,17 @@ void main() {
         vec3 V = normalize(camL - gL);
         vec3 Hh = normalize(sunL + V);
         float sunUp = smoothstep(-0.02, 0.12, sunL.z);
-        float spec = pow(max(dot(nrm, Hh), 0.0), 90.0) * sunUp * (1.0 - u_night);
+        { // fine ripples on top of the swell: small, sparkling glints instead of big blotches
+          float sf = s * 0.16;
+          vec2 q = gL.xy / sf + vec2(u_time * 0.35, u_time * 0.22);
+          float f0 = dio_noise(q), f1 = dio_noise(q + vec2(0.3, 0.0)), f2 = dio_noise(q + vec2(0.0, 0.3));
+          nrm = normalize(nrm + vec3((f0 - f1) * 1.4, (f0 - f2) * 1.4, 0.0));
+        }
+        float spec = pow(max(dot(nrm, Hh), 0.0), 260.0) * sunUp * (1.0 - u_night) * 0.5;
         vec3 wc = col * (0.93 + 0.16 * (h0 - 0.75));
+        // fine wind streaks (stretched ripples, scale follows the pixel footprint like the waves)
+        float fine = dio_noise(vec2(gL.x * 0.35 + gL.y * 0.12, gL.y * 1.4 - gL.x * 0.08) / (s * 0.09) + vec2(u_time * 0.25, 0.0));
+        wc *= 0.965 + 0.07 * fine;
         wc = mix(wc, wc * vec3(0.84, 0.95, 1.02), smoothstep(0.75, 1.0, m) * 0.5);
         wc += spec * vec3(1.0, 0.94, 0.82) * 1.4;
         wc += u_night * pow(max(dot(nrm, normalize(vec3(0.3, 0.6, 1.0))), 0.0), 40.0) * vec3(0.15, 0.17, 0.22);

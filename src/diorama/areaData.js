@@ -3,9 +3,18 @@
 // sent to the paint worker (which builds cached Path2D objects so tiles paint with one transform).
 import { D2R, R_EARTH, clamp } from "../core/geo.js";
 import { PAL } from "./palette.js";
+import { CameraController } from "../core/camera.js";
 
 const memo = new Map(); // icao -> Promise<area|null>
 const failed = new Map();
+
+/** the diorama's area frame for an airport (shared with terrainfx so both ask the server for the same box) */
+export function areaFrame(ap) {
+  const ext = CameraController.airportExtent(ap);
+  const R = clamp(ext.r * 1.25 + 1300, 2700, 5000);
+  const half = Math.min(R * 1.85, 9000);
+  return { R, half, center: { lat: ext.lat, lon: ext.lon }, box: areaBox(ext.lat, ext.lon, half) };
+}
 
 export function areaBox(lat, lon, half) {
   const dLat = half / (D2R * R_EARTH), dLon = half / (D2R * R_EARTH * Math.cos(lat * D2R));
@@ -49,7 +58,7 @@ export function prepareArea(raw, ap, center, half) {
   const lat0 = center.lat, lon0 = center.lon;
   const kx = D2R * R_EARTH * Math.cos(lat0 * D2R), ky = D2R * R_EARTH;
   const X = lon => (lon - lon0) * kx, Y = lat => (lat - lat0) * ky;
-  const out = { lat0, lon0, kx, ky, half, landuse: [], water: [], lines: [], roads: [], rails: [], buildings: [], hasData: !!raw };
+  const out = { lat0, lon0, kx, ky, half, landuse: [], water: [], lines: [], roads: [], rails: [], buildings: [], shoreline: [], hasData: !!raw };
 
   const bbOf = (rings, pad = 0) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -67,9 +76,39 @@ export function prepareArea(raw, ap, center, half) {
 
   if (raw) {
     const rank = Object.fromEntries(PAL.order.map((k, i) => [k, i]));
-    raw.landuse.forEach((f, i) => { if (PAL.landuse[f.kind]) out.landuse.push({ kind: f.kind, i, ...poly(f) }); });
+    raw.landuse.forEach((f, i) => { if (PAL.landuse[f.kind]) out.landuse.push({ kind: f.kind, sub: f.sub || "", i, ...poly(f) }); });
     out.landuse.sort((a, b) => (rank[a.kind] ?? 99) - (rank[b.kind] ?? 99) || a.i - b.i);
     for (const f of raw.water) out.water.push({ kind: f.kind, ...poly(f) });
+    // shore styling (schema v2; v1 areas fall back to the water outlines in the painter)
+    for (const s of raw.shoreline || []) {
+      if (!s.pts || s.pts.length < 2) continue;
+      const r = flat(s.pts);
+      out.shoreline.push({ kind: s.kind, w: s.w || 0, rings: [r], bb: bbOf([r], 40) });
+    }
+    // bays / harbours mapped as natural=water on top of the sea: no second shelf / rim inside the sea
+    const seas = out.water.filter(w => w.kind === "sea");
+    for (const w of out.water) {
+      if (w.kind === "sea" || !seas.length) continue;
+      const r = w.rings[0], n = r.length / 2, stepI = Math.max(1, Math.floor(n / 8));
+      let inside = 0, tot = 0;
+      for (let k = 0; k < n; k += stepI) {
+        tot++;
+        if (seas.some(q => r[k * 2] >= q.bb[0] && r[k * 2] <= q.bb[2] && r[k * 2 + 1] >= q.bb[1] && r[k * 2 + 1] <= q.bb[3] && inRings(r[k * 2], r[k * 2 + 1], q.rings))) inside++;
+      }
+      if (tot && inside / tot > 0.6) w.inSea = true;
+    }
+    // wetland / mud polygons lying in the water are islets / tidal flats: painted above the water
+    for (const f of out.landuse) {
+      if (f.kind !== "wetland") continue;
+      const r = f.rings[0], n = r.length / 2, stepI = Math.max(1, Math.floor(n / 10));
+      for (let k = 0; k < n && !f.islet; k += stepI) {
+        const x = r[k * 2], y = r[k * 2 + 1];
+        for (const w of out.water) {
+          if (x < w.bb[0] || x > w.bb[2] || y < w.bb[1] || y > w.bb[3]) continue;
+          if (inRings(x, y, w.rings)) { f.islet = true; break; }
+        }
+      }
+    }
     for (const l of raw.lines || []) {
       const r = flat(l.pts);
       out.lines.push({ kind: l.kind, w: l.w, tunnel: !!l.tunnel, rings: [r], bb: bbOf([r], l.w) });
@@ -143,4 +182,16 @@ function runwayHull(ap, X, Y) {
   const r = new Float64Array(hull.length * 2);
   hull.forEach((p, i) => { r[i * 2] = p[0]; r[i * 2 + 1] = p[1]; });
   return r;
+}
+
+/** even-odd point in polygon with holes (flat [x,y,...] rings) */
+function inRings(x, y, rings) {
+  let c = false;
+  for (const r of rings) {
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const ay = r[i + 1], by = r[j + 1];
+      if ((ay > y) !== (by > y) && x < ((r[j] - r[i]) * (y - ay)) / (by - ay) + r[i]) c = !c;
+    }
+  }
+  return c;
 }

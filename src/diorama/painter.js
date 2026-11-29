@@ -37,8 +37,9 @@ export function registerArea(area) {
   const id = ++areaSeq;
   const slim = {
     half: area.half, stripeAngle: area.stripeAngle,
-    landuse: area.landuse.map(f => ({ kind: f.kind, rings: f.rings, bb: f.bb })),
-    water: area.water.map(f => ({ kind: f.kind, rings: f.rings, bb: f.bb })),
+    landuse: area.landuse.map(f => ({ kind: f.kind, sub: f.sub || "", islet: !!f.islet, rings: f.rings, bb: f.bb })),
+    shoreline: (area.shoreline || []).map(f => ({ kind: f.kind, w: f.w, rings: f.rings, bb: f.bb })),
+    water: area.water.map(f => ({ kind: f.kind, inSea: !!f.inSea, rings: f.rings, bb: f.bb })),
     lines: area.lines.map(f => ({ kind: f.kind, w: f.w, tunnel: f.tunnel, rings: f.rings, bb: f.bb })),
     roads: area.roads.map(f => ({ cls: f.cls, lanes: f.lanes, oneway: f.oneway, bridge: f.bridge, w: f.w, rank: f.rank, len: f.len, rings: f.rings, bb: f.bb })),
     rails: area.rails.map(f => ({ kind: f.kind, bridge: f.bridge, service: f.service, rings: f.rings, bb: f.bb })),

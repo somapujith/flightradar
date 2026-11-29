@@ -2,9 +2,8 @@
 // Owns: the painted map (imagery layers), extruded area buildings, airport recolouring, the
 // post-processing (clouds / water / grade / tilt-shift) and the tabletop camera with its limits.
 import * as Cesium from "cesium";
-import { CameraController } from "../core/camera.js";
 import { D2R, clamp, smoothstep, dist, sunElevation } from "../core/geo.js";
-import { areaBox, fetchArea, prepareArea } from "./areaData.js";
+import { areaBox, areaFrame, fetchArea, prepareArea } from "./areaData.js";
 import { DioramaImagery, registerArea, dropArea, waterMaskCanvas } from "./painter.js";
 import { DioramaBuildings } from "./buildings.js";
 import { DioramaPost } from "./post.js";
@@ -143,11 +142,8 @@ export class Diorama {
   bundleFor(ap) {
     const hit = this.cache.get(ap.icao);
     if (hit) return hit;
-    const ext = CameraController.airportExtent(ap);
-    const R = clamp(ext.r * 1.25 + 1300, 2700, 5000);
-    const half = Math.min(R * 1.85, 9000);
-    const center = { lat: ext.lat, lon: ext.lon };
-    const centerWC = Cesium.Cartesian3.fromDegrees(ext.lon, ext.lat, 0);
+    const { R, half, center } = areaFrame(ap);
+    const centerWC = Cesium.Cartesian3.fromDegrees(center.lon, center.lat, 0);
     const enu = Cesium.Transforms.eastNorthUpToFixedFrame(centerWC);
     const b = { ap, R, half, center, centerWC, enu, area: null, areaId: 0, layers: [], buildings: null, mask: null, status: "loading" };
     // placeholder map right away (base land + airfield grass), real OSM area when it arrives

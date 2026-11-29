@@ -24,6 +24,11 @@ export function hydrate(area) {
   for (const f of area.landuse) f.path = pathOf(f.rings, true);
   for (const f of area.water) f.path = pathOf(f.rings, true);
   for (const f of area.lines) f.path = pathOf(f.rings, false);
+  area.shoreline = area.shoreline || [];
+  for (const f of area.shoreline) f.path = pathOf(f.rings, false);
+  // the real coastline (v2): sea shelves follow it instead of the assembled sea polygon, whose
+  // closing chords across open water would otherwise show up as light bands
+  area.coastPath = area.shoreline.length ? pathOf(area.shoreline.map(f => f.rings[0]), false) : null;
   for (const f of area.roads) f.path = pathOf(f.rings, false);
   for (const f of area.rails) f.path = pathOf(f.rings, false);
   for (const b of area.buildings) {
@@ -70,22 +75,66 @@ function paintDay(ctx, A, T, shadow) {
       ctx.fillRect(T.x0, T.y0, T.x1 - T.x0, T.y1 - T.y0);
       ctx.restore();
     }
+    // grass texture variation: darker scrub patches, sandy bare spots, fine tufts up close
+    if (ppm > 0.06 && GRASSY.has(f.kind)) {
+      ctx.save();
+      ctx.clip(f.path, "evenodd");
+      setPattern(P.patches, 0.3, 1);
+      ctx.globalAlpha = f.kind === "aerodrome" ? 0.55 : f.kind === "scrub" ? 1 : 0.8;
+      ctx.fillStyle = P.patches;
+      ctx.fillRect(T.x0, T.y0, T.x1 - T.x0, T.y1 - T.y0);
+      if (ppm > 1.1) {
+        setPattern(P.tufts, 0, 1);
+        ctx.globalAlpha = Math.min(1, (ppm - 1.1) * 1.5);
+        ctx.fillStyle = P.tufts;
+        ctx.fillRect(T.x0, T.y0, T.x1 - T.x0, T.y1 - T.y0);
+      }
+      ctx.restore();
+    }
   }
+  // ---- shore bands on the land side (water is filled over the seaward half)
+  shoreBands(ctx, A, T);
   // ---- water: fill, then shallow shelf + bright rim along the shores
   for (const w of A.water) {
-    if (!hit(w.bb, T)) continue;
+    if (w.inSea || !hit(w.bb, T)) continue;
     ctx.fillStyle = w.kind === "sea" ? PAL.waterDeep : PAL.water;
     ctx.fill(w.path, "evenodd");
   }
   ctx.lineJoin = "round";
   for (const w of A.water) {
-    if (!hit(w.bb, T, 120)) continue;
+    if (w.inSea || !hit(w.bb, T, 120)) continue;
     ctx.save();
     ctx.clip(w.path, "evenodd");
-    if (w.kind === "sea") { ctx.strokeStyle = "rgba(44,139,152,0.9)"; ctx.lineWidth = 220; ctx.stroke(w.path); }
-    ctx.strokeStyle = PAL.waterShallow; ctx.lineWidth = 70; ctx.stroke(w.path);
-    ctx.strokeStyle = PAL.waterEdge; ctx.lineWidth = Math.max(4, 1.2 / ppm); ctx.stroke(w.path);
+    const edge = w.kind === "sea" && A.coastPath ? A.coastPath : w.path;
+    // shallow shelf as a soft gradient (stacked translucent strokes) rather than hard-edged bands
+    const shelf = w.kind === "sea" ? SHELF_SEA : SHELF_LAKE;
+    for (const [wd, col] of shelf) { ctx.strokeStyle = col; ctx.lineWidth = wd; ctx.stroke(edge); }
+    ctx.strokeStyle = PAL.waterEdge; ctx.lineWidth = Math.max(4, 1.2 / ppm); ctx.stroke(edge);
+    if (ppm > 0.12) { // broken foam line just off the waterline
+      ctx.setLineDash([7, 4, 13, 6, 4, 5]);
+      ctx.strokeStyle = "rgba(246,252,250,0.55)"; ctx.lineWidth = Math.max(9, 2 / ppm); ctx.stroke(edge);
+      ctx.setLineDash([]);
+    }
     ctx.restore();
+  }
+  // ---- marsh islets / tidal flats lying in the water
+  for (const f of A.landuse) {
+    if (!f.islet || !hit(f.bb, T)) continue;
+    const mud = /^(mud|tidalflat)$/.test(f.sub);
+    ctx.strokeStyle = mud ? "rgba(150,136,100,0.55)" : "rgba(176,160,118,0.75)";
+    ctx.lineWidth = mud ? 6 : 3.5; ctx.stroke(f.path);
+    ctx.fillStyle = mud ? "#b7a67e" : "#7c9655";
+    ctx.fill(f.path, "evenodd");
+    if (ppm > 0.15) {
+      ctx.save();
+      ctx.clip(f.path, "evenodd");
+      const pat = mud ? P.grain : P.marsh;
+      setPattern(pat, 0, 1);
+      ctx.fillStyle = pat;
+      ctx.fillRect(T.x0, T.y0, T.x1 - T.x0, T.y1 - T.y0);
+      ctx.restore();
+    }
+    ctx.strokeStyle = mud ? "rgba(120,108,80,0.5)" : "rgba(58,82,40,0.55)"; ctx.lineWidth = Math.max(0.8, 0.9 / ppm); ctx.stroke(f.path);
   }
   ctx.lineCap = "round";
   for (const l of A.lines) {
@@ -93,6 +142,7 @@ function paintDay(ctx, A, T, shadow) {
     if (l.kind === "pier" || l.kind === "breakwater" || l.kind === "groyne") {
       ctx.strokeStyle = "rgba(60,60,60,0.25)"; ctx.lineWidth = l.w + 2; ctx.stroke(l.path);
       ctx.strokeStyle = l.kind === "pier" ? "#cbb898" : "#b9b4aa"; ctx.lineWidth = l.w; ctx.stroke(l.path);
+      if (l.kind !== "pier" && ppm > 0.2) { setPattern(P.rubble, 0, 1); ctx.strokeStyle = P.rubble; ctx.lineWidth = l.w + 2; ctx.stroke(l.path); }
     } else {
       if (l.w * ppm < 0.25) continue;
       ctx.strokeStyle = PAL.water; ctx.lineWidth = Math.max(l.w, 0.8 / ppm); ctx.stroke(l.path);
@@ -134,6 +184,42 @@ function paintDay(ctx, A, T, shadow) {
     for (const b of blds) ctx.stroke(b.path);
   }
   return tileArea;
+}
+
+const SHELF_SEA = [[260, "rgba(48,146,158,0.18)"], [200, "rgba(52,150,160,0.2)"], [150, "rgba(60,158,164,0.22)"], [104, "rgba(72,168,170,0.24)"], [66, "rgba(92,182,180,0.26)"], [34, "rgba(116,196,190,0.3)"]];
+const SHELF_LAKE = [[80, "rgba(92,182,180,0.22)"], [48, "rgba(104,190,186,0.26)"], [22, "rgba(120,200,194,0.3)"]];
+const GRASSY = new Set(["aerodrome", "grass", "meadow", "scrub", "wetland", "park"]);
+
+/** land-side shore bands: riprap rubble, seawall copings, beaches, natural sand / mud edges + wet line */
+function shoreBands(ctx, A, T) {
+  const P = patterns, ppm = T.ppm;
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  let list = A.shoreline;
+  if (!list.length) { // v1 areas: the outline of the sea / larger lakes, natural style
+    list = [];
+    for (const w of A.water) if (w.kind !== "river" && !w.inSea) list.push({ kind: "natural", path: w.path, bb: w.bb });
+  }
+  const st = (style, wid, f) => { ctx.strokeStyle = style; ctx.lineWidth = wid; ctx.stroke(f.path); };
+  for (const f of list) {
+    if (!hit(f.bb, T, 60)) continue;
+    if (f.kind === "riprap") {
+      st("#a69d8c", 18, f);
+      if (ppm > 0.18) { setPattern(P.rubble, 0, 1); st(P.rubble, 17, f); }
+      st("rgba(84,80,68,0.55)", 3.2, f);
+    } else if (f.kind === "seawall") {
+      st("#cbc5b8", 3, f);
+      st("rgba(70,70,66,0.45)", 1.2, f);
+    } else if (f.kind === "beach") {
+      st("#ecdfb4", 46, f);
+      if (ppm > 0.18) { setPattern(P.grain, 0, 1); st(P.grain, 44, f); }
+      st("rgba(198,180,134,0.85)", 14, f);
+      st("rgba(150,134,98,0.5)", 4, f);
+    } else if (f.kind === "natural") {
+      st("rgba(206,190,146,0.92)", 16, f);
+      if (ppm > 0.18) { setPattern(P.grain, 0, 1); st(P.grain, 15, f); }
+      st("rgba(150,136,100,0.7)", 5, f);
+    }
+  }
 }
 
 function roads(ctx, A, T, bridges) {
@@ -252,6 +338,8 @@ export function paintMask(A, S) {
   for (const l of A.lines) if (!l.tunnel && !pier(l)) { g.lineWidth = l.w; g.stroke(l.path); }
   g.strokeStyle = "#000";
   for (const l of A.lines) if (pier(l)) { g.lineWidth = l.w + 2; g.stroke(l.path); }
+  g.fillStyle = "#000";
+  for (const f of A.landuse) if (f.islet) g.fill(f.path, "evenodd");
   const out = mkCanvas(S, S);
   const o = out.getContext("2d");
   o.filter = "blur(2.5px)";
@@ -319,7 +407,53 @@ function makePatterns() {
     g.fillStyle = "rgba(255,255,255,0.55)";
     for (let x = 0; x < s; x += 8) { g.fillRect(x, 4, 1.4, 16); g.fillRect(x, 36, 1.4, 16); }
   });
-  return { forest: trees, orchard: scrub, scrub, wetland: reeds, farmland: furrows, aerodrome: stripes, golf: stripes, pitch: stripes, park: stripes, grass: stripes, parking };
+  // riprap rubble: packed grey-beige stones with a light top and a dark contact shadow
+  const rubble = mk(96, 7 / 96, (g, s) => {
+    const cols = ["#9c968b", "#a9a395", "#8a847a", "#b5ab95", "#7f776c", "#a49883", "#c2baa8", "#938a7b"];
+    for (let i = 0; i < 70; i++) {
+      const x = rnd() * s, y = rnd() * s, rx = 3 + rnd() * 6, ry = rx * (0.6 + rnd() * 0.4), a = rnd() * 3;
+      for (const [dx, dy] of [[0, 0], [s, 0], [-s, 0], [0, s], [0, -s]]) {
+        g.fillStyle = "rgba(50,46,40,0.45)"; g.beginPath(); g.ellipse(x + dx + 1.5, y + dy + 1.5, rx, ry, a, 0, 7); g.fill();
+        g.fillStyle = cols[i % cols.length]; g.beginPath(); g.ellipse(x + dx, y + dy, rx, ry, a, 0, 7); g.fill();
+        g.fillStyle = "rgba(255,250,235,0.22)"; g.beginPath(); g.ellipse(x + dx - rx * 0.25, y + dy - ry * 0.25, rx * 0.5, ry * 0.45, a, 0, 7); g.fill();
+      }
+    }
+  });
+  // grass variation: dark scrub clusters, sandy bare patches, lighter dry grass
+  const patches = mk(256, 220 / 256, (g, s) => {
+    const blob = (x, y, r, col, n) => {
+      g.fillStyle = col;
+      for (let k = 0; k < n; k++) {
+        const a = rnd() * 6.283, d = rnd() * r, rr = r * (0.25 + rnd() * 0.4);
+        for (const [dx, dy] of [[0, 0], [s, 0], [-s, 0], [0, s], [0, -s], [s, s], [-s, -s], [s, -s], [-s, s]]) { g.beginPath(); g.arc(x + Math.cos(a) * d + dx, y + Math.sin(a) * d + dy, rr, 0, 7); g.fill(); }
+      }
+    };
+    for (let i = 0; i < 7; i++) blob(rnd() * s, rnd() * s, 10 + rnd() * 16, "rgba(196,214,128,0.16)", 9);
+    for (let i = 0; i < 9; i++) blob(rnd() * s, rnd() * s, 8 + rnd() * 12, "rgba(222,204,156,0.5)", 7);
+    for (let i = 0; i < 14; i++) blob(rnd() * s, rnd() * s, 7 + rnd() * 14, "rgba(60,92,38,0.3)", 12);
+    g.fillStyle = "rgba(52,80,34,0.45)";
+    for (let i = 0; i < 160; i++) { g.beginPath(); g.arc(rnd() * s, rnd() * s, 0.8 + rnd() * 1.6, 0, 7); g.fill(); }
+  });
+  const tufts = mk(128, 14 / 128, (g, s) => {
+    g.lineWidth = 1.4; g.lineCap = "round";
+    for (let i = 0; i < 60; i++) {
+      const x = rnd() * s, y = rnd() * s, h = 3 + rnd() * 3;
+      g.strokeStyle = i % 4 ? "rgba(70,100,45,0.42)" : "rgba(210,224,150,0.35)";
+      g.beginPath(); g.moveTo(x - h * 0.5, y - h); g.lineTo(x, y); g.lineTo(x + h * 0.5, y - h); g.stroke();
+    }
+  });
+  const grain = mk(64, 5 / 64, (g, s) => {
+    for (let i = 0; i < 140; i++) { g.fillStyle = i % 3 ? "rgba(150,132,96,0.28)" : "rgba(255,250,232,0.35)"; g.fillRect(rnd() * s, rnd() * s, 1.3, 1.3); }
+    for (let i = 0; i < 6; i++) { g.fillStyle = "rgba(128,120,104,0.55)"; g.beginPath(); g.arc(rnd() * s, rnd() * s, 1.6 + rnd() * 1.5, 0, 7); g.fill(); }
+  });
+  const marsh = mk(96, 14 / 96, (g, s) => {
+    for (let i = 0; i < 90; i++) {
+      const x = rnd() * s, y = rnd() * s, r = 2 + rnd() * 4;
+      g.fillStyle = i % 3 ? "rgba(52,82,36,0.5)" : "rgba(150,176,96,0.45)";
+      g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    }
+  });
+  return { forest: trees, orchard: scrub, scrub, wetland: reeds, farmland: furrows, aerodrome: stripes, golf: stripes, pitch: stripes, park: stripes, grass: stripes, parking, rubble, patches, tufts, grain, marsh };
 }
 
 function mulberry(a) {
