@@ -12,6 +12,13 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 const GIBS = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best";
+// night side: the globe lights the dark hemisphere with an ambient term, so full-strength white
+// cloud / coloured radar would cover the city lights with a grey-teal veil. Keep them faint
+// (moonlit cloud tops) - the day side is unchanged.
+const CLOUD_NIGHT = 0.3, RADAR_NIGHT = 0.4;
+// geostationary disk feather: cos of the great-circle angle from the sub-satellite point where a
+// disk is fully used (42°) and where it has faded out (72°; the usable limb is ~78-81°)
+const DISK_FULL = Math.cos(42 * Math.PI / 180), DISK_EDGE = Math.cos(72 * Math.PI / 180);
 // sub-satellite longitude -> usable disk (deg of longitude either side)
 const SATS = [
   { id: "GOES-East_ABI_Band13_Clean_Infrared", lon: -75.2, reach: 78 },
@@ -29,6 +36,15 @@ const ALPHA_LUT = (() => {
   }
   return lut;
 })();
+// cloud brightness by cloud-top temperature (same grey index): low/warm cloud a soft grey, cold
+// high tops bright white. Shading by temperature (not by the clamped opacity) keeps texture in
+// thick decks, which otherwise render as one flat milky sheet.
+const SHADE_LUT = (() => {
+  const lut = new Uint8ClampedArray(256);
+  for (let g = 0; g < 256; g++) lut[g] = Math.round(190 + 58 * smooth(4, -58, 57.4 - 0.3867 * g));
+  return lut;
+})();
+const SHADE_COLD = 250; // colour-enhanced palette entries (<= -19 °C, deep convection)
 
 async function latestTime(layer) {
   const now = Date.now();
@@ -53,7 +69,9 @@ class GeoIRProvider {
     this.tilingScheme = new Cesium.WebMercatorTilingScheme();
     this.rectangle = this.tilingScheme.rectangle;
     this.tileWidth = 256; this.tileHeight = 256;
-    this.minimumLevel = 2; this.maximumLevel = 5;
+    // GoogleMapsCompatible_Level6 = native ~2.4 km/px at level 6; going there (was 5) halves the
+    // magnification blur at regional zoom. Never above 6: GIBS has no deeper tiles (404s).
+    this.minimumLevel = 2; this.maximumLevel = 6;
     this.tileDiscardPolicy = undefined;
     this.errorEvent = new Cesium.Event();
     this.credit = new Cesium.Credit('Clouds: <a href="https://earthdata.nasa.gov/gibs" target="_blank">NASA GIBS</a> (GOES-East/West ABI, Himawari AHI IR)', false);
@@ -100,7 +118,7 @@ function tileSeen(x, y, level, satLon) {
     const dl = sl < w ? w - sl : sl > e ? sl - e : 0;
     best = Math.max(best, Math.cos(cl * Math.PI / 180) * Math.cos(Math.min(180, dl) * Math.PI / 180));
   }
-  return best > 0.34;
+  return best > DISK_EDGE;
 }
 
 let _empty;
@@ -144,16 +162,20 @@ function composite(list, x, y, level) {
     for (let i = 0, p = 0; i < 65536; i++, p += 4) {
       if (src[p + 3] < 8) continue;
       const cg = cosLat[i >> 8] * cosDl[i & 255]; // cos of great-circle angle from the sub-satellite point
-      if (cg < 0.34) continue; // > ~70°
-      const wv = cg >= 0.57 ? 1 : (cg - 0.34) / 0.23; // fade between ~55° and ~70°
+      if (cg < DISK_EDGE) continue; // > ~72° from the sub-satellite point
+      // wide, eased feather (~42° -> 72°): the disks end without a visible line, and the area no
+      // geostationary disk here covers (Europe/Africa/W Asia: GIBS has no Meteosat) fades out
+      // gradually instead of stopping at a straight front
+      const f = cg >= DISK_FULL ? 1 : smooth(DISK_EDGE, DISK_FULL, cg);
+      const wv = f * f;
       const r = src[p], g = src[p + 1], b = src[p + 2];
-      let a;
-      if (Math.abs(r - g) < 7 && Math.abs(g - b) < 7) a = ALPHA_LUT[g];
-      else a = 255; // colour-enhanced = very cold cloud tops
+      let a, v;
+      if (Math.abs(r - g) < 7 && Math.abs(g - b) < 7) { a = ALPHA_LUT[g]; v = SHADE_LUT[g]; }
+      else { a = 255; v = SHADE_COLD; } // colour-enhanced = very cold cloud tops
       a = Math.round(a * wv);
       if (a > D[p + 3]) {
-        const v = 200 + (a >> 3) + (a > 230 ? 16 : 0);
-        D[p] = v; D[p + 1] = v + 3; D[p + 2] = Math.min(255, v + 10); D[p + 3] = a;
+        // continuous tone ramp (the old +16 step at a > 230 drew contour bands in thick cloud)
+        D[p] = v; D[p + 1] = v + 3; D[p + 2] = Math.min(255, v + 8); D[p + 3] = a;
       }
     }
   }
@@ -255,19 +277,21 @@ export class GlobalLayers {
     // new layers fade in over ~6 s once their first tiles had a chance to load; old ones fade out
     const step = dt / 6;
     const cloudA = this.enabled && this.showClouds ? 0.92 * smooth(9000, 120000, camH) : 0;
-    const radarA = this.enabled && this.showRadar ? (0.62 * smooth(4000, 250000, camH)) * (1 - 0.6 * smooth(4e6, 1.4e7, camH)) : 0;
+    // radar: full detail up to regional views, then a faint hint from orbit (its blocky teal/green
+    // returns otherwise read as stains on the globe, especially over the dark night side)
+    const radarA = this.enabled && this.showRadar ? (0.62 * smooth(4000, 250000, camH)) * (1 - 0.7 * smooth(2.5e6, 9e6, camH)) : 0;
     for (const [cur, old, A, isCloud] of [[this.cloud, this.cloudOld, cloudA, true], [this.radar, this.radarOld, radarA, false]]) {
       if (cur) {
         cur._age = (cur._age || 0) + dt;
         if (cur._age > 2.5) cur._fade = Math.min(1, cur._fade + step);
         cur.alpha = A * cur._fade;
         cur.show = cur.alpha > 0.003;
-        if (isCloud) { cur.nightAlpha = 0.75; cur.dayAlpha = 1; }
+        cur.nightAlpha = isCloud ? CLOUD_NIGHT : RADAR_NIGHT; cur.dayAlpha = 1;
       }
       if (old) {
         old._fade = Math.max(0, old._fade - step * (cur?._fade >= 0.5 ? 1.5 : 0.3));
         old.alpha = A * old._fade;
-        if (isCloud) { old.nightAlpha = 0.75; old.dayAlpha = 1; }
+        old.nightAlpha = isCloud ? CLOUD_NIGHT : RADAR_NIGHT; old.dayAlpha = 1;
         if (old._fade <= 0) { this.layers.remove(old, true); if (isCloud) this.cloudOld = null; else this.radarOld = null; }
       }
     }

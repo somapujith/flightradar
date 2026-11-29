@@ -74,3 +74,17 @@ side-to-side axis is scaled, so the wheels stay round.
 No openly licensed models with a direct download were found for these, so the app keeps its
 procedural versions: pushback tug, baggage carts, jet bridge, control tower, windsock, and a
 dedicated regional jet (CRJ or E-Jet).
+
+## Star field sky box (`public/sky/*.jpg`)
+
+| Files | Source | Author / credit | Licence | Changes |
+|---|---|---|---|---|
+| `px.jpg` `nx.jpg` `py.jpg` `ny.jpg` `pz.jpg` `nz.jpg` | [NASA SVS "Deep Star Maps 2020"](https://svs.gsfc.nasa.gov/4851), file `starmap_2020_8k.exr` (8192×4096, celestial ICRF/J2000 coordinates) | NASA/Goddard Space Flight Center Scientific Visualization Studio. Star data: Gaia DR2 (ESA/Gaia/DPAC), Hipparcos, Tycho-2 | Public domain ("All of our content is in the public domain (unless otherwise noted)", [SVS help/FAQ](https://svs.gsfc.nasa.gov/help/)); no exception is noted on the page. Credit is given as requested | Converted by `scripts/build-sky.mjs`: equirectangular → six 2048 px cube faces in Cesium's sky-box (TEME/ICRF) orientation, 3×3 supersampled, tone-mapped from linear HDR (exposure 0.75, soft shoulder, black clip), saturation ×0.85, JPEG q85 4:4:4 |
+
+The app also shows this credit in Cesium's credit display. The source EXR is not in the
+repository; to rebuild, download it from the page above and run
+`node scripts/build-sky.mjs <starmap_2020_8k.exr> public/sky`.
+
+Night-side imagery is streamed at run time (not stored in the repository): NASA GIBS
+`VIIRS_Black_Marble` (2016), NASA Earth Observatory / NASA GIBS, public domain; credited in the
+app's credit display.

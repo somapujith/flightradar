@@ -9,6 +9,12 @@ import { sunElevation, smoothstep, clamp } from "./geo.js";
 
 const MOON_ENTER_H = 60000, MOON_EXIT_H = 85000; // camera height hysteresis (m)
 const MOON_ENTER_N = 0.72, MOON_EXIT_N = 0.62; // night factor hysteresis
+// night-lights tone: layer brightness at the reference light factor NIGHT_REF_K (0.3 ambient x
+// sun 2.3). The layer gamma g (viewer.js) raises the colour to 1/g after brightness, so keeping the
+// look constant under another light factor K needs brightness x (REF_K / K)^g.
+const NIGHT_REF_K = 0.69, NIGHT_BRIGHTNESS = 2.0;
+// from orbit a slightly lower sun keeps the day side contrasty (deep oceans, less washed-out haze)
+const SPACE_SUN = 1.6;
 
 export class Environment {
   constructor(viewer, layers) {
@@ -19,6 +25,8 @@ export class Environment {
     this.sunElev = 0;
     this.moonlit = false;
     this.lightsEnabled = true;
+    this.nightBrightness = NIGHT_BRIGHTNESS; // night-lights exposure (tunable)
+    this.spaceSun = SPACE_SUN; // sun intensity seen from orbit
     this.sun = new Cesium.SunLight({ intensity: 2.2 });
     this.moon = new Cesium.DirectionalLight({ direction: new Cesium.Cartesian3(0, 0, -1), color: new Cesium.Color(0.62, 0.72, 1.0, 1), intensity: 0.5 });
     viewer.scene.light = this.sun;
@@ -49,15 +57,19 @@ export class Environment {
       const up = Cesium.Cartesian3.normalize(scene.camera.positionWC, scratch);
       this.moon.direction = Cesium.Cartesian3.negate(up, this.moon.direction);
       this.moon.intensity = 0.42 + 0.12 * (1 - n);
-    } else {
+    }
+    const space = smoothstep(60000, 2.5e6, camH); // 0 near the ground .. 1 from orbit
+    if (!moon) {
       if (scene.light !== this.sun) scene.light = this.sun;
-      this.sun.intensity = clamp(2.3 * (1 - n * 1.15), 0.25, 2.3);
+      // near the ground the sun dims with the local night (models); from orbit the real sun lights
+      // the day hemisphere fully wherever the camera happens to look
+      const local = clamp(2.3 * (1 - n * 1.15), 0.25, 2.3);
+      this.sun.intensity = local + (this.spaceSun - local) * space;
     }
 
     // imagery: in sunlight the shader picks day/night alpha per pixel from the real sun angle;
     // under moonlight every pixel counts as "day", so night tinting is done via the day alphas.
     const { base, nightLights } = this.layers;
-    const space = smoothstep(60000, 2.5e6, camH); // 0 near the ground .. 1 from orbit
     const lights = this.lightsEnabled;
     if (base) {
       base.dayAlpha = moon ? 1 - 0.25 * n : 1;
@@ -70,6 +82,19 @@ export class Environment {
       const near = smoothstep(2500, 22000, camH);
       nightLights.nightAlpha = 0.5 + 0.5 * near;
       nightLights.dayAlpha = moon ? n * 0.75 * near : 0;
+      // The globe shader multiplies the night side by (ambient 0.3 x light intensity), or by the
+      // moonlight close up, then applies exposure 1-exp(-2x). Normalise the layer so the same
+      // Black Marble pixel looks the same under any light: warm, crisp lights on a deep navy
+      // ground instead of the old over-brightened grey haze.
+      const lightK = moon ? this.moon.intensity : 0.3 * this.sun.intensity;
+      const comp = Math.pow(clamp(NIGHT_REF_K / Math.max(lightK, 1e-3), 0.25, 10), nightLights.gamma);
+      // below ~1500 km the 500 m Black Marble pixels are magnified: tone them down a little so
+      // dense cores stay lit texture instead of saturating into one white blob
+      const closeTaper = 0.55 + 0.45 * smoothstep(1e5, 1.5e6, camH);
+      nightLights.brightness = this.nightBrightness * comp * closeTaper;
+      // close to the ground the unlit (navy) background is keyed out so the lights overlay the
+      // dimmed satellite ground; from orbit the whole image is the night side (no keyed fringes)
+      nightLights.colorToAlphaThreshold = 0.1 * (1 - smoothstep(150000, 1.5e6, camH));
     }
     const sm = scene.shadowMap;
     const wantShadows = this.shadowsWanted && n < 0.6 && camH < 25000;
