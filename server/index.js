@@ -48,6 +48,71 @@ const send = (res, code, body, type = "application/json", extra = {}) => {
   res.end(typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 };
 
+// ------------------------------------------------------------------ OpenWeatherMap (optional)
+const owm = {
+  status: { name: "OpenWeatherMap", configured: !!config.openweather.apiKey, ok: false, rejected: false, lastOk: 0, lastErr: config.openweather.apiKey ? "" : "not configured" },
+  rejectedUntil: 0,
+  tiles: new Map(), // LRU: key -> {t, buf}
+  check() {
+    if (!config.openweather.apiKey) throw httpError(404, "not configured");
+    if (Date.now() < this.rejectedUntil) throw httpError(503, "key rejected");
+  },
+  async call(url) {
+    this.check();
+    let r;
+    try { r = await fetch(`${url}${url.includes("?") ? "&" : "?"}appid=${encodeURIComponent(config.openweather.apiKey)}`, { headers: { "user-agent": config.userAgent }, signal: AbortSignal.timeout(10000) }); }
+    catch (e) { this.status.ok = false; this.status.lastErr = e.name === "TimeoutError" ? "timeout" : "network error"; throw httpError(502, `OpenWeatherMap ${this.status.lastErr}`); }
+    if (r.status === 401) {
+      r.body?.cancel().catch(() => {});
+      this.rejectedUntil = Date.now() + 15 * 60000;
+      Object.assign(this.status, { ok: false, rejected: true, lastErr: "key rejected (HTTP 401), retrying in 15 min" });
+      console.warn("[owm] API key rejected (HTTP 401); backing off 15 min");
+      throw httpError(503, "key rejected");
+    }
+    if (r.status === 429) { r.body?.cancel().catch(() => {}); this.status.lastErr = "rate limited"; throw httpError(503, "OpenWeatherMap rate limited"); }
+    if (!r.ok) { r.body?.cancel().catch(() => {}); this.status.lastErr = `HTTP ${r.status}`; throw httpError(502, `OpenWeatherMap HTTP ${r.status}`); }
+    Object.assign(this.status, { ok: true, rejected: false, lastOk: Date.now(), lastErr: "" });
+    return r;
+  },
+};
+
+async function owmWeather(url) {
+  const lat = Number(url.searchParams.get("lat")), lon = Number(url.searchParams.get("lon"));
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) throw httpError(400, "lat & lon required");
+  owm.check();
+  const la = Math.round(lat * 10) / 10, lo = Math.round(lon * 10) / 10;
+  return cached(`owm:${la},${lo}`, 600000, async () => {
+    const r = await owm.call(`https://api.openweathermap.org/data/2.5/weather?lat=${la}&lon=${lo}&units=metric`);
+    const j = await r.json();
+    const w = j.weather?.[0] || {};
+    const dt = (j.dt || Date.now() / 1000);
+    return {
+      source: "openweathermap", lat: j.coord?.lat ?? la, lon: j.coord?.lon ?? lo, time: dt * 1000,
+      cloudCover: j.clouds?.all ?? 0, rain1h: j.rain?.["1h"] || 0, snow1h: j.snow?.["1h"] || 0,
+      visibility: j.visibility ?? null, windSpeed: j.wind?.speed ?? 0, windDir: j.wind?.deg ?? 0, windGust: j.wind?.gust ?? null,
+      tempC: j.main?.temp ?? null, weatherId: w.id ?? null, description: w.description || "",
+      isDay: j.sys?.sunrise && j.sys?.sunset ? dt >= j.sys.sunrise && dt < j.sys.sunset : true,
+      thunder: w.id >= 200 && w.id < 300,
+    };
+  }, 30000);
+}
+
+const OWM_LAYERS = new Set(["clouds_new", "precipitation_new", "wind_new", "temp_new"]);
+async function owmTile([, layer, z, x, y]) {
+  z = +z; x = +x; y = +y;
+  if (!OWM_LAYERS.has(layer)) throw httpError(400, "unknown layer");
+  if (z > 10 || x >= 2 ** z || y >= 2 ** z) throw httpError(400, "bad tile");
+  owm.check();
+  const key = `${layer}/${z}/${x}/${y}`;
+  const hit = owm.tiles.get(key);
+  if (hit && Date.now() - hit.t < 600000) { owm.tiles.delete(key); owm.tiles.set(key, hit); return hit.buf; }
+  const r = await owm.call(`https://tile.openweathermap.org/map/${key}.png`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  owm.tiles.set(key, { t: Date.now(), buf });
+  while (owm.tiles.size > 2000) owm.tiles.delete(owm.tiles.keys().next().value);
+  return buf;
+}
+
 // ------------------------------------------------------------------ routes
 function statusPayload() {
   return {
@@ -55,6 +120,7 @@ function statusPayload() {
     sources: {
       fr24: fr24?.status || { name: "FlightRadar24", ok: false, lastErr: "disabled" },
       adsb: adsb?.status || { name: "adsb.lol", ok: false, lastErr: "disabled" },
+      weather: owm.status,
     },
   };
 }
@@ -86,6 +152,14 @@ const routes = [
     if (bbox.length !== 4 || bbox.some(v => !Number.isFinite(v))) throw httpError(400, "bbox=s,w,n,e required");
     return getLayout(code, bbox);
   }],
+  [/^\/api\/airport\/(\w{3,4})\/area$/, async ([, code], url) => {
+    const bbox = (url.searchParams.get("bbox") || "").split(",").map(Number);
+    if (bbox.length !== 4 || bbox.some(v => !Number.isFinite(v))) throw httpError(400, "bbox=s,w,n,e required");
+    let getArea;
+    try { ({ getArea } = await import("./area.js")); } catch { throw httpError(404, "area not available"); }
+    if (typeof getArea !== "function") throw httpError(404, "area not available");
+    return getArea(code.toUpperCase(), bbox);
+  }],
   [/^\/api\/metar\/(\w{4})$/, async ([, icao]) => cached(`metar:${icao}`, 300000, async () => {
     const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${icao}&format=json`, { headers: { "user-agent": config.userAgent }, signal: AbortSignal.timeout(10000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -93,6 +167,8 @@ const routes = [
     const m = j[0];
     return m ? { icao: m.icaoId, raw: m.rawOb, wdir: m.wdir, wspd: m.wspd, wgst: m.wgst, visib: m.visib, temp: m.temp, dewp: m.dewp, altim: m.altim, cat: m.fltCat, clouds: m.clouds, time: m.reportTime } : null;
   }, 60000)],
+  [/^\/api\/weather\/owm$/, async (m, url) => owmWeather(url)],
+  [/^\/api\/weather\/tiles\/(\w+)\/(\d{1,2})\/(\d{1,4})\/(\d{1,4})\.png$/, async m => ({ png: await owmTile(m) })],
 ];
 
 const server = http.createServer(async (req, res) => {
@@ -103,6 +179,7 @@ const server = http.createServer(async (req, res) => {
       if (!m) continue;
       try {
         const v = await fn(m, url);
+        if (v?.png) return send(res, 200, v.png, "image/png", { "cache-control": "public, max-age=600" });
         return send(res, 200, v);
       } catch (e) {
         const code = Number.isInteger(e.code) && e.code >= 400 && e.code < 600 ? e.code : 502;

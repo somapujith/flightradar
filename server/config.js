@@ -32,6 +32,11 @@ export const config = {
     fr24FreshSeconds: num(process.env.ADSB_FR24_FRESH_SECONDS, 150), // FR24 tile younger than this = no adsb sweep needed
   },
 
+  // OpenWeatherMap — optional secondary weather source (server-side proxy; key never sent to browsers)
+  openweather: {
+    apiKey: process.env.OPENWEATHER_API_KEY || "",
+  },
+
   overpass: (process.env.OVERPASS_URLS || [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
