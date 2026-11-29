@@ -1,3 +1,4 @@
+import "./core/apiBase.js"; // must be first: routes /api + /ws to VITE_API_URL on split deploys
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import "./style.css";

@@ -1,3 +1,4 @@
+import { wsUrl } from "../core/apiBase.js";
 // WebSocket client for the radar3d backend + per-aircraft dead reckoning so the
 // traffic moves smoothly at 60 fps between position reports.
 //
@@ -263,8 +264,7 @@ export class LiveFeed {
   emit(ev) { for (const fn of this.listeners) fn(ev); }
 
   connect() {
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    const ws = new WebSocket(wsUrl());
     this.ws = ws;
     ws.onopen = () => { this.connected = true; this.retry = 0; this.emit({ type: "connection", ok: true }); this.sendView(true); };
     ws.onclose = () => {

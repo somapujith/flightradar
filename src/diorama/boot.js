@@ -64,12 +64,14 @@ class DioramaUI {
     const a = b.area;
     let s;
     if (b.status === "loading") s = `<i class="dio-spin"></i>Painting the map from OpenStreetMap…`;
-    else if (b.status === "nodata") s = "Map context unavailable — airfield only";
+    // surrounding-map data not available (OSM servers busy / nothing mapped): no technical
+    // notice, the plate just shows the airport name and the airfield itself is drawn
+    else if (b.status === "nodata") s = "";
     else {
       const n = b.buildings?.count || 0;
       s = `${n.toLocaleString()} buildings · ${a.roads.length.toLocaleString()} roads · ${a.rails.length ? `${a.rails.length} rail lines · ` : ""}${a.water.length ? "water · " : ""}live traffic`;
     }
-    if (el.dataset.s !== s) { el.dataset.s = s; el.innerHTML = s; }
+    if (el.dataset.s !== s) { el.dataset.s = s; el.innerHTML = s; el.hidden = !s; }
   }
 }
 

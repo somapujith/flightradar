@@ -8,7 +8,7 @@ import path from "node:path";
 import { config } from "./config.js";
 import { RawJson, ByteLru } from "./httpcache.js";
 
-export const OSM_SCHEMA = 2;
+export const OSM_SCHEMA = 3; // v3: taxiways clipped to the aerodrome boundary
 const CACHE_DIR = path.resolve("data/cache/osm");
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 const inflight = new Map();
@@ -20,13 +20,14 @@ const memo = new ByteLru(48 * 1048576, 64);
 
 const r6 = v => Math.round(v * 1e6) / 1e6;
 
-function buildQuery(icao, [s, w, n, e]) {
+export function buildQuery(icao, [s, w, n, e]) {
   const bb = `${s},${w},${n},${e}`;
   return `[out:json][timeout:120];
 (
   way["aeroway"="aerodrome"]["icao"="${icao}"];
   relation["aeroway"="aerodrome"]["icao"="${icao}"];
 )->.ad;
+.ad out geom;
 .ad map_to_area->.a;
 (
   way["aeroway"~"^(taxiway|taxilane|apron|terminal|hangar|parking_position|holding_position|runway|gate|stopway|blast_pad)$"](${bb});
@@ -62,6 +63,69 @@ function pointIn(lat, lon, poly) {
   }
   return inside;
 }
+// ---- aerodrome boundary: rings from the aerodrome way / multipolygon (outer members stitched)
+export function boundaryRings(el) {
+  if (el.type === "way" && el.geometry?.length > 3) return [el.geometry.map(g => [g.lat, g.lon])];
+  if (el.type !== "relation") return [];
+  const segs = (el.members || []).filter(m => m.type === "way" && m.role !== "inner" && m.geometry?.length > 1)
+    .map(m => m.geometry.map(g => [g.lat, g.lon]));
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
+  const rings = [];
+  while (segs.length) {
+    let ring = segs.shift();
+    for (let guard = 0; !same(ring[0], ring.at(-1)) && guard < 5000; guard++) {
+      const i = segs.findIndex(g => same(g[0], ring.at(-1)) || same(g.at(-1), ring.at(-1)));
+      if (i < 0) break;
+      const g = segs.splice(i, 1)[0];
+      ring = ring.concat((same(g[0], ring.at(-1)) ? g : g.slice().reverse()).slice(1));
+    }
+    if (ring.length > 3) rings.push(ring);
+  }
+  return rings;
+}
+const BOUNDARY_MARGIN_M = 80; // OSM aerodrome outlines are often drawn a little tight
+function nearBoundary(lat, lon, rings) {
+  for (const r of rings) if (pointIn(lat, lon, r)) return true;
+  const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540, m2 = BOUNDARY_MARGIN_M * BOUNDARY_MARGIN_M;
+  for (const r of rings) {
+    for (let i = 1; i < r.length; i++) {
+      const ax = (r[i - 1][1] - lon) * kx, ay = (r[i - 1][0] - lat) * ky, bx = (r[i][1] - lon) * kx, by = (r[i][0] - lat) * ky;
+      const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+      const t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+      const px = ax + dx * t, py = ay + dy * t;
+      if (px * px + py * py < m2) return true;
+    }
+  }
+  return false;
+}
+/** Keep only the runs of taxiway nodes inside the aerodrome (+ margin): ways mis-tagged as
+ *  taxiways (roads, neighbouring fields) used to draw taxiway pavement and lights off-airport. */
+export function clipToBoundary(taxiways, rings) {
+  if (!rings.length) return taxiways;
+  const out = [];
+  for (const t of taxiways) {
+    const inside = t.pts.map(([la, lo]) => nearBoundary(la, lo, rings));
+    if (inside.every(Boolean)) { out.push(t); continue; }
+    let from = -1;
+    for (let i = 0; i <= t.pts.length; i++) {
+      if (i < t.pts.length && inside[i]) { if (from < 0) from = i; continue; }
+      if (from >= 0 && i - from >= 2) out.push({ ...t, pts: t.pts.slice(from, i), ids: t.ids.slice(from, i) });
+      from = -1;
+    }
+  }
+  return out;
+}
+/** The operating airfield's outline: OSM can carry several aerodrome outlines with the same
+ *  ICAO code (e.g. VOHS "RGIA Phase II", a planned expansion whose taxiways and roads are mapped
+ *  but not built). Keep the outline(s) containing the centre of the airport's existing runways
+ *  (bbox from OurAirports); if none does, keep them all. */
+function operatingBoundary(aerodromes, bbox) {
+  if (!aerodromes.length) return [];
+  if (!bbox || bbox.length !== 4 || !bbox.every(Number.isFinite)) return aerodromes.flat();
+  const lat = (bbox[0] + bbox[2]) / 2, lon = (bbox[1] + bbox[3]) / 2;
+  const hit = aerodromes.filter(rs => rs.some(r => pointIn(lat, lon, r)));
+  return (hit.length ? hit : aerodromes).flat();
+}
 const centre = pts => pts.reduce((s, p) => [s[0] + p[0] / pts.length, s[1] + p[1] / pts.length], [0, 0]);
 
 function buildingKind(t, a) {
@@ -72,14 +136,15 @@ function buildingKind(t, a) {
         : b === "parking" || t.amenity === "parking" || t.parking === "multi-storey" ? "parking" : "other";
 }
 
-function process(icao, osm) {
+export function process(icao, osm, bbox) {
   const out = {
     icao, v: OSM_SCHEMA, fetched: Date.now(), taxiways: [], runways: [], aprons: [], buildings: [], holds: [], holdLines: [], stands: [], gates: [],
     towers: [], windsocks: [], parking: [], trees: [], treeRows: [], grass: [],
   };
-  const parts = [];
+  const parts = [], aerodromes = []; // rings per aerodrome element
   for (const el of osm.elements || []) {
     const t = el.tags || {};
+    if (t.aeroway === "aerodrome") { const r = boundaryRings(el); if (r.length) aerodromes.push(r); continue; }
     if (el.type === "node") {
       const p = [r6(el.lat), r6(el.lon)];
       if (t.aeroway === "holding_position") out.holds.push({ p, cat: t["holding_position:type"] || "", id: el.id });
@@ -162,6 +227,7 @@ function process(icao, osm) {
   const tw = [];
   for (const t of out.towers) if (!tw.some(o => Math.abs(o.p[0] - t.p[0]) < 3e-4 && Math.abs(o.p[1] - t.p[1]) < 4e-4)) tw.push(t);
   out.towers = tw;
+  out.taxiways = clipToBoundary(out.taxiways, operatingBoundary(aerodromes, bbox));
   return out;
 }
 
@@ -187,7 +253,7 @@ function fetchLayout(icao, bbox, file) {
   if (inflight.has(icao)) return inflight.get(icao);
   const job = (async () => {
     const osm = await queryOverpass(buildQuery(icao, bbox));
-    const layout = process(icao, osm);
+    const layout = process(icao, osm, bbox);
     if (layout.taxiways.length || layout.aprons.length || layout.buildings.length) {
       const json = JSON.stringify(layout);
       await fs.promises.writeFile(file + ".tmp", json);

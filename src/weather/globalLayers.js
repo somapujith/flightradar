@@ -6,6 +6,7 @@
 //  * precipitation: RainViewer radar mosaic (latest frame, zoom <= 7).
 //  * fallback for either: OpenWeatherMap clouds_new / precipitation_new tiles via our server.
 // Layers cross-fade on refresh and fade with camera height.
+import { apiUrl } from "../core/apiBase.js";
 import * as Cesium from "cesium";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -319,7 +320,7 @@ export class GlobalLayers {
       const r = await fetch(`/api/weather/tiles/${kind}/0/0/0.png`, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const provider = new Cesium.UrlTemplateImageryProvider({
-        url: `/api/weather/tiles/${kind}/{z}/{x}/{y}.png`, maximumLevel: 6, hasAlphaChannel: true,
+        url: apiUrl(`/api/weather/tiles/${kind}/{z}/{x}/{y}.png`), maximumLevel: 6, hasAlphaChannel: true,
         credit: new Cesium.Credit("Weather data © OpenWeatherMap", false),
       });
       const layer = new Cesium.ImageryLayer(provider);

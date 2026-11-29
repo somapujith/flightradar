@@ -1,3 +1,4 @@
+import "../core/apiBase.js"; // worker scope: route /api to VITE_API_URL on split deploys
 // terrainfx worker: fetches the airport's OSM area context and computes every rock, shrub, tree,
 // reed tuft, fence post and the fence / seawall mesh off the main thread (see place.js).
 import { placeAll } from "./place.js";
