@@ -10,6 +10,11 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const fin = (v, d = 0) => (Number.isFinite(v) ? v : d);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile";
+// The globe-wide overlay is opt-in (localStorage.snowCover = "on"): its tiles re-fetch and repaint
+// the base imagery a few at a time, so while they stream in the ground shows hard-edged tile
+// patches, and the partial-alpha paint reads as a beige wash. The snow amount is still computed
+// (window.__weatherState.snowCover) for the airport surfaces, which draw their own snow.
+const OVERLAY_ON = (() => { try { return localStorage.getItem("snowCover") === "on"; } catch { return false; } })();
 
 const painter = {
   worker: null, seq: 0, jobs: new Map(), broken: false,
@@ -85,7 +90,7 @@ export class SnowCover {
     const d = clamp(fin(dt, 0), 0, 1);
     this.cover += (this.target - this.cover) * Math.min(1, d / 6);
     if (this.cover < 0.004) this.cover = 0;
-    const show = !this.hidden && this.cover > 0.03 && camH < 600000;
+    const show = OVERLAY_ON && !this.hidden && this.cover > 0.03 && camH < 600000;
     // tiles bake a quantised patchiness: rebuild the overlay only when it changes a whole step
     const lvl = this.cover > 0.75 ? 1 : this.cover > 0.45 ? 0.7 : 0.45;
     if (show && (!this.layer || Math.abs(lvl - this.level) > 0.01)) this.swap(lvl);
