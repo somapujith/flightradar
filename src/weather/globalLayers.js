@@ -351,11 +351,12 @@ export class GlobalLayers {
     for (const l of [this.radarOld, this.radar]) if (l && this.layers.contains(l)) this.layers.raiseToTop(l);
   }
 
-  /** camH: camera height (m); night: 0..1 at the focus; dt seconds */
-  update(camH, dt) {
+  /** camH: camera height (m); dt seconds; nearM: height where the satellite clouds start fading in
+   *  (higher while the volumetric clouds draw the local sky: they cross-fade by altitude) */
+  update(camH, dt, nearM = 9000) {
     // new layers fade in over ~6 s once their first tiles had a chance to load; old ones fade out
     const step = dt / 6;
-    const cloudA = this.enabled && this.showClouds ? 0.92 * smooth(9000, 120000, camH) : 0;
+    const cloudA = this.enabled && this.showClouds ? 0.92 * smooth(nearM, Math.max(120000, nearM * 4), camH) : 0;
     // radar: full detail up to regional views, then a faint hint from orbit (its blocky teal/green
     // returns otherwise read as stains on the globe, especially over the dark night side)
     const radarA = this.enabled && this.showRadar ? (0.62 * smooth(4000, 250000, camH)) * (1 - 0.7 * smooth(2.5e6, 9e6, camH)) : 0;

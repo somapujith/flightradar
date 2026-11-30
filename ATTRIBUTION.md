@@ -127,3 +127,14 @@ Changes: footprints are clipped to their tile, simplified and extruded in the br
 whose height is not mapped get an estimated height (local built-up density, footprint size, nearby
 mapped heights, regional prior); facades, roofs, rooftop plant and window lighting are procedural.
 The vector tiles are decoded by a small built-in decoder (no third-party code added).
+
+## Weather, clouds and snow (streamed at run time, `src/weather/`)
+
+Live conditions come from [Open-Meteo](https://open-meteo.com/) (weather API, data
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), "Weather data by Open-Meteo.com"), METAR
+observations from the NOAA Aviation Weather Center (US Government work, public domain), satellite
+clouds from NASA GIBS (GOES-East/West ABI and Himawari AHI clean IR, public domain) and the radar
+mosaic from [RainViewer](https://www.rainviewer.com/); the imagery credits are shown in Cesium's credit
+display. The volumetric clouds, fog banks and rain shafts use procedural noise generated in the
+browser (no third-party assets). The snow-cover overlay is painted at run time from the same
+Esri World Imagery tiles the globe already shows (credited there); nothing is stored.

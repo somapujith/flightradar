@@ -2,7 +2,7 @@
 // enriched with the METAR of the nearby airport (observed cloud bases, visibility, present weather).
 // Everything is normalised into one "Wx" object that the effects consume.
 
-const OM_FIELDS = "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation,rain,showers,snowfall,weather_code,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day,temperature_2m";
+const OM_FIELDS = "cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,precipitation,rain,showers,snowfall,weather_code,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day,temperature_2m,dew_point_2m,relative_humidity_2m,snow_depth";
 const KMH_TO_KT = 0.539957, MS_TO_KT = 1.943844, SM_TO_M = 1609.34, FT = 0.3048;
 
 // ------------------------------------------------------------------ WMO weather codes
@@ -49,7 +49,7 @@ export async function fetchOpenMeteo(lat, lon) {
   add(c.cloud_cover_high ?? 0, 8200, "high");
   return {
     source: "Open-Meteo", time: Date.parse(c.time + "Z") || Date.now(), lat: j.latitude, lon: j.longitude,
-    tempC: c.temperature_2m, windDir: c.wind_direction_10m ?? 0, windKt: (c.wind_speed_10m || 0) * KMH_TO_KT, gustKt: (c.wind_gusts_10m || 0) * KMH_TO_KT,
+    tempC: c.temperature_2m, dewC: c.dew_point_2m, rh: c.relative_humidity_2m, snowDepthM: c.snow_depth ?? 0, windDir: c.wind_direction_10m ?? 0, windKt: (c.wind_speed_10m || 0) * KMH_TO_KT, gustKt: (c.wind_gusts_10m || 0) * KMH_TO_KT,
     visibilityM: c.visibility ?? 20000, cloudCover: c.cloud_cover ?? 0, layers,
     precipRate: rate > 0.05 ? rate : 0, precipType: rate > 0.05 ? (isSnow ? "snow" : "rain") : null,
     thunder: code >= 95, code, isDay: !!c.is_day,
@@ -132,6 +132,7 @@ export function mergeMetar(wx, m, ap) {
   if (Number.isFinite(m.wspd)) out.windKt = m.wspd;
   if (Number.isFinite(m.wgst)) out.gustKt = m.wgst;
   if (Number.isFinite(m.temp)) out.tempC = m.temp;
+  if (Number.isFinite(m.dewp)) out.dewC = m.dewp;
   const pw = parseMetarWx(m.raw);
   if (pw.precipType) { out.precipType = pw.precipType; out.precipRate = Math.max(wx.precipRate * 0.5, pw.rate); }
   if (pw.thunder) out.thunder = true;

@@ -5,6 +5,9 @@ import { fetchOpenMeteo, fetchOwm, fetchMetar, mergeMetar, describe, coverLabel 
 import { CloudSystem } from "./clouds.js";
 import { PrecipSystem } from "./precip.js";
 import { GlobalLayers } from "./globalLayers.js";
+import { VolumetricClouds } from "./volumetric.js";
+import { Lightning } from "./lightning.js";
+import { SnowCover } from "./snowCover.js";
 
 const D2R = Math.PI / 180, KT = 0.514444;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -33,6 +36,12 @@ export const PRESETS = {
   storm: { label: "Thunderstorm", cloud: 75, base: 900, rain: 14, thunder: true, vis: 3500, wind: 24 },
   snow: { label: "Snow", cloud: 100, base: 600, snow: 2.5, vis: 2500, wind: 9, temp: -3 },
   fog: { label: "Fog", cloud: 100, base: 90, vis: 400, wind: 3, fog: true },
+  // not in the widget (debug / screenshots via __weather.force("name"))
+  stratocumulus: { label: "Stratocumulus", cloud: 75, base: 900, vis: 20000, wind: 12 },
+  showers: { label: "Showers", cloud: 55, base: 900, rain: 4, showers: true, vis: 12000, wind: 16 },
+  virga: { label: "Virga", cloud: 55, base: 3000, vis: 40000, wind: 12, temp: 30, dew: 3 },
+  cirrus: { label: "Cirrus", cloud: 0, high: 70, vis: 40000, wind: 10 },
+  mist: { label: "Mist", cloud: 30, base: 1500, vis: 2500, wind: 2, mist: true },
 };
 
 export class WeatherSystem {
@@ -53,6 +62,19 @@ export class WeatherSystem {
     this.clouds = new CloudSystem(this.viewer);
     this.precip = new PrecipSystem(this.viewer);
     this.global = new GlobalLayers(this.viewer);
+    // volumetric clouds / fog / rain shafts (post stage "aero-10-clouds"); the billboard puffs above
+    // are the fallback for the low tier and for GPUs without WebGL2 float targets
+    this.vol = new VolumetricClouds(this.viewer);
+    this.lightning = new Lightning(this.viewer, this.vol);
+    this.snow = new SnowCover(this.viewer);
+    // public: light the clouds from inside (lightning, aircraft strobes / beacons in cloud)
+    window.__clouds = {
+      flash: (cartesian, rgb, intensity, radiusM) => { try { return this.vol.flash(cartesian, rgb, intensity, radiusM); } catch { return false; } },
+      get active() { return !!window.__weather?.sys?.vol?.active; },
+    };
+    // public: conditions at the camera for other effects (wet runways, spray, contrails, snow)
+    this.ws = window.__weatherState = { rain: 0, snow: 0, wetness: 0, fog: 0, tempC: 15, windKt: 0, windDir: 0, gustKt: 0, cloudBaseM: null, cloudCover: 0, thunder: false, snowCover: 0, visibilityM: 20000, precipType: null, inCloud: 0, updated: 0 };
+    this._wet = null;
     this._errCount = 0;
     this.flash = 0; this.nextFlash = 0; this.flashSeq = [];
     this.lastT = performance.now();
@@ -140,12 +162,14 @@ export class WeatherSystem {
     if (o.high) layers.push({ cover: o.high / 100, baseM: 8200, kind: "high", label: `${coverLabel(o.high / 100)} 27000 ft` });
     const live = this.live;
     const rate = o.rain || o.snow || 0;
+    const tempC = o.temp ?? (o.snow ? -2 : live?.tempC ?? 15);
     return {
       source: "Demo override", time: Date.now(), lat: live?.lat, lon: live?.lon,
-      tempC: o.temp ?? (o.snow ? -2 : live?.tempC ?? 15), windDir: o.windDir ?? live?.windDir ?? 240, windKt: o.wind ?? live?.windKt ?? 8, gustKt: o.thunder ? (o.wind ?? 10) * 1.6 : 0,
+      tempC, dewC: o.dew ?? (rate || o.fog || o.mist ? tempC - 0.8 : tempC - 6), snowDepthM: o.snowDepth ?? (o.snow ? 0.08 : 0),
+      windDir: o.windDir ?? live?.windDir ?? 240, windKt: o.wind ?? live?.windKt ?? 8, gustKt: o.thunder ? (o.wind ?? 10) * 1.6 : 0,
       visibilityM: o.vis ?? (rate ? 6000 : 20000), cloudCover: cov * 100, layers,
-      precipRate: rate, precipType: o.snow ? "snow" : o.rain ? "rain" : null, thunder: !!o.thunder, fog: !!o.fog,
-      code: o.thunder ? 95 : o.snow ? 73 : o.rain ? 63 : o.fog ? 45 : cov > 0.9 ? 3 : cov > 0.3 ? 2 : 0, isDay: true, forced: true, place: live?.place,
+      precipRate: rate, precipType: o.snow ? "snow" : o.rain ? "rain" : null, thunder: !!o.thunder, fog: !!o.fog, mist: !!o.mist,
+      code: o.thunder ? 95 : o.showers ? 81 : o.snow ? 73 : o.rain ? 63 : o.fog ? 45 : cov > 0.9 ? 3 : cov > 0.3 ? 2 : 0, isDay: true, forced: true, place: live?.place,
     };
   }
 
@@ -165,6 +189,9 @@ export class WeatherSystem {
     }
     const convective = wx.thunder || /shower/i.test(wx.text || "") || [80, 81, 82, 85, 86].includes(wx.code);
     this.clouds.setWeather(layers, { convective, storm: wx.thunder, precip: !!wx.precipType });
+    try { this.vol.setWeather(layers, { convective, storm: wx.thunder }, wx); this.vol.visM = wx.visibilityM; }
+    catch (e) { console.warn("[weather] volumetric layers", e); }
+    this.snow.setWeather(wx);
     // precipitation needs a cloud to fall from: invent a low deck if the model reports rain with no layer
     this.precip.setWeather(wx.precipType, wx.precipRate);
     const rainLayers = layers.filter(l => l.kind !== "high");
@@ -260,9 +287,15 @@ export class WeatherSystem {
     }
     const G = gloom * below * local;
 
+    // volumetric mode: the raymarched stage replaces the billboard puffs / deck sheets
+    const volMode = this.vol.usable && !this.disabled3d;
+    this.volMode = volMode;
+
     // lightning
     this.updateLightning(dt, now, wx && wx.thunder && fx && camH < 60000);
-    const flash = this.flash;
+    // with volumetric clouds most of the flash is drawn inside the cloud: the global light pulse
+    // (whole scene) stays gentler
+    const flash = this.flash * (volMode && this.vol.active ? 0.55 : 1);
     this._wasFlash = this._flashPrev > 0.01; this._flashPrev = flash;
 
     // light: env.js sets scene.light.intensity absolutely each frame before us; scale it (idempotently)
@@ -327,13 +360,21 @@ export class WeatherSystem {
       if (dAp < 30000) { const r = clamp(2500 + 0.25 * Math.hypot(dAp, camH), 2500, 7000); hole = { lat: fap.lat, lon: fap.lon, r, key: `${fap.icao}|${Math.round(r / 250)}` }; }
     }
     this.tickHeal();
-    if (!this.quarantined && !this.disabled3d) this.guard("clouds", () => this.clouds.update({ camLat, camLon, camH, dt, windDir, windMs, look, now, hole, flashing: flash > 0.01 || this._wasFlash }));
+    if (!this.quarantined && !this.disabled3d) this.guard("clouds", () => this.clouds.update({ camLat, camLon, camH, dt, windDir, windMs, look, now, hole, flashing: flash > 0.01 || this._wasFlash, suppress: volMode }));
     if (!this.quarantined && !this.disabled3d) this.guard("precip", () => this.precip.update({ dt, camH, windDir, windMs, ceilingM: this.ceiling, night: night > 0.5 }));
-    this.guard("global", () => this.global.update(camH, dt));
+    this.guard("vol", () => {
+      this.vol.enabled = !!(fx && this.clouds.enabled);
+      this.vol.hole = hole;
+      if (now - (this._groundAt || 0) > 2000) { this._groundAt = now; this.vol.groundH = this.lightning.groundH = this.groundHeight(camLat, camLon); }
+      this.vol.tick({ dt, camH, camLon, windDir, windMs, env, gloom: G, flash: this.flash });
+    });
+    this.guard("snow", () => this.snow.update({ dt, camH, night }));
+    this.guard("global", () => this.global.update(camH, dt, volMode && this.vol.want ? 30000 : 9000));
+    if (now - (this._wsAt || 0) > 250) { this._wsAt = now; this.guard("state", () => this.updateState(dt, camLat, camLon, camH)); }
 
     // inside-cloud whiteout + lightning veil
     if (fx) {
-      const inside = this.clouds.inside * (this.clouds.enabled ? 1 : 0);
+      const inside = volMode ? 0 : this.clouds.inside * (this.clouds.enabled ? 1 : 0);
       const veil = this.overlay;
       const c = veil.firstChild, f = veil.lastChild;
       const op = clamp(inside, 0, 0.92);
@@ -365,9 +406,11 @@ export class WeatherSystem {
       if (st.off) console.error(`[weather] ${name} disabled after repeated errors`, e);
       else console.warn(`[weather] ${name} update failed — rebuilding, retry in ${Math.round((st.until - now) / 1000)} s`, e);
       try {
-        if (name === "clouds") this.clouds.rebuild();
+        if (name === "clouds") { this.clouds.rebuild(); this.lightning.rebuild(); }
         else if (name === "precip") this.precip.rebuild();
         else if (name === "global" && st.off) this.global.destroy();
+        else if (name === "vol" && st.off) this.vol.fail(e, "frame update");
+        else if (name === "snow" && st.off) this.snow.destroy();
       } catch { /* best effort */ }
     }
   }
@@ -379,7 +422,10 @@ export class WeatherSystem {
       this.clouds.coll.show = !on;
       for (const L of this.clouds.layers) this.clouds.hideDecks(L);
       for (const ps of Object.values(this.precip.systems)) ps.show = false;
+      this.lightning.hideBolt();
+      this.snow.setHidden(on);
     } catch { /* ignore */ }
+    try { this.vol.setHidden(on); } catch { /* ignore */ }
   }
   restartRender() {
     setTimeout(() => {
@@ -396,7 +442,7 @@ export class WeatherSystem {
       for (const c of scene.frameState?.commandList || []) {
         if (ok(c.boundingVolume)) continue;
         if (this.precip.owns(c.owner)) out.add("precip");
-        else if (this.clouds.owns(c.owner)) out.add("clouds");
+        else if (this.clouds.owns(c.owner) || this.lightning.owns(c.owner) || this.snow.owns(c.owner)) out.add("clouds");
         else out.add("other");
       }
     } catch { /* diagnostics only */ }
@@ -434,8 +480,11 @@ export class WeatherSystem {
     // rebuild the effect that broke (both if we can't tell), hide 3D weather for a back-off, restart
     const which = ours ? [...culprits].filter(c => c !== "other") : ["precip", "clouds"];
     for (const name of which) {
-      try { (name === "precip" ? this.precip : this.clouds).rebuild(); h.rebuilt++; }
-      catch (e) { console.warn(`[weather] ${name} rebuild failed`, e); }
+      try {
+        if (name === "precip") this.precip.rebuild();
+        else { this.clouds.rebuild(); this.lightning.rebuild(); }
+        h.rebuilt++;
+      } catch (e) { console.warn(`[weather] ${name} rebuild failed`, e); }
     }
     const backoff = Math.min(HEAL_BACKOFF_MAX, HEAL_BACKOFF * 2 ** (h.fails.length - 1));
     h.until = now + backoff;
@@ -449,18 +498,65 @@ export class WeatherSystem {
   }
 
   updateLightning(dt, now, active) {
+    this.lightning.update(now);
     if (!active) { this.flash = Math.max(0, this.flash - dt * 6); this.flashSeq.length = 0; return; }
     if (!this.nextFlash) this.nextFlash = now + 2000 + Math.random() * 5000;
     if (now >= this.nextFlash) {
-      // a stroke = 2-4 quick pulses
+      // a stroke = 2-4 quick pulses, placed in a storm cell (volumetric clouds light up from inside)
       const n = 2 + Math.floor(Math.random() * 3);
       let t = now;
       for (let i = 0; i < n; i++) { t += 40 + Math.random() * 110; this.flashSeq.push([t, 0.55 + Math.random() * 0.45]); }
       this.nextFlash = now + (this.wx?.code >= 96 ? 2500 : 4000) + Math.random() * 9000;
       this.lastStrike = now;
+      try { this.lightning.strike(now); } catch (e) { console.debug("[weather] strike", e.message); }
     }
-    while (this.flashSeq.length && this.flashSeq[0][0] <= now) this.flash = Math.max(this.flash, this.flashSeq.shift()[1]);
+    while (this.flashSeq.length && this.flashSeq[0][0] <= now) {
+      const k = this.flashSeq.shift()[1];
+      this.flash = Math.max(this.flash, k);
+      try { this.lightning.pulse(k, now); } catch { /* cosmetic */ }
+    }
     this.flash = Math.max(0, this.flash - dt * 7);
+  }
+
+  /** ground height (scene metres) for fog: lowest of a few terrain samples around the camera */
+  groundHeight(lat, lon) {
+    const T = window.__terrain;
+    if (typeof T?.sampleHeight !== "function") return 0;
+    let lo = Infinity;
+    for (const [dy, dx] of [[0, 0], [0.03, 0], [-0.03, 0], [0, 0.045], [0, -0.045]]) {
+      try { const h = T.sampleHeight(lat + dy, lon + dx); if (Number.isFinite(h)) lo = Math.min(lo, h); } catch { /* not ready */ }
+    }
+    return Number.isFinite(lo) ? clamp(lo, -500, 6000) : 0;
+  }
+
+  /** window.__weatherState for other effects: conditions where the camera is */
+  updateState(dt, lat, lon, camH) {
+    const ws = this.ws, wx = this.wx;
+    if (!wx) return;
+    const now = Date.now();
+    const rate = fin(wx.precipRate, 0);
+    const rain = wx.precipType === "rain" ? clamp(rate / 8, 0, 1) : 0;
+    const snow = wx.precipType === "snow" ? clamp(rate / 3, 0, 1) : 0;
+    const vis = clamp(fin(wx.visibilityM, 20000), 0, 100000);
+    // wetness: quick to soak, slow to dry (~40 min); recent rain (METAR RE..) keeps it damp
+    const recent = /\bRE(?:SH|TS)?(?:RA|DZ)\b/.test(wx.metar?.raw || "");
+    const target = Math.max(rain > 0 ? 0.55 + 0.45 * Math.sqrt(rain) : 0, recent ? 0.5 : 0, wx.precipType === "snow" && fin(wx.tempC, 0) > 0 ? 0.6 : 0);
+    const key = `${wx.place?.icao || ""}|${wx.forced ? "f" : ""}|${wx.lat?.toFixed?.(1)},${wx.lon?.toFixed?.(1)}`;
+    if (this._wet === null || key !== this._wetKey) { this._wet = target; this._wetKey = key; }
+    const sec = Math.max(dt, (now - (ws.updated || now)) / 1000);
+    this._wet += (target - this._wet) * (target > this._wet ? Math.min(1, sec / 60) : Math.min(1, sec / 2400));
+    const decks = (wx.layers || []).filter(l => l.kind !== "high");
+    const ceil = decks.find(l => l.cover >= 0.55) || decks[0];
+    Object.assign(ws, {
+      rain, snow, wetness: clamp(this._wet, 0, 1),
+      fog: clamp(wx.fog ? Math.max(0.6, 1 - vis / 1000) : 1 - (vis - 1000) / 7000, 0, 1),
+      tempC: fin(wx.tempC, 15), windKt: fin(wx.windKt, 0), windDir: fin(wx.windDir, 0), gustKt: fin(wx.gustKt, 0),
+      cloudBaseM: ceil ? Math.round(ceil.baseM) : null,
+      cloudCover: clamp(fin(wx.cloudCover, 0) / 100, 0, 1),
+      thunder: !!wx.thunder, snowCover: clamp(fin(this.snow.cover, 0), 0, 1), visibilityM: vis, precipType: wx.precipType || null,
+      inCloud: clamp(fin(this.vol.inCloud?.(), 0), 0, 1),
+      local: 1 - smooth(25000, 140000, camH), lat: wx.lat, lon: wx.lon, updated: now,
+    });
   }
 
   stats() {
@@ -469,6 +565,7 @@ export class WeatherSystem {
       puffs: this.clouds.puffCount, precip: { ...this.precip.level }, inside: this.clouds.inside,
       global: { ...this.global.status }, frameMs: +this.frameMs.toFixed(2), loadMs: this.loadMs, place: this.wx?.place?.icao, light: this.scene.light?.intensity,
       heal: { fails: this.heal.fails.length, rebuilt: this.heal.rebuilt, hidden: !!this.quarantined, off: !!this.disabled3d, last: this.heal.last },
+      vol: this.vol.info(), snow: this.snow.info(), state: { ...this.ws },
     };
   }
 
@@ -477,6 +574,8 @@ export class WeatherSystem {
     this.scene.renderError.removeEventListener(this.onRenderError);
     this.restoreMood();
     this.clouds.destroy(); this.precip.destroy(); this.global.destroy();
+    this.vol.destroy(); this.lightning.destroy(); this.snow.destroy();
+    if (window.__clouds) delete window.__clouds;
     this.overlay.remove();
   }
 }

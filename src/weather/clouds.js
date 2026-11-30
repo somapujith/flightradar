@@ -177,6 +177,13 @@ export class CloudSystem {
     // bounding volume, which breaks Cesium's frustum setup for the whole scene
     if (!(Number.isFinite(f.camLat) && Number.isFinite(f.camLon) && Number.isFinite(f.camH))) { this.coll.show = false; for (const L of this.layers) this.hideDecks(L); this.inside = 0; return; }
     f.dt = clamp(fin(f.dt, 0), 0, 1); f.windDir = fin(f.windDir, 240); f.windMs = clamp(fin(f.windMs, 0), 0, 80);
+    // the volumetric clouds (volumetric.js) are drawing: puffs and sheets stay hidden (cells freed)
+    if (f.suppress) {
+      this.coll.show = false;
+      for (const L of this.layers) { this.hideDecks(L); if (L.cells.size) this.clearCells(L); L.vis = 0; }
+      this.inside = 0; this.lastCam = null;
+      return;
+    }
     const show = this.enabled && f.camH < 90000;
     this.coll.show = show;
     for (const L of this.layers) {
