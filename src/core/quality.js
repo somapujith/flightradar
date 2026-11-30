@@ -24,6 +24,10 @@
 // per-tier megapixel budget. With "auto" the pixel ratio adapts first (0.25 steps after ~2 s
 // below 28 fps, back up after ~6 s above 52 fps); the tier only drops once it is at its floor.
 // src/core/viewer.js applies quality.res to viewer.resolutionScale. Desktop is unchanged.
+//
+// The frame-rate governor (src/core/frameGovernor.js) caps rendering at ~30 fps while nothing needs
+// smoothness and reports that cap through quality._setFrameCap(fps): a deliberate cap is never
+// taken for a slow GPU (see "frame-rate cap" below).
 
 const LEVELS = ["low", "medium", "high", "ultra"];
 const KEY = "gfxQuality";
@@ -133,6 +137,18 @@ export const quality = {
   },
 };
 
+// ---- frame-rate cap (src/core/frameGovernor.js): while the governor deliberately renders at an
+// idle rate (30 / 20 fps), the measured rate says nothing about the GPU. Then "slow" means clearly
+// below the cap (< 80 %), there is no "fast" evidence (no upgrades), and the first 1.5 s after a
+// cap change are ignored while the smoothed rate catches up.
+let frameCap = Infinity, capAt = 0;
+quality._setFrameCap = fps => {
+  const v = fps > 0 ? fps : Infinity;
+  if (v === frameCap) return;
+  frameCap = v;
+  capAt = typeof performance !== "undefined" ? performance.now() : 0;
+};
+
 // ---- adaptive "auto": measure fps from the Cesium render loop once the app is up
 let low = 0, high = 0, highRes = 0, last = 0, ema = 0, attached = false;
 function attach() {
@@ -145,9 +161,11 @@ function attach() {
       const dt = Math.min(1000, now - last);
       ema = ema ? ema * 0.95 + (1000 / dt) * 0.05 : 1000 / dt;
       state.fps = ema;
-      if (state.pref === "auto" && !document.hidden) {
-        if (ema < 28) { low += dt; high = 0; highRes = 0; }
-        else if (ema > 52) { high += dt; highRes += dt; low = 0; }
+      if (state.pref === "auto" && !document.hidden && now - capAt > 1500) {
+        const capped = frameCap < 55, lowAt = capped ? Math.min(28, frameCap * 0.8) : 28;
+        if (ema < lowAt) { low += dt; high = 0; highRes = 0; }
+        else if (ema > 52 && !capped) { high += dt; highRes += dt; low = 0; }
+        else if (capped) low = Math.max(0, low - dt); // keep upgrade progress for the next full-rate stretch
         else { low = Math.max(0, low - dt); high = Math.max(0, high - dt); highRes = Math.max(0, highRes - dt); }
         const res = state.res;
         if (res != null && low > 2000 && res > RES_MIN) { low = 0; setRes(step(res, -RES_STEP)); } // fewer pixels first
@@ -163,6 +181,20 @@ function attach() {
 if (typeof window !== "undefined") {
   window.__quality = quality;
   const t = setInterval(() => { if (attached || attach()) clearInterval(t); }, 500);
-  // rotation / window resizes move the megapixel budget
-  if (device !== "desktop") addEventListener("resize", () => setRes(state.pref === "auto" ? state.res : resCap(state.tier)));
+  // rotation / window resizes move the megapixel budget; a devicePixelRatio change (zoom, another
+  // screen) moves the ratio ceiling without necessarily resizing the window
+  if (device !== "desktop") {
+    const refit = () => setRes(state.pref === "auto" ? state.res : resCap(state.tier));
+    addEventListener("resize", refit);
+    let mq = null;
+    const onDpr = () => { refit(); armDpr(); };
+    const armDpr = () => {
+      try {
+        mq?.removeEventListener("change", onDpr);
+        mq = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        mq.addEventListener("change", onDpr);
+      } catch { /* no media-query listeners: resize still refits */ }
+    };
+    armDpr();
+  }
 }

@@ -1,6 +1,7 @@
 import * as Cesium from "cesium";
 import { quality } from "./quality.js";
 import { installPrewarm } from "./prewarm.js";
+import { installFrameGovernor } from "./frameGovernor.js";
 import { patchAtmosphereShaders } from "../atmosphere/globePatch.js";
 
 // Where Esri has no imagery at a zoom level (z18/z19 over much of the world outside cities, oceans),
@@ -33,7 +34,9 @@ export function createViewer(container) {
     baseLayer: new Cesium.ImageryLayer(MAP_STYLES.satellite()),
     baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
     animation: false, timeline: false, fullscreenButton: false, infoBox: false, selectionIndicator: false,
-    scene3DOnly: true, shadows: true, msaaSamples: 4, requestRenderMode: false,
+    // MSAA from the start at the tier's sample count (src/post/builtins.js keeps it tiered: 1 / 2 / 4 / 4)
+    // - a phone at the low tier never allocates 4x multisample buffers it would drop a moment later
+    scene3DOnly: true, shadows: true, msaaSamples: [1, 2, 4, 4][quality.tier] ?? 4, requestRenderMode: false,
     contextOptions: { webgl: { alpha: false, antialias: true, powerPreference: "high-performance" } },
   });
   const scene = viewer.scene, globe = scene.globe;
@@ -72,13 +75,16 @@ export function createViewer(container) {
   scene.screenSpaceCameraController.enableCollisionDetection = true;
   const sm = scene.shadowMap;
   sm.softShadows = true;
-  sm.size = 2048;
+  sm.size = quality.tier === 0 ? 1024 : 2048; // tiered from here on by core/env.js (SHADOW_TIER)
   sm.maximumDistance = 4000;
   sm.darkness = 0.45;
   globe.shadows = Cesium.ShadowMode.RECEIVE_ONLY;
   // async (KHR_parallel_shader_compile) shader linking, program retention and the pre-warm queue
   try { installPrewarm(viewer); } catch (e) { console.warn("[viewer] prewarm unavailable:", e.message); }
   applyResolution(viewer);
+  // 60 fps cap, ~30 fps while nothing needs smoothness, resize on ResizeObserver instead of a
+  // per-frame layout read (src/core/frameGovernor.js)
+  try { installFrameGovernor(viewer); } catch (e) { console.warn("[viewer] frame governor unavailable:", e.message); }
 
   const layers = viewer.imageryLayers;
   const base = layers.get(0);
@@ -106,24 +112,18 @@ function applyResolution(viewer) {
 
 // ---------------------------------------------------------------------------- space look
 // Google-Earth-like view from orbit: a crisp, calm starfield with the Milky Way, a thin blue limb.
-const SKY_FACES = { positiveX: "px", negativeX: "nx", positiveY: "py", negativeY: "ny", positiveZ: "pz", negativeZ: "nz" };
-
 function setupSpace(viewer) {
   const scene = viewer.scene;
-  // Star field: NASA SVS "Deep Star Maps 2020" (public domain) converted to a 6 x 2048 px cube by
-  // scripts/build-sky.mjs - replaces Cesium's soft, JPEG-noisy 1k Tycho sky box. Loaded once.
-  try {
-    const base = import.meta.env.BASE_URL || "/";
-    const sources = {};
-    for (const [k, f] of Object.entries(SKY_FACES)) sources[k] = `${base}sky/${f}.jpg`;
-    const old = scene.skyBox;
-    scene.skyBox = new Cesium.SkyBox({ sources });
-    if (old && !old.isDestroyed?.()) old.destroy();
-    viewer.creditDisplay.addStaticCredit(new Cesium.Credit(
-      'Stars: <a href="https://svs.gsfc.nasa.gov/4851" target="_blank" rel="noopener">NASA/GSFC Scientific Visualization Studio</a>, Gaia DR2: ESA/Gaia/DPAC', false));
-  } catch (e) {
-    console.warn("[viewer] star field unavailable, keeping default sky box:", e.message);
-  }
+  // Star field: NASA SVS "Deep Star Maps 2020" (public domain), built by scripts/build-sky.mjs -
+  // replaces Cesium's soft, JPEG-noisy 1k Tycho sky box. Not on the startup path: a plain black sky
+  // until the globe has drawn its first tiles, then the faces load in the background and fade in.
+  const old = scene.skyBox;
+  scene.skyBox = undefined; // the default Tycho box never loads (it is only fetched on first update)
+  if (old && !old.isDestroyed?.()) old.destroy();
+  const credit = new Cesium.Credit(
+    'Stars: <a href="https://svs.gsfc.nasa.gov/4851" target="_blank" rel="noopener">NASA/GSFC Scientific Visualization Studio</a>, Gaia DR2: ESA/Gaia/DPAC', false);
+  viewer.creditDisplay.addStaticCredit(credit);
+  scheduleStars(viewer, credit);
 
   // thin, saturated blue limb (sky atmosphere = the rim seen against space)
   const sky = scene.skyAtmosphere;
@@ -138,6 +138,114 @@ function setupSpace(viewer) {
   // larger sun quad: room for the corona drawn by src/atmosphere/skyShader.js (set once: a change
   // re-renders the sun texture). Sky, sun disc, haze and light are then driven by core/env.js.
   scene.sun.glowFactor = 2.5;
+}
+
+// ---------------------------------------------------------------------------- star field
+// public/sky/<size>/<face>.<avif|webp> (scripts/build-sky.mjs): 2048 px faces (~2.2 MB AVIF, about
+// 1:1 texels to pixels on a desktop view, ~100 MB of GPU memory as RGBA), 1024 px on phones and the
+// low tier (~0.6 MB, ~25 MB GPU). AVIF where the browser decodes it, else WebP. The blob gets its
+// type from the extension (some static servers send image/avif / webp as octet-stream).
+const SKY_FACES = { positiveX: "px", negativeX: "nx", positiveY: "py", negativeY: "ny", positiveZ: "pz", negativeZ: "nz" };
+const SKY_FADE_MS = 1200;
+const AVIF_PROBE = "data:image/avif;base64,AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA+gABAAAAAAAAAB0AAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABhdjAxAAAAAA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgSACAAAAABRpc3BlAAAAAAAAAAEAAAABAAAAEHBpeGkAAAAAAwgICAAAABZpcG1hAAAAAAAAAAEAAQOBAgMAAAAlbWRhdBIACgc4AAaQENBpMhAZQmMEwAA0AACQQM6Xt10S";
+
+/** start loading once the globe has drawn its first tiles (6 s at the latest), in an idle slice */
+function scheduleStars(viewer, credit) {
+  const scene = viewer.scene, t0 = performance.now();
+  let frames = 0, off = null;
+  const go = () => loadStars(viewer, credit).catch(e => console.warn("[viewer] star field:", e?.message || e));
+  off = scene.postRender.addEventListener(() => {
+    const t = performance.now() - t0;
+    if (++frames < 3 || !((scene.globe.tilesLoaded && t > 800) || t > 6000)) return;
+    off(); off = null;
+    if (window.requestIdleCallback) window.requestIdleCallback(go, { timeout: 1500 }); else setTimeout(go, 50);
+  });
+}
+
+async function loadStars(viewer, credit) {
+  const scene = viewer.scene;
+  const size = quality.device === "phone" || quality.tier === 0 ? 1024 : 2048;
+  const base = `${import.meta.env.BASE_URL || "/"}sky/${size}/`;
+  const bitmaps = await Cesium.Resource.supportsImageBitmapOptions().catch(() => false);
+  const formats = (await decodes(AVIF_PROBE)) ? ["avif", "webp"] : ["webp"];
+  let faces = null;
+  for (const fmt of formats) {
+    const got = await Promise.allSettled(Object.values(SKY_FACES).map(f => loadFace(`${base}${f}.${fmt}`, `image/${fmt}`, bitmaps)));
+    const bad = got.find(r => r.status === "rejected");
+    if (!bad) { faces = got.map(r => r.value); break; }
+    for (const r of got) r.value?.close?.();
+    console.warn(`[viewer] star field ${fmt}:`, bad.reason?.message || bad.reason);
+  }
+  if (viewer.isDestroyed()) { for (const f of faces || []) f.close?.(); return; }
+  let sky;
+  if (faces) {
+    sky = new Cesium.SkyBox({ sources: Object.fromEntries(Object.keys(SKY_FACES).map((k, i) => [k, faces[i]])) });
+  } else { // keep a sky: Cesium's stock Tycho box
+    viewer.creditDisplay.removeStaticCredit(credit);
+    sky = Cesium.SkyBox.createEarthSkyBox();
+  }
+  fadeIn(sky, () => { for (const f of faces || []) f.close?.(); });
+  const old = scene.skyBox;
+  scene.skyBox = sky;
+  if (old && old !== sky && !old.isDestroyed?.()) old.destroy();
+}
+
+const decodes = src => new Promise(res => {
+  const img = new Image();
+  img.onload = () => res(img.width > 0);
+  img.onerror = () => res(false);
+  img.src = src;
+});
+
+/** one cube face, oriented like Cesium's own loadCubeMap (ImageBitmap pre-flipped; an <img> is
+ *  flipped on upload by the cube map's UNPACK_FLIP_Y) */
+async function loadFace(url, type, bitmaps) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  const blob = new Blob([await r.arrayBuffer()], { type });
+  if (bitmaps) return createImageBitmap(blob, { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "default" });
+  const u = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = u;
+    await img.decode();
+    return img;
+  } finally { setTimeout(() => URL.revokeObjectURL(u), 30000); }
+}
+
+/** Fades the sky box in over SKY_FADE_MS from the first frame it draws (no pop on a black sky):
+ *  its command is drawn with a constant-alpha blend against the cleared (black) background, then
+ *  gets its stock render state back. onUploaded: the cube map exists (the decoded faces can go). */
+function fadeIn(sky, onUploaded) {
+  const update = sky.update;
+  const states = new Map();
+  let start = 0, stock = null;
+  sky.update = function (frameState, useHdr) {
+    const cmd = update.call(this, frameState, useHdr);
+    if (!cmd) return cmd; // faces not uploaded yet / not the render pass
+    const now = performance.now();
+    if (!start) { start = now; try { onUploaded?.(); } catch { /* ignore */ } }
+    if (!stock) stock = cmd.renderState;
+    const k = Math.min(1, (now - start) / SKY_FADE_MS);
+    if (k >= 1) { cmd.renderState = stock; delete sky.update; return cmd; }
+    const a = Math.max(1, Math.round(k * k * (3 - 2 * k) * 64)) / 64;
+    let rs = states.get(a);
+    if (!rs) {
+      const B = Cesium.BlendFunction, E = Cesium.BlendEquation;
+      rs = Cesium.RenderState.fromCache({
+        depthTest: { enabled: false }, depthMask: false,
+        blending: {
+          enabled: true, color: { red: 0, green: 0, blue: 0, alpha: a },
+          equationRgb: E.ADD, equationAlpha: E.ADD,
+          functionSourceRgb: B.CONSTANT_ALPHA, functionDestinationRgb: B.ONE_MINUS_CONSTANT_ALPHA,
+          functionSourceAlpha: B.ONE, functionDestinationAlpha: B.ONE_MINUS_SOURCE_ALPHA,
+        },
+      });
+      states.set(a, rs);
+    }
+    cmd.renderState = rs;
+    return cmd;
+  };
 }
 
 export function setMapStyle(viewer, layersRef, style) {

@@ -84,11 +84,11 @@ No openly licensed models with a direct download were found for these, so the ap
 procedural versions: pushback tug, baggage carts, jet bridge, control tower, windsock, and a
 dedicated regional jet (CRJ or E-Jet).
 
-## Star field sky box (`public/sky/*.jpg`)
+## Star field sky box (`public/sky/{2048,1024}/*.{avif,webp}`)
 
 | Files | Source | Author / credit | Licence | Changes |
 |---|---|---|---|---|
-| `px.jpg` `nx.jpg` `py.jpg` `ny.jpg` `pz.jpg` `nz.jpg` | [NASA SVS "Deep Star Maps 2020"](https://svs.gsfc.nasa.gov/4851), file `starmap_2020_8k.exr` (8192×4096, celestial ICRF/J2000 coordinates) | NASA/Goddard Space Flight Center Scientific Visualization Studio. Star data: Gaia DR2 (ESA/Gaia/DPAC), Hipparcos, Tycho-2 | Public domain ("All of our content is in the public domain (unless otherwise noted)", [SVS help/FAQ](https://svs.gsfc.nasa.gov/help/)); no exception is noted on the page. Credit is given as requested | Converted by `scripts/build-sky.mjs`: equirectangular → six 2048 px cube faces in Cesium's sky-box (TEME/ICRF) orientation, 3×3 supersampled, tone-mapped from linear HDR (exposure 0.75, soft shoulder, black clip), saturation ×0.85, JPEG q85 4:4:4 |
+| `2048/` and `1024/`: `px` `nx` `py` `ny` `pz` `nz` (`.avif`, `.webp`) | [NASA SVS "Deep Star Maps 2020"](https://svs.gsfc.nasa.gov/4851), file `starmap_2020_8k.exr` (8192×4096, celestial ICRF/J2000 coordinates) | NASA/Goddard Space Flight Center Scientific Visualization Studio. Star data: Gaia DR2 (ESA/Gaia/DPAC), Hipparcos, Tycho-2 | Public domain ("All of our content is in the public domain (unless otherwise noted)", [SVS help/FAQ](https://svs.gsfc.nasa.gov/help/)); no exception is noted on the page. Credit is given as requested | Converted by `scripts/build-sky.mjs`: equirectangular → six 2048 px cube faces in Cesium's sky-box (TEME/ICRF) orientation, 3×3 supersampled, tone-mapped from linear HDR (exposure 0.75, soft shoulder, black clip), saturation ×0.85; 2048 px (desktop) and 1024 px (phones / low tier) faces, AVIF q62 4:4:4 with WebP q85 fallback |
 
 The app also shows this credit in Cesium's credit display. The source EXR is not in the
 repository; to rebuild, download it from the page above and run

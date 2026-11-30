@@ -36,7 +36,7 @@ const adsb = new CommunityAdsb(store, {
 
 // ------------------------------------------------------------------ helpers
 const DIST = path.resolve(process.env.DIST_DIR || "dist");
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".glb": "model/gltf-binary", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".xml": "text/xml", ".ktx2": "image/ktx2" };
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".glb": "model/gltf-binary", ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".wasm": "application/wasm", ".xml": "text/xml", ".ktx2": "image/ktx2", ".avif": "image/avif", ".webp": "image/webp" };
 const cache = new Map();
 /** memoised async call; failures are remembered for errTtlMs so a broken upstream isn't hammered */
 async function cached(key, ttlMs, fn, errTtlMs = 0) {

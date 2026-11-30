@@ -1,14 +1,31 @@
-// Builds the starfield sky box (public/sky/*.jpg) from NASA SVS "Deep Star Maps 2020".
+// Builds the starfield sky box (public/sky/<size>/<face>.<avif|webp>) from NASA SVS "Deep Star Maps 2020".
 //
 // Source: NASA/Goddard Space Flight Center Scientific Visualization Studio, "Deep Star Maps 2020"
 //   https://svs.gsfc.nasa.gov/4851  (public domain; star data ESA/Gaia/DPAC, Hipparcos, Tycho-2)
 //   file: starmap_2020_8k.exr - 8192x4096 plate carrée, ICRF/J2000 RA/Dec, centred on RA 0h with
 //   RA increasing to the LEFT, linear-light half-float RGB, ZIP compressed scanlines.
 //
-// usage: node scripts/build-sky.mjs <starmap.exr> [outDir=public/sky] [--size 2048] [--quality 85]
-//        [--exposure 0.75] [--saturation 0.85] [--preview <png>] [--test-pattern]
+// usage: node scripts/build-sky.mjs <starmap.exr> [outDir=public/sky] [--sizes 2048,1024]
+//        [--formats avif,webp] [--avif-quality 62] [--webp-quality 85] [--jpeg-quality 85]
+//        [--exposure 0.75] [--saturation 0.85] [--preview <png>] [--test-pattern] [--raw <dir>]
+//   (the shipped set: node scripts/build-sky.mjs starmap_2020_8k.exr - defaults reproduce it)
 //
-// Output: six JPEG cube faces for Cesium.SkyBox. Cesium draws the sky box in its TEME frame
+// Output: per size, six cube faces for Cesium.SkyBox in each format. src/core/viewer.js loads them
+// after the globe's first tiles (plain black sky until then, then a short fade-in): AVIF where the
+// browser decodes it, else WebP; 1024 px faces on phones and the low tier (~25 MB of GPU memory
+// instead of ~100 MB, and a fraction of the bytes), 2048 px elsewhere (about 1:1 texels to screen
+// pixels on a 1440 px wide desktop view).
+// Encodings are matched to the previous JPEG set (mozjpeg q85 4:4:4, 2.98 MB at 2048), measured
+// against the raw 8-bit faces (py + px, 2048): JPEG PSNR 39.2 dB, 31.2 dB on star peaks, faint stars
+// (peak luma 16-40) kept at >= 80 % brightness 80 / 59 %, mid stars 72 / 69 %. AVIF q62 4:4:4:
+// 40.5 dB / 33.7 dB, faint 80 / 74 %, mid 94 / 97 % at 2.23 MB (q58 = 1.96 MB already loses faint
+// stars, 76 %; effort 9 gains nothing). WebP q85 (sharp YUV): 39.8 / 34.0 dB, faint 87 / 79 % at
+// 2.55 MB. AVIF stays 4:4:4 (stars are single coloured texels; 4:2:0 smears their colour); lossy
+// WebP is always 4:2:0. 1024 px: AVIF 0.56 MB, WebP 0.69 MB.
+// --raw <dir>: also write / reuse the raw 8-bit RGB faces (<dir>/<size>-<face>.rgb) - skips the EXR
+// decode when they exist (for encoder experiments).
+//
+// Cesium draws the sky box in its TEME frame
 // (x -> vernal equinox / RA 0h, z -> celestial north pole, y -> RA 6h) and samples the cube
 // with the raw direction, after uploading every face with UNPACK_FLIP_Y. So, for face pixel
 // (column i, row j counted from the TOP of the image): s = (i+.5)/N, t = 1 - (j+.5)/N,
@@ -21,8 +38,12 @@ import sharp from "sharp";
 
 const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(`--${name}`); if (i < 0) return def; const v = args[i + 1]; args.splice(i, 2); return v; };
-const SIZE = +opt("size", 2048);
-const QUALITY = +opt("quality", 85);
+const SIZES = String(opt("sizes", opt("size", "2048,1024"))).split(",").map(Number).filter(n => n >= 16 && n <= 8192);
+const FORMATS = String(opt("formats", "avif,webp")).split(",").filter(f => ["avif", "webp", "jpg"].includes(f));
+const AVIF_Q = +opt("avif-quality", 62);
+const WEBP_Q = +opt("webp-quality", 85);
+const JPEG_Q = +opt("jpeg-quality", opt("quality", 85));
+const RAW = opt("raw", null);
 const EXPOSURE = +opt("exposure", 0.75); // < 1: calmer sky, Milky Way a faint veil
 const SATURATION = +opt("saturation", 0.85); // tame the dust lanes' brown cast a little
 const PREVIEW = opt("preview", null);
@@ -124,16 +145,23 @@ const toneFast = v => { if (v <= 0) return 0; if (v >= LUT_MAX) return tone(v); 
 
 // ---------------------------------------------------------------- sampling
 const t0 = Date.now();
-const exr = TEST ? { W: 8192, H: 4096, planes: { R: 1, G: 1, B: 1 } } : readExr(fs.readFileSync(inFile));
-const { W, H, planes } = exr;
-console.log(`decoded ${W}x${H} (${Object.keys(planes).join("")}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-const R = planes.R, G = planes.G, B = planes.B;
-if (!R || !G || !B) throw new Error("need R, G, B channels");
-if (!TEST) { // luminance percentiles (for tuning the tone curve)
-  const n = 400000, L = new Float32Array(n);
-  for (let k = 0; k < n; k++) { const i = Math.floor(Math.random() * W * H); L[k] = 0.2126 * HALF[R[i]] + 0.7152 * HALF[G[i]] + 0.0722 * HALF[B[i]]; }
-  L.sort();
-  console.log("luminance percentiles", [0.1, 0.5, 0.9, 0.99, 0.999, 0.9999].map(q => `${q * 100}%=${L[Math.floor(q * (n - 1))].toExponential(2)}`).join(" "));
+const SHORT = { positiveX: "px", negativeX: "nx", positiveY: "py", negativeY: "ny", positiveZ: "pz", negativeZ: "nz" };
+const rawFile = (size, face) => path.join(RAW, `${size}-${SHORT[face]}.rgb`);
+// the EXR decode (130 MB, ~10 s) is skipped when every raw face already exists (--raw)
+const needExr = TEST || !RAW || PREVIEW || SIZES.some(sz => Object.keys(SHORT).some(f => !fs.existsSync(rawFile(sz, f))));
+let W = 0, H = 0, R = null, G = null, B = null;
+if (needExr) {
+  const exr = TEST ? { W: 8192, H: 4096, planes: { R: 1, G: 1, B: 1 } } : readExr(fs.readFileSync(inFile));
+  ({ W, H } = exr);
+  console.log(`decoded ${W}x${H} (${Object.keys(exr.planes).join("")}) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  ({ R, G, B } = exr.planes);
+  if (!R || !G || !B) throw new Error("need R, G, B channels");
+  if (!TEST) { // luminance percentiles (for tuning the tone curve)
+    const n = 400000, L = new Float32Array(n);
+    for (let k = 0; k < n; k++) { const i = Math.floor(Math.random() * W * H); L[k] = 0.2126 * HALF[R[i]] + 0.7152 * HALF[G[i]] + 0.0722 * HALF[B[i]]; }
+    L.sort();
+    console.log("luminance percentiles", [0.1, 0.5, 0.9, 0.99, 0.999, 0.9999].map(q => `${q * 100}%=${L[Math.floor(q * (n - 1))].toExponential(2)}`).join(" "));
+  }
 }
 
 // bilinear sample at equirect pixel coords (x wraps, y clamps)
@@ -176,27 +204,28 @@ const FACES = {
   negativeZ: (sc, tc) => [-sc, -tc, -1],
 };
 
-const SS = 3; // supersampling per axis: area-average so fine stars neither alias nor vanish
-const SHORT = { positiveX: "px", negativeX: "nx", positiveY: "py", negativeY: "ny", positiveZ: "pz", negativeZ: "nz" };
-fs.mkdirSync(outDir, { recursive: true });
-let total = 0;
-const acc = new Float64Array(3);
-for (const [face, fn] of Object.entries(FACES)) {
-  const px = Buffer.alloc(SIZE * SIZE * 3);
-  for (let j = 0; j < SIZE; j++) {
-    for (let i = 0; i < SIZE; i++) {
+// supersampling per axis: area-average so fine stars neither alias nor vanish (3 x 3 per texel at
+// 2048, i.e. the same source footprint per sample at every face size)
+const ssFor = size => Math.min(8, Math.max(3, Math.round(3 * 2048 / size)));
+/** raw 8-bit RGB face (tone-mapped, saturation-adjusted) */
+function renderFace(size, face) {
+  if (RAW && !TEST && fs.existsSync(rawFile(size, face))) return fs.readFileSync(rawFile(size, face));
+  const fn = FACES[face], SS = ssFor(size), acc = new Float64Array(3);
+  const px = Buffer.alloc(size * size * 3);
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
       acc[0] = acc[1] = acc[2] = 0;
       for (let b = 0; b < SS; b++) {
-        const t = 1 - (j + (b + 0.5) / SS) / SIZE;
+        const t = 1 - (j + (b + 0.5) / SS) / size;
         for (let a = 0; a < SS; a++) {
-          const s = (i + (a + 0.5) / SS) / SIZE;
+          const s = (i + (a + 0.5) / SS) / size;
           const d = fn(2 * s - 1, 2 * t - 1);
           const n = Math.hypot(d[0], d[1], d[2]);
           const [fx, fy] = dirToPix(d[0] / n, d[1] / n, d[2] / n);
           sample(fx, fy, acc);
         }
       }
-      const k = 1 / (SS * SS), o = (j * SIZE + i) * 3;
+      const k = 1 / (SS * SS), o = (j * size + i) * 3;
       if (TEST) { for (let c = 0; c < 3; c++) px[o + c] = Math.round(255 * acc[c] * k); continue; }
       const r = toneFast(acc[0] * k), g = toneFast(acc[1] * k), b = toneFast(acc[2] * k);
       const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -205,17 +234,37 @@ for (const [face, fn] of Object.entries(FACES)) {
       px[o + 2] = Math.round(255 * Math.min(1, y + (b - y) * SATURATION));
     }
   }
-  const file = path.join(outDir, `${SHORT[face]}.jpg`);
-  await sharp(px, { raw: { width: SIZE, height: SIZE, channels: 3 } })
-    .jpeg({ quality: QUALITY, chromaSubsampling: "4:4:4", mozjpeg: true })
-    .toFile(file);
-  const sz = fs.statSync(file).size; total += sz;
-  console.log(`${face} -> ${file} ${(sz / 1024).toFixed(0)} KB`);
+  if (RAW && !TEST) { fs.mkdirSync(RAW, { recursive: true }); fs.writeFileSync(rawFile(size, face), px); }
+  return px;
 }
-console.log(`total ${(total / 1048576).toFixed(2)} MB in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+
+/** encoder settings (matched-quality choices: see the header) */
+const ENCODE = {
+  avif: (img, q = AVIF_Q) => img.avif({ quality: q, chromaSubsampling: "4:4:4", effort: 7 }),
+  webp: (img, q = WEBP_Q) => img.webp({ quality: q, smartSubsample: true, effort: 6 }),
+  jpg: (img, q = JPEG_Q) => img.jpeg({ quality: q, chromaSubsampling: "4:4:4", mozjpeg: true }),
+};
+
+const totals = {};
+for (const size of SIZES) {
+  const dir = path.join(outDir, String(size));
+  fs.mkdirSync(dir, { recursive: true });
+  for (const face of Object.keys(FACES)) {
+    const px = renderFace(size, face);
+    for (const fmt of FORMATS) {
+      const file = path.join(dir, `${SHORT[face]}.${fmt}`);
+      await ENCODE[fmt](sharp(px, { raw: { width: size, height: size, channels: 3 } })).toFile(file);
+      const sz = fs.statSync(file).size;
+      totals[`${size} ${fmt}`] = (totals[`${size} ${fmt}`] || 0) + sz;
+      console.log(`${size} ${face} -> ${file} ${(sz / 1024).toFixed(0)} KB`);
+    }
+  }
+}
+for (const [k, v] of Object.entries(totals)) console.log(`total ${k}: ${(v / 1048576).toFixed(2)} MB`);
+console.log(`done in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 
 if (PREVIEW) { // small tone-mapped equirect preview for checking orientation
-  const pw = 2048, ph = 1024, px = Buffer.alloc(pw * ph * 3);
+  const pw = 2048, ph = 1024, px = Buffer.alloc(pw * ph * 3), acc = new Float64Array(3);
   for (let j = 0; j < ph; j++) for (let i = 0; i < pw; i++) {
     acc[0] = acc[1] = acc[2] = 0;
     sample((i + 0.5) * W / pw, (j + 0.5) * H / ph, acc);
