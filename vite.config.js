@@ -177,7 +177,7 @@ function serviceWorkerManifest() {
         const files = {};
         for (const p of walkFiles(outDir)) {
           const rel = "/" + path.relative(outDir, p).split(path.sep).join("/");
-          if (/\.(br|gz|map)$/.test(rel) || rel === "/sw.js" || rel === "/index.html") continue;
+          if (/\.(br|gz|map)$/.test(rel) || rel === "/sw.js" || rel === "/index.html" || rel === "/_headers") continue;
           files[base.replace(/\/$/, "") + rel] = crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex").slice(0, 12);
         }
         const fonts = Object.keys(files).filter(f => /\/fonts\/.+\.woff2$/.test(f));

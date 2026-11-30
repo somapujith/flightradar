@@ -1,0 +1,9 @@
+# Cloudflare Workers static assets: response headers by path (copied into dist/ by Vite).
+# Hashed build chunks and the versioned Cesium statics never change at a given URL.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/cesium/*
+  Cache-Control: public, max-age=31536000, immutable
+# the service worker script must always be revalidated so deploys roll out promptly
+/sw.js
+  Cache-Control: no-cache
