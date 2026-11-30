@@ -108,6 +108,37 @@ credit display while their layer is on screen.
   interest and aeroways are painted in the browser into procedural city-light imagery (a derived
   rendering, not a copy of the data).
 
+## 3D terrain (streamed at run time, `src/terrain/`)
+
+Elevation comes from the [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) open dataset
+on AWS (Terrarium PNG encoding, originally produced by Mapzen, now maintained on the AWS Registry of
+Open Data). Tiles are fetched directly by the browser from the public S3 bucket
+`elevation-tiles-prod`; nothing is stored in the repository and no API key is used. The app credits
+"AWS Terrain Tiles (Mapzen; SRTM, EU-DEM, GMTED, ETOPO1 & national DEMs)" in Cesium's credit display.
+
+Changes: heights are resampled onto Cesium's geographic tile grid, oceans are clamped to sea level,
+the airport-relative height model is applied (airports flattened to the field elevation, heights
+near an airport expressed relative to it) and per-vertex normals are derived for relief shading.
+
+The Terrain Tiles are composited from these sources, whose notices are reproduced as required
+(see the dataset's [attribution page](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)):
+
+- ArcticDEM: DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science
+  Foundation awards 1043681, 1559691, and 1542736.
+- Australia: © Commonwealth of Australia (Geoscience Australia) 2017.
+- Austria: © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich.
+- Canada: contains information licensed under the Open Government Licence – Canada.
+- Europe: produced using Copernicus data and information funded by the European Union – EU-DEM layers.
+- Global ETOPO1: Amante, C. and B. W. Eakins, 2009. ETOPO1 1 Arc-Minute Global Relief Model:
+  Procedures, Data Sources and Analysis. NOAA Technical Memorandum NESDIS NGDC-24. National
+  Geophysical Data Center, NOAA. doi:10.7289/V5C8276M.
+- Mexico: Fuente: INEGI, Continental relief, 2016.
+- New Zealand: Copyright 2011 Crown copyright (c) Land Information New Zealand and the New Zealand
+  Government (All rights reserved).
+- Norway: © Kartverket.
+- United Kingdom: © Environment Agency copyright and/or database right 2015. All rights reserved.
+- United States 3DEP (formerly NED), GMTED2010 and SRTM: released as public domain (USGS / NASA).
+
 ## 3D city buildings (streamed at run time, `src/cities/`)
 
 Building footprints and heights come from [OpenFreeMap](https://openfreemap.org/) vector tiles
