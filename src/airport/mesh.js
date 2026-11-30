@@ -11,6 +11,7 @@
 // encode never runs on the main thread.
 import * as Cesium from "cesium";
 import earcut from "earcut";
+import { SURF } from "./surfaceState.js";
 
 const { Cartesian3, Matrix4, Geometry, GeometryAttribute, GeometryAttributes, ComponentDatatype, PrimitiveType, BoundingSphere, GeometryInstance } = Cesium;
 const R_EARTH = 6371008.8;
@@ -441,8 +442,23 @@ void main() {
 // Procedural facades / roofs. u, v in metres (walls: along the facade / height above ground;
 // roofs: building-aligned plan coordinates). All line patterns are anti-aliased with fwidth and
 // fade to their mean coverage once they get smaller than a pixel (no moire at distance).
+// Glass reflects the sky (fresnel, sky gradient from the sun / cloud state, sun glint, per-pane
+// waviness); at night terminals and offices show lit rooms (interior mapping: fake parallax rooms
+// behind each glazed cell) with warm / cool / dark variation, the airside face brightest. Seeds
+// carry flags in their integer part: terminal walls +1 = airside, hangar doors = door height.
 const MATERIAL = `
+uniform vec3 u_skyZen;
+uniform vec3 u_skyHor;
+uniform vec3 u_sunCol;
+uniform vec3 u_upW;
+uniform float u_snow;
+uniform float u_wet;
 float apH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float apVN(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 w = f * f * (3.0 - 2.0 * f);
+  return mix(mix(apH(i), apH(i + vec2(1.0, 0.0)), w.x), mix(apH(i + vec2(0.0, 1.0)), apH(i + vec2(1.0, 1.0)), w.x), w.y);
+}
 float apLines(float x, float p, float w) {
   float aa = max(fwidth(x), 1e-4);
   float d = abs(fract(x / p + 0.5) - 0.5) * p;
@@ -466,11 +482,77 @@ vec3 apLamp(float u, float v, float h, float spacing, float seed) {
   vec3 tint = mix(vec3(1.0, 0.72, 0.42), vec3(0.85, 0.92, 1.0), step(0.5, fract(seed * 13.0)));
   return tint * on * (lamp * 2.5 + wash);
 }
+// sky / ground seen in a mirror: R = reflected ray (eye space), returns radiance; F = fresnel
+vec3 apReflect(vec3 n, vec3 V, vec3 upEC, float F0, float day, out float F) {
+  vec3 R = reflect(V, n);
+  float z = dot(R, upEC);
+  vec3 sky = mix(u_skyHor, u_skyZen, pow(clamp(z, 0.0, 1.0), 0.55));
+  sky *= 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.06, z)); // distant skyline
+  // below the horizon a facade mirrors the world: hazy distant land, then the sunlit apron in front
+  float lightK = 0.45 + 0.55 * clamp(u_sunCol.g, 0.0, 1.0);
+  vec3 far = mix(u_skyHor * 0.72, vec3(0.3, 0.33, 0.3) * lightK, 1.0 - smoothstep(-0.12, -0.01, z));
+  vec3 nearG = vec3(0.46, 0.45, 0.42) * lightK;
+  vec3 gnd = mix(far, nearG, 1.0 - smoothstep(-0.45, -0.12, z));
+  gnd = mix(vec3(0.02, 0.022, 0.026) + u_skyHor * 0.3, gnd, day);
+  vec3 c = mix(sky, gnd, 1.0 - smoothstep(-0.02, 0.0, z));
+  float cosT = clamp(-dot(V, n), 0.0, 1.0);
+  F = F0 + (1.0 - F0) * pow(1.0 - cosT, 5.0);
+  float sd = max(dot(R, czm_sunDirectionEC), 0.0);
+  c += u_sunCol * (pow(sd, 1400.0) * 30.0 + pow(sd, 80.0) * 0.4);
+  return c;
+}
+// fake room behind a glazed cell (interior mapping). q: position in the cell (metres, origin at the
+// cell's lower left), size: cell width / height, d: view ray in facade space (x along u, y up, z
+// into the building). lit 0..1, lc = light colour; day = daylight level. Returns radiance.
+vec3 apRoom(vec2 q, vec2 size, float depth, vec3 d, float rnd, float lit, vec3 lc, float day, float det) {
+  d.z = max(d.z, 0.06);
+  float tx = (d.x > 0.0 ? size.x - q.x : -q.x) / (abs(d.x) > 1e-4 ? d.x : 1e-4);
+  float ty = (d.y > 0.0 ? size.y - q.y : -q.y) / (abs(d.y) > 1e-4 ? d.y : 1e-4);
+  float tz = depth / d.z;
+  // which surface the ray hits first (explicit comparisons: float equality is not reliable here)
+  int face = 2;
+  float t = tx;
+  if (tz <= tx && tz <= ty) { face = 0; t = tz; } else if (ty <= tx) { face = 1; t = ty; }
+  vec3 h = vec3(q, 0.0) + d * t;
+  float k = clamp(h.z / depth, 0.0, 1.0);
+  // grazing rays compress the room patterns: fade them by the hit point's pixel footprint
+  det *= 1.0 - smoothstep(0.25, 0.7, max(fwidth(h.x), fwidth(h.z)));
+  vec3 wall = mix(vec3(0.5, 0.46, 0.41), vec3(0.4, 0.44, 0.48), rnd);
+  vec3 alb;
+  float glow = 0.0;
+  if (face == 0) {
+    // back wall: shop fronts / gates / desks, a darker counter band
+    alb = wall * mix(0.9, 0.75 + 0.3 * step(0.5, fract(h.x / 3.1 + rnd * 5.0)), det);
+    alb *= mix(0.45, 1.0, smoothstep(0.85, 1.15, h.y));
+    glow = 0.25 * mix(0.45, step(0.55, fract(h.x / 6.2 + rnd * 3.0)), det) * smoothstep(1.4, 1.8, h.y) * (1.0 - smoothstep(2.6, 2.9, h.y));
+  } else if (face == 1) {
+    if (d.y > 0.0) {
+      // ceiling with rows of light panels
+      float pz = smoothstep(0.7, 0.75, fract(h.z / 2.4 + 0.2)) * (1.0 - smoothstep(0.92, 0.97, fract(h.z / 2.4 + 0.2)));
+      float px = step(0.18, fract(h.x / 1.6 + rnd));
+      alb = vec3(0.72);
+      glow = mix(0.5, pz * px * 3.2, det);
+    } else {
+      // polished floor: catches the ceiling lights
+      alb = vec3(0.34, 0.33, 0.31) * (0.8 + 0.4 * rnd);
+      glow = 0.18 * mix(0.5, step(0.5, fract(h.z / 2.4 + 0.45)), det);
+    }
+  } else {
+    alb = wall * 0.8; // partitions
+  }
+  // light falls off toward the back of the room; daylight enters from the facade
+  float lightK = max(lit, 0.035) * (0.85 + 0.3 * (1.0 - k));
+  vec3 c = alb * (lc * lightK * 0.95 + vec3(0.3, 0.32, 0.34) * day * (1.0 - 0.6 * k)) + lc * glow * lit;
+  return c;
+}
 czm_material czm_getMaterial(czm_materialInput materialInput) {
   czm_material m = czm_getDefaultMaterial(materialInput);
   vec3 base = materialInput.tangentToEyeMatrix[0];
   int s = int(materialInput.str.x + 0.5);
-  float seed = materialInput.str.y;
+  // the seed is constant per wall, but interpolation adds ~1e-7 of noise that the hashes would
+  // amplify into per-pixel speckle: quantise it (flags sit mid-bin, see buildings.js)
+  float flag = floor(materialInput.str.y + 0.0004);
+  float seed = (floor(fract(materialInput.str.y + 0.0004) * 2048.0) + 0.5) / 2048.0;
   float u = materialInput.st.x;
   float v = materialInput.st.y;
   vec3 col = base;
@@ -478,32 +560,78 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   float shin = 8.0;
   vec3 emi = vec3(0.0);
   vec3 gl = glass.rgb * (0.82 + 0.36 * fract(seed * 7.31));
+  // eye-space frame of the surface: up, along-facade tangent, view ray
+  vec3 nEC = materialInput.normalEC;
+  vec3 upEC = normalize(czm_viewRotation * u_upW);
+  vec3 V = normalize(-materialInput.positionToEyeEC);
+  float day = 1.0 - night;
+  vec3 tEC = cross(upEC, nEC);
+  tEC = length(tEC) > 1e-3 ? normalize(tEC) : vec3(1.0, 0.0, 0.0);
+  vec3 vd = vec3(dot(V, tEC), dot(V, upEC), -dot(V, nEC));
+  float dist = length(materialInput.positionToEyeEC);
+  float nearK = 1.0 - smoothstep(1500.0, 4000.0, dist); // interiors fade to an average far away
+  float fwm = max(fwidth(u), fwidth(v)); // metres per pixel
+  float det = 1.0 - smoothstep(0.1, 0.4, fwm); // fine interior detail fades before it aliases
+  vec3 warmC = vec3(1.0, 0.76, 0.5), neutC = vec3(1.0, 0.9, 0.76), coolC = vec3(0.84, 0.92, 1.0);
   if (s == 1) {
-    // terminal curtain wall: dark glazed ground floor, continuous glass bands, mullions
+    // terminal curtain wall: glazed ground floor, continuous glass bands, mullions. Coated glass
+    // mirrors the sky by day; at night the rooms behind it light up in zones (airside brightest)
+    float airside = step(0.5, flag);
     float fh = 4.6 + floor(seed * 3.0) * 0.5;
     float gf = 1.0 - smoothstep(4.1, 4.3, v);
     float band = apBand(v - 4.3, fh, 0.16, 0.88) * step(4.3, v);
     float g = max(gf, band);
     float mull = apLines(u, 1.6, 0.095);
+    float transom = apLines(v - 4.3 - fh * 0.52, fh, 0.08) * (1.0 - gf);
     float pane = apH(vec2(floor(u / 1.6), floor(v / fh)) + seed * 17.0);
-    float sky = smoothstep(0.1, 0.9, fract((v - 4.3) / fh));
-    vec3 gcol = gl * mix(0.82, 1.12, sky) * (0.95 + 0.10 * pane);
-    gcol = mix(gcol, gl * (0.78 + 0.1 * pane), gf);
-    col = mix(base, gcol, g);
-    col = mix(col, base * 0.88, mull * g * 0.92);
+    float pk = mix(0.35, 1.0, det);
+    vec3 pn = normalize(nEC + (tEC * (pane - 0.5) * 0.1 + upEC * (fract(pane * 7.7) - 0.5) * 0.07) * pk);
+    float F;
+    vec3 refl = apReflect(pn, V, upEC, 0.3, day, F);
+    // rooms: 6.4 m bays one storey high (the ground floor is a tall hall), lit in 32 m zones
+    float cw = 6.4;
+    float cellU = floor(u / cw);
+    float row = gf > 0.5 ? -1.0 : floor((v - 4.3) / fh);
+    float rnd = apH(vec2(cellU, row) + seed * 37.0);
+    float rnd2 = apH(vec2(row, cellU) + seed * 11.0);
+    float zone = apH(vec2(floor(cellU / 5.0), row) + seed * 5.0);
+    float floorK = apH(vec2(row + 3.0, seed * 31.0));
+    float lit;
+    if (airside > 0.5) lit = zone < 0.08 ? 0.15 : (0.85 + 0.3 * rnd2) * (rnd < 0.05 ? 0.25 : 1.0);
+    else lit = zone < 0.3 ? (rnd < 0.5 ? 0.0 : 0.25) : (rnd < 0.15 ? 0.08 : 0.55 + 0.4 * rnd2);
+    lit *= row > -0.5 && floorK < 0.18 ? 0.25 : 1.0; // a closed floor
+    vec3 lc = airside > 0.5 ? mix(neutC, coolC, step(0.75, zone)) : (zone < 0.62 ? warmC : mix(neutC, coolC, step(0.6, rnd2)));
+    lit = mix(lit, airside > 0.5 ? 0.8 : 0.4, 1.0 - nearK);
+    vec2 q = vec2(u - cellU * cw, gf > 0.5 ? v : v - 4.3 - row * fh);
+    vec2 size = vec2(cw, gf > 0.5 ? 4.3 : fh);
+    vec3 room = apRoom(q, size, gf > 0.5 ? 14.0 : 9.0, vd, rnd, lit * (0.12 + 0.88 * night), lc, day, det * nearK);
+    vec3 tint = mix(vec3(1.0), gl * 1.9, 0.28);
+    // + light scattered in the tinted glass / blinds (keeps the palette's glass colour by day)
+    vec3 gcol = room * tint * (1.0 - F) + refl * F + gl * (0.2 * day + 0.02);
+    col = mix(base, vec3(0.0), g);
+    col = mix(col, base * 0.88, max(mull, transom) * g * 0.92);
     col = mix(col, base * 0.92, apLines(v - 4.3, fh, 0.2) * 0.75);
-    spec = 0.32 * g; shin = 36.0;
-    float cell = apH(vec2(floor(u / 6.4), floor((v - 4.3) / fh)) + seed * 37.0);
-    emi = warm.rgb * g * (1.0 - mull * 0.8) * night * (cell < 0.5 ? 0.18 + 0.55 * cell : 0.02);
+    emi = gcol * g * (1.0 - max(mull, transom) * 0.92);
+    spec = 0.0; shin = 36.0;
   } else if (s == 2) {
     // office: punched windows on a 3.5 m storey grid
     float fh = 3.4 + fract(seed * 3.7) * 0.4;
     float wp = 2.6 + floor(fract(seed * 5.3) * 3.0) * 0.6;
     float g = apBand(v - 0.4, fh, 0.32, 0.8) * apBand(u, wp, 0.2, 0.8) * step(1.2, v);
-    col = mix(base, gl * 0.75, g);
-    spec = 0.45 * g; shin = 30.0;
-    float cell = apH(vec2(floor(u / wp), floor((v - 0.4) / fh)) + seed * 53.0);
-    emi = warm.rgb * g * night * step(0.6, cell) * (0.45 + 0.55 * cell);
+    float F;
+    float cellU = floor(u / wp), row = floor((v - 0.4) / fh);
+    float pane = apH(vec2(cellU, row) + seed * 53.0);
+    vec3 pn = normalize(nEC + tEC * (pane - 0.5) * 0.08 * mix(0.35, 1.0, det));
+    vec3 refl = apReflect(pn, V, upEC, 0.24, day, F);
+    float zone = apH(vec2(floor(cellU / 4.0), row) + seed * 19.0);
+    float lit = zone < 0.45 ? (pane < 0.85 ? 0.0 : 0.5) : pane < 0.25 ? 0.0 : 0.6 + 0.5 * pane;
+    lit = mix(lit, 0.35, 1.0 - nearK);
+    vec3 lc = zone < 0.75 ? mix(warmC, neutC, step(0.6, pane)) : coolC;
+    vec2 q = vec2(u - cellU * wp, v - 0.4 - row * fh);
+    vec3 room = apRoom(q, vec2(wp, fh), 5.5, vd, pane, lit * (0.06 + 0.94 * night), lc, day, det * nearK);
+    col = mix(base, vec3(0.0), g);
+    emi = (room * mix(vec3(1.0), gl * 1.8, 0.25) * (1.0 - F) + refl * F + gl * (0.15 * day + 0.015)) * g;
+    spec = 0.0; shin = 30.0;
   } else if (s == 3 || s == 4) {
     // cargo shed / hangar: ribbed metal cladding, concrete plinth, high strip windows, wall packs
     float rib = apLines(u, 0.9, 0.22);
@@ -511,9 +639,11 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     col = mix(col, base * 0.68, 1.0 - smoothstep(1.15, 1.25, v));
     float sh = (s == 4) ? 7.0 : 5.6;
     float strip = step(0.45, fract(seed * 3.3)) * (smoothstep(sh - 0.05, sh + 0.05, v) - smoothstep(sh + 0.85, sh + 0.95, v));
-    col = mix(col, gl * 0.7, strip);
-    spec = 0.06 + 0.35 * strip; shin = 16.0;
-    emi = night * (apLamp(u, v, 4.6, 16.0, seed) + warm.rgb * strip * 0.12 * step(0.7, apH(vec2(floor(u / 9.0), seed))));
+    float F;
+    vec3 refl = apReflect(nEC, V, upEC, 0.06, day, F);
+    col = mix(col, gl * 0.35, strip);
+    spec = 0.06; shin = 16.0;
+    emi = night * (apLamp(u, v, 4.6, 16.0, seed) + warm.rgb * strip * 0.35 * step(0.55, apH(vec2(floor(u / 9.0), seed)))) + refl * F * strip;
   } else if (s == 5) {
     // parking garage: concrete deck edges, dark open storeys, columns
     float fh = 3.0;
@@ -523,16 +653,33 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     col = mix(base, base * 0.3, open);
     emi = night * open * vec3(1.0, 0.8, 0.5) * 0.35 * (0.6 + 0.4 * apH(vec2(floor(u / 7.8), floor(v / fh))));
   } else if (s == 6) {
-    // tower cab glazing
+    // tower cab glazing: strongly reflective by day, dim green-lit consoles at night
     float mull = apLines(u, 1.3, 0.12);
-    col = mix(gl * 0.6, base * 0.6, mull);
-    spec = 0.8; shin = 60.0;
-    emi = night * vec3(0.55, 0.85, 0.75) * 0.45 * (1.0 - mull);
+    float F;
+    vec3 refl = apReflect(nEC, V, upEC, 0.26, day, F);
+    vec3 inside = vec3(0.03, 0.05, 0.05) * day + night * vec3(0.3, 0.62, 0.55) * (0.5 + 0.5 * smoothstep(0.3, 0.9, fract(v * 0.6)));
+    col = mix(vec3(0.0), base * 0.6, mull);
+    emi = (inside * (1.0 - F) + refl * F) * (1.0 - mull);
+    spec = 0.0; shin = 60.0;
   } else if (s == 7) {
-    // hangar door: tall panels
+    // hangar door: tall panels, washed by the lamps above it at night; some doors stand ajar
+    float doorH = max(flag, 4.0);
     float p = apLines(u, 4.2, 0.12) + apLines(v, 5.5, 0.08) * 0.5;
     col = base * (1.0 - 0.3 * clamp(p, 0.0, 1.0));
     spec = 0.12; shin = 12.0;
+    float lu = mod(u - 6.0 + 7.0, 14.0) - 7.0;
+    float below = max(doorH + 1.4 - v, 0.0);
+    float wash = exp(-lu * lu / (2.0 * pow(0.6 + 0.42 * below, 2.0))) / (1.0 + 0.045 * below * below);
+    vec3 lampC = vec3(1.0, 0.9, 0.74);
+    emi = night * col * lampC * wash * 1.35;
+    // open section: bright hangar interior (cool metal-halide light, darker floor)
+    float ajar = step(0.55, seed);
+    float o0 = (0.15 + 0.5 * fract(seed * 5.3)) * 60.0, ow = 4.2 * (1.0 + floor(fract(seed * 9.7) * 3.0));
+    float gap = ajar * step(o0, u) * step(u, o0 + ow) * step(v, doorH - 0.3);
+    vec3 hall = mix(vec3(0.08, 0.08, 0.085), vec3(0.85, 0.92, 1.0) * (0.75 + 0.25 * smoothstep(0.0, doorH, v)), night);
+    hall *= 0.7 + 0.3 * step(0.5, fract(u / 1.3));
+    col = mix(col, vec3(0.02), gap);
+    emi = mix(emi, hall * (0.6 + 0.4 * day), gap);
   } else if (s == 8) {
     // roller shutter / loading door
     col = base * (1.0 - 0.18 * apLines(v, 0.28, 0.07));
@@ -567,20 +714,41 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
     col = base * (0.92 + 0.12 * panel);
     col = mix(col, vec3(0.48, 0.58, 0.63), cells * 0.24);
     col = mix(col, vec3(0.7, 0.74, 0.73), grid * 0.8);
+    float F;
+    vec3 refl = apReflect(nEC, V, upEC, 0.05, day, F);
+    emi = refl * F * (1.0 - grid);
     spec = 0.26; shin = 45.0;
   } else if (s == 15) {
     // skylight glazing
     float mull = max(apLines(u, 1.2, 0.1), apLines(v, 2.4, 0.1));
-    col = mix(base, vec3(0.7, 0.76, 0.75), mull * 0.9);
-    spec = 0.38; shin = 38.0;
-    emi = night * warm.rgb * 0.28 * (1.0 - mull);
+    float F;
+    vec3 refl = apReflect(nEC, V, upEC, 0.08, day, F);
+    col = mix(base * 0.35, vec3(0.7, 0.76, 0.75), mull * 0.9);
+    spec = 0.1; shin = 38.0;
+    emi = (night * warm.rgb * 0.45 + refl * F) * (1.0 - mull);
   } else if (s == 17) {
     // small service building: few small windows, a door-height band
     float g = apBand(v - 0.9, 3.6, 0.25, 0.6) * apBand(u, 5.5, 0.4, 0.62) * step(1.0, v);
-    col = mix(base, gl * 0.6, g);
-    spec = 0.35 * g;
+    float F;
+    vec3 refl = apReflect(nEC, V, upEC, 0.07, day, F);
+    col = mix(base, gl * 0.45, g);
+    spec = 0.1 * g;
     float cell = apH(vec2(floor(u / 5.5), floor(v / 3.6)) + seed * 11.0);
-    emi = night * (warm.rgb * g * step(0.75, cell) * 0.8 + apLamp(u, v, 3.2, 22.0, seed) * 0.7);
+    emi = night * (warm.rgb * g * step(0.65, cell) * 0.9 + apLamp(u, v, 3.2, 22.0, seed) * 0.7) + refl * F * g;
+  }
+  // weather on up-facing surfaces (roofs, canopies, car roofs, ground markings)
+  float upness = dot(nEC, upEC);
+  if (upness > 0.45 && (u_snow > 0.002 || u_wet > 0.01)) {
+    float flatK = smoothstep(0.45, 0.92, upness);
+    float n = apVN(vec2(u, v) * 0.35 + seed * 13.0) * 0.6 + apVN(vec2(u, v) * 1.7) * 0.4 * apFade(u, 1.0);
+    float metal = (s == 11 || s == 14 || s == 15) ? 0.6 : 1.0;
+    float cover = u_snow * flatK * metal;
+    float sn = smoothstep(0.75 - cover * 0.8, 0.85 - cover * 0.8, n + 0.15) * min(1.0, cover * 2.0);
+    col *= 1.0 - 0.22 * u_wet * flatK * (1.0 - sn);
+    col = mix(col, vec3(0.9, 0.93, 0.97), sn);
+    emi *= 1.0 - sn * 0.92;
+    spec = mix(spec + 0.2 * u_wet * flatK, 0.0, sn);
+    shin = mix(shin, 60.0, u_wet * flatK);
   }
   m.diffuse = col * (1.0 - 0.4 * night);
   m.specular = spec;
@@ -589,8 +757,27 @@ czm_material czm_getMaterial(czm_materialInput materialInput) {
   return m;
 }`;
 
-/** material + appearance shared by every detail primitive of one airport scene */
-export function detailAppearance(glassColor) {
+/** fallback weather / sky uniforms (scenes pass their own through detailAppearance's 2nd argument) */
+function defaultDetailUniforms() {
+  const u = {};
+  const def = (k, get) => Object.defineProperty(u, k, { get, enumerable: true });
+  const up = new Cesium.Cartesian3(0, 0, 1);
+  def("u_skyZen", () => SURF.skyZen);
+  def("u_skyHor", () => SURF.skyHor);
+  def("u_sunCol", () => SURF.sunCol);
+  def("u_snow", () => SURF.snow);
+  def("u_wet", () => SURF.wet);
+  // up at the camera (the diorama builds its own terminals around the viewed airport)
+  def("u_upW", () => {
+    const cam = globalThis.__radar?.viewer?.camera;
+    return cam ? Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(cam.positionWC, up) : up;
+  });
+  return u;
+}
+
+/** material + appearance shared by every detail primitive of one airport scene. `uniforms`: the
+ *  scene's weather / sky uniforms (surfaceFx detailUniforms) */
+export function detailAppearance(glassColor, uniforms = null) {
   const material = new Cesium.Material({
     fabric: { uniforms: { night: 0, glass: glassColor, warm: new Cesium.Color(1, 0.84, 0.58, 1) }, source: MATERIAL },
     translucent: false,
@@ -599,6 +786,7 @@ export function detailAppearance(glassColor) {
     material, translucent: false, closed: false, faceForward: true, flat: false,
     vertexShaderSource: VS, fragmentShaderSource: FS,
   });
+  appearance.uniforms = uniforms || defaultDetailUniforms();
   return { material, appearance };
 }
 
@@ -630,4 +818,29 @@ export function hash2(x, y) {
   let h = Math.imul((Math.round(x * 10) | 0) ^ 0x27d4eb2d, 0x165667b1) ^ Math.imul((Math.round(y * 10) | 0) + 0x3c6ef372, 0x85ebca6b);
   h ^= h >>> 15; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 13;
   return h >>> 0;
+}
+
+// ------------------------------------------------------------------ shader pre-warm
+// the facade / roof material is a big program: compile it (body cast-only + near-detail variants,
+// same primitive options as detailPrimitive) before the first airport needs it (core/prewarm.js)
+if (typeof window !== "undefined") {
+  const task = ["airport-detail", async h => {
+    const cart = (x, y, z) => Cesium.Cartesian3.fromDegrees(x * 1e-5, y * 1e-5, z);
+    const app = detailAppearance(Cesium.Color.WHITE).appearance;
+    for (const shadows of [Cesium.ShadowMode.CAST_ONLY, Cesium.ShadowMode.ENABLED]) {
+      const M = new Mesh(cart);
+      M.at(0, 0);
+      M.box(0, 0, 0, 1, 0.5, 0.5, 1, 0, [200, 200, 200], { s: ST.terminal });
+      const geometry = M.geometry(M.chunks()[0], null);
+      if (!geometry) return;
+      await h.keep(new Cesium.Primitive({
+        geometryInstances: new GeometryInstance({ geometry }), appearance: app, allowPicking: false, compressVertices: false,
+        vertexCacheOptimize: false, interleave: false, shadows, asynchronous: false, cull: false,
+      }));
+    }
+  }, { when: "low" }];
+  try {
+    if (window.__prewarm?.register) window.__prewarm.register(...task);
+    else (window.__prewarmQueue ||= []).push(task);
+  } catch { /* pre-warm is optional */ }
 }

@@ -255,6 +255,8 @@ export function addBuilding(M, N, b, ctx) {
   roof = cssBytes(b.rcol) || shade(roof, 0.92 + 0.12 * r());
   const trim = mixc(shade(wall, 0.5), P.parapetTrim, 0.5);
   const frame = { ox: o.ox, oy: o.oy, ca: o.ca, sa: o.sa };
+  // terminal facades facing an apron are the airside concourse (brightly lit at night): flag +1
+  const wallSeed = cls === "terminal" && wallS === ST.terminal && ctx.onApron !== null ? (a, b) => (airsideEdge(a, b, ctx) ? 1 : 0) + 0.25 + sf * 0.5 : sf;
 
   // ---- special forms
   if (cls === "canopy") return canopy(M, N, ring, o, z0, H, roof, P, r, ctx);
@@ -269,7 +271,7 @@ export function addBuilding(M, N, b, ctx) {
   if (roofTag === "dome" || roofTag === "onion" || (roofTag === "round" && roundish)) {
     const R = Math.min(o.L, o.W) / 2, rh = Math.min(b.rh || R * 0.6, R);
     const eave = Math.max(z0 + 2, H - rh);
-    walls(M, ring, z0, eave, wall, wallS, sf);
+    walls(M, ring, z0, eave, wall, wallS, wallSeed);
     M.cap(ring, eave, roof, roofS, sf, frame);
     const n = 6;
     for (let k = 0; k < n; k++) {
@@ -295,12 +297,12 @@ export function addBuilding(M, N, b, ctx) {
   const inner = big && ph > 0 ? insetRing(ring, cls === "garage" ? 0.3 : 0.4) : null;
   if (inner) {
     const top = H - ph;
-    walls(M, ring, z0, top, wall, wallS, sf);
+    walls(M, ring, z0, top, wall, wallS, wallSeed);
     parapet(M, ring, inner, top, H, wall, trim);
     M.cap(inner, top, roof, roofS, sf, frame);
   } else {
     const tb = Math.min(0.4, (H - z0) * 0.1);
-    walls(M, ring, z0, H - tb, wall, wallS, sf);
+    walls(M, ring, z0, H - tb, wall, wallS, wallSeed);
     walls(M, ring, H - tb, H, trim, ST.plain, 0);
     M.cap(ring, H, roof, roofS, sf, frame);
   }
@@ -321,14 +323,36 @@ export function addBuilding(M, N, b, ctx) {
   if (A > 90 && cls !== "house") roofClutter(N, roofRing, o, roofZ, cls, A, r, P, roof, roofS, wall);
 }
 
+/** walls around a ring; seed: number, or fn(a, b) -> per-edge seed (terminal airside flag) */
 function walls(M, ring, z0, z1, col, s, seed) {
   if (!(z1 > z0 + 0.01)) return;
   let u = 0;
   for (let i = 0; i < ring.length; i++) {
     const a = ring[i], b = ring[(i + 1) % ring.length];
-    M.wall(a[0], a[1], b[0], b[1], z0, z1, col, s, seed, u);
+    M.wall(a[0], a[1], b[0], b[1], z0, z1, col, s, typeof seed === "function" ? seed(a, b) : seed, u);
     u += Math.hypot(b[0] - a[0], b[1] - a[1]);
   }
+}
+
+/** does the wall a->b (CCW ring: outside on the right) face an apron? (airside facade) */
+function airsideEdge(a, b, ctx) {
+  const t0 = performance.now();
+  const r = airsideTest(a, b, ctx);
+  if (ctx.stats) ctx.stats.airsideMs = (ctx.stats.airsideMs || 0) + performance.now() - t0;
+  return r;
+}
+function airsideTest(a, b, ctx) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
+  if (!(L > 0.5)) return false;
+  const nx = dy / L, ny = -dx / L;
+  if (ctx.onApron) {
+    for (const t of [0.2, 0.5, 0.8]) for (const d of [12, 30, 55]) {
+      if (ctx.onApron(a[0] + dx * t + nx * d, a[1] + dy * t + ny * d)) return true;
+    }
+    return false;
+  }
+  const dir = ctx.apronDir?.((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  return !!dir && nx * dir[0] + ny * dir[1] > 0.25 * Math.hypot(dir[0], dir[1]);
 }
 
 /** parapet: outer band, dark trim cap, inner face */
@@ -520,12 +544,20 @@ function hangar(M, N, ring, o, z0, H, wall, roof, P, r, seed, ctx, roofTag) {
   const doorCol = pick(r, [P.hangarDoor, shade(P.hangarDoor, 0.92), mixc(P.hangarDoor, [90, 120, 160], 0.35), mixc(P.hangarDoor, P.facadeLight, 0.5)]);
   const off = side * (hv + 0.14);
   const [p0, p1] = side > 0 ? [W(dw / 2, off, z0), W(-dw / 2, off, z0)] : [W(-dw / 2, off, z0), W(dw / 2, off, z0)];
-  M.wall(p0[0], p0[1], p1[0], p1[1], z0, z0 + doorH, doorCol, ST.hangarDoor, seed, 0);
-  // door header beam + lamps above the door
+  // door seed: integer part = door height (the shader places the lamp wash / open section with it)
+  M.wall(p0[0], p0[1], p1[0], p1[1], z0, z0 + doorH, doorCol, ST.hangarDoor, Math.floor(doorH) + 0.25 + seed * 0.5, 0);
+  // door header beam + lamps above the door, every 14 m from the door wall's start (as in the shader)
   M.box(...o.toW(0, side * (hv + 0.3)), z0 + doorH, z0 + doorH + 0.8, dw / 2 + 0.3, 0.3, o.ca, o.sa, trim);
-  for (let u = -dw / 2 + 6; u <= dw / 2 - 5; u += 14) {
+  let k = 0;
+  for (let s = 6; s <= dw - 5; s += 14, k++) {
+    const u = side > 0 ? dw / 2 - s : s - dw / 2;
     const [x, y] = o.toW(u, side * (hv + 0.5));
     N.box(x, y, z0 + doorH + 1.2, z0 + doorH + 1.6, 0.35, 0.25, o.ca, o.sa, [210, 210, 200], { s: ST.lamp });
+    // apron floodlight: glow at the lamp, light pool on the apron in front of the door (every other lamp)
+    if (ctx.floods && k % 2 === 0) {
+      const [px, py] = o.toW(u, side * (hv + 16));
+      ctx.floods.push({ x, y, z: z0 + doorH + 1.4, px, py });
+    }
   }
   // a few roof vents / extractors along the ridge
   if (variant !== "saw") {

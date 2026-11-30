@@ -11,6 +11,7 @@ import { addBuilding, addTower, detailPalette, prepRing } from "./buildings.js";
 import { CarParks, SpatialIndex, treesJob } from "./ground.js";
 import { apronInstance, apronPrimitiveFrom, standMarkings } from "./apron.js";
 import { ilsFurniture, approachPoles, windsock, windsockSpots } from "./furniture.js";
+import { SurfaceFx, SURF, K as SK, detailUniforms } from "./surfaceFx.js";
 
 const { Cartesian3, Color, GeometryInstance, ColorGeometryInstanceAttribute, NearFarScalar } = Cesium;
 const GRAN = 4e-5;
@@ -94,6 +95,9 @@ export class AirportScene {
     this.viewer = viewer;
     this.ap = ap;
     this.oldRoot = null;
+    // weather on the surfaces (wet / snow pavement appearances, light reflections): kept across
+    // palette rebuilds, driven by uniforms only
+    this.fx = new SurfaceFx(this);
     this.init();
     SCENES.add(this);
   }
@@ -122,6 +126,7 @@ export class AirportScene {
     this.flare = flareTexture();
     this.layout = null;
     this.job = null;
+    this.fxJob = null;
     this.alsPts = []; // elevated approach lights [x, y, h] (stanchions are drawn under them)
     this.wsPrim = null;
     this.near = []; // near-detail chunks, built lazily per tile: {ch, x, y, prim}
@@ -138,6 +143,7 @@ export class AirportScene {
     SCENES.delete(this);
     this.job = this.rwJob = null;
     this.near = [];
+    this.fx.destroy();
     const P = this.viewer.scene.primitives;
     if (this.oldRoot) { P.remove(this.oldRoot); this.oldRoot = null; }
     P.remove(this.root);
@@ -166,6 +172,7 @@ export class AirportScene {
     this.hidden = null;
     this.viewer.scene.primitives.remove(this.oldRoot);
     this.oldRoot = null;
+    this.fx.releaseOld();
   }
 
   // --------------------------------------------------------------- helpers
@@ -196,7 +203,8 @@ export class AirportScene {
     if (!instances.length) return null;
     return new Cesium.Primitive({
       geometryInstances: instances,
-      appearance: new Cesium.PerInstanceColorAppearance({ flat: false, translucent: false, closed: !!opts.closed }),
+      // surfaces with a kind get the weather-aware pavement appearance (wet / snow, see surfaceFx)
+      appearance: opts.kind != null && this.fx.on ? this.fx.appearance(opts.kind) : new Cesium.PerInstanceColorAppearance({ flat: false, translucent: false, closed: !!opts.closed }),
       asynchronous: true, allowPicking: false, releaseGeometryInstances: true,
       shadows: opts.shadows ?? Cesium.ShadowMode.RECEIVE_ONLY,
     });
@@ -329,9 +337,9 @@ export class AirportScene {
       if (big || rw.lighted) { if (over()) yield; this.runwayLights(rw, ri, R); }
     }
     this.vis = -1; // colour the runway lights
-    yield* this.addPrim(this.root, () => this.makePrim(shoulders));
-    yield* this.addPrim(this.root, () => this.makePrim(surf));
-    yield* this.addPrim(this.root, () => this.makePrim(marks));
+    yield* this.addPrim(this.root, () => this.makePrim(shoulders, { kind: SK.rwyShoulder }));
+    yield* this.addPrim(this.root, () => this.makePrim(surf, { kind: SK.rwy }));
+    yield* this.addPrim(this.root, () => this.makePrim(marks, { kind: SK.rwyMark }));
     this.rwJob = null;
   }
 
@@ -466,6 +474,7 @@ export class AirportScene {
     this.poolMat = null;
     this.wsPrim = null;
     this.near = []; this.nearRoot = null; this.nearMesh = null;
+    this.fxJob = null;
     this.layout = layout;
     this.vis = -1;
     this.camLast = null;
@@ -473,6 +482,34 @@ export class AirportScene {
     this.job = this.layoutJob(layout, R);
     this.buildPhase = "start";
     buildEvent(this.ap.icao, "start");
+  }
+
+  /** job (runs after the build is done, never delays the airport:build 'done' event): the pavement
+   *  mask (paved / runway / edge distance: puddles, snow rims, streak masking), then the mirrored
+   *  light streaks on wet pavement (added last: they blend over everything opaque) */
+  *fxBuild(layout, R) {
+    const t0 = performance.now();
+    try { yield* this.fx.maskJob(layout, over); } catch (e) { console.warn("[airport] pavement mask", e); }
+    try { yield* this.fx.reflJob(this.lights, R, (p, make) => this.addPrim(p, make), over); } catch (e) { console.warn("[airport] reflections", e); }
+    if (this.detailStats) this.detailStats.fxMs = Math.round(performance.now() - t0);
+  }
+
+  /** advance the weather-surface job within the shared frame budget */
+  stepFx(now) {
+    beginFrame(now);
+    if (!this.fxJob || over()) return;
+    const t0 = performance.now();
+    try {
+      while (this.fxJob && !over()) {
+        const r = this.fxJob.next();
+        if (r.done) { this.fxJob = null; this.vis = -1; break; }
+        if (r.value === WAIT) break;
+      }
+    } catch (e) {
+      this.fxJob = null;
+      console.warn("[airport] surface fx build failed", e);
+    }
+    if (this.detailStats) this.detailStats.fxCpu = Math.round((this.detailStats.fxCpu || 0) + performance.now() - t0);
   }
 
   /** true until the layout build (job + near-detail tiles in range) has finished */
@@ -498,14 +535,14 @@ export class AirportScene {
       if (ring) apInst.push(apronInstance(this, ring, H.apron, GRAN));
       if (over()) yield;
     }
-    yield* this.addPrim(R, () => apronPrimitiveFrom(apInst, C.apron)?.primitive);
+    yield* this.addPrim(R, () => apronPrimitiveFrom(apInst, C.apron, this.fx.on ? this.fx.appearance(SK.apron, { apron: true, color: C.apron }) : null)?.primitive);
     const tw = layout.taxiways.filter(t => t.pts.length >= 2);
     let list = [];
     for (const t of tw) { if (!t.lane) list.push(this.corridor(t.pts, t.w + 7, H.twyShoulder, C.shoulder)); if (over()) yield; }
-    yield* this.addPrim(R, () => this.makePrim(list));
+    yield* this.addPrim(R, () => this.makePrim(list, { kind: SK.twyShoulder }));
     list = [];
     for (const t of tw) { list.push(this.corridor(t.pts, t.w, t.lane ? H.twy - 0.08 : H.twy, t.lane ? C.asphaltLight : C.twy)); if (over()) yield; }
-    yield* this.addPrim(R, () => this.makePrim(list));
+    yield* this.addPrim(R, () => this.makePrim(list, { kind: SK.twy }));
     list = null;
     // ---- painted markings
     this.jobPhase = "markings";
@@ -566,7 +603,7 @@ export class AirportScene {
       samplePolyline([...a, a[0]], 8, (x, y) => { if (pavedTw(x, y, 1) || onRunway(x, y, 30)) flush(); else run.push([x, y]); });
       flush();
     }
-    yield* this.addPrim(R, () => this.makePrim(marks));
+    yield* this.addPrim(R, () => this.makePrim(marks, { kind: SK.twyMark }));
     // ---- lights
     this.jobPhase = "lights";
     if (over()) yield;
@@ -659,6 +696,8 @@ export class AirportScene {
     // ---- buildings, towers, roof clutter, stand markings, car parks, trees, grass
     yield* this.detailJob(layout, R, tw, onRunway);
     this.detailStats.ms = Math.round(performance.now() - t0);
+    // weather surfaces (pavement mask, light streaks): built after the airport is done (stepFx)
+    this.fxJob = this.fx.on ? this.fxBuild(layout, R) : null;
   }
 
   // --------------------------------------------------------------- building / ground detail
@@ -690,7 +729,8 @@ export class AirportScene {
       return best;
     };
     const parks = new CarParks(N, P, bIdx, stats, this.ap.size === 3 ? 3200 : 1800);
-    const ctx = { P, stats, apronDir, lot: (ring, z, seed, deck, under) => parks.lot(ring, z, seed, deck, under) };
+    const floods = [];
+    const ctx = { P, stats, apronDir, floods: this.fx.on ? floods : null, onApron: this.fx.on ? (x, y) => !!aIdx.hit(x, y) : null, lot: (ring, z, seed, deck, under) => parks.lot(ring, z, seed, deck, under) };
     if (over()) yield;
     // control tower(s)
     this.jobPhase = "towers";
@@ -721,6 +761,19 @@ export class AirportScene {
       if (!b.outline && b.h > 28 && b.kind !== "tower") { const [bx, by] = centroid(b.pts || []); this.obstruction.push(this.light(bx, by, b.h + 1, L.red, 0.45, { layout: true })); }
       if (over()) yield;
     }
+    // hangar apron floodlights (lamps above the doors): glow + a light pool in front of the door
+    const hpools = [];
+    for (const f of floods.slice(0, 400)) {
+      if (!Number.isFinite(f.x + f.y + f.z + f.px + f.py)) continue;
+      const fl = this.light(f.x, f.y, f.z, L.flood, 0.17, { layout: true, sbd: SBD_FLOOD });
+      fl.flood = true;
+      hpools.push(new GeometryInstance({ geometry: new Cesium.EllipseGeometry({ center: this.cart(f.px, f.py, 0), semiMajorAxis: 24, semiMinorAxis: 24, height: H.pool, granularity: 0.03, vertexFormat: Cesium.MaterialAppearance.MaterialSupport.TEXTURED.vertexFormat }) }));
+    }
+    stats.hangarFloods = hpools.length;
+    if (hpools.length) {
+      if (!this.poolMat) this.poolMat = Cesium.Material.fromType("Image", { image: poolCanvas(), color: new Color(...L.flood, 0) });
+      yield* this.addPrim(R, () => new Cesium.Primitive({ geometryInstances: hpools, appearance: new Cesium.MaterialAppearance({ material: this.poolMat, translucent: true, flat: true }), asynchronous: true, allowPicking: false }));
+    }
     this.vis = -1;
     // stand markings
     this.jobPhase = "marks";
@@ -747,7 +800,7 @@ export class AirportScene {
     try { yield* treesJob(N, layout, P, stats, bIdx, 4000, over); } catch (e) { console.warn("[airport] trees", e); }
     this.jobPhase = "ground";
     // flat ground polygons: grass islands (+ light edge) and car-park asphalt
-    const ground = [], edges = [];
+    const ground = [], edges = [], lotPolys = [];
     for (const g of layout.grass || []) {
       const ring = cleanRing(g);
       if (!ring) continue;
@@ -755,13 +808,14 @@ export class AirportScene {
       edges.push(this.corridor([...ring, ring[0]], 2.4, H.grassEdge, C.grassEdge));
       if (over()) yield;
     }
-    for (const ring of parks.surfaces) { ground.push(this.poly(ring, H.lot, C.carPark)); if (over()) yield; }
-    yield* this.addPrim(R, () => this.makePrim(ground));
-    yield* this.addPrim(R, () => this.makePrim(edges));
+    for (const ring of parks.surfaces) { lotPolys.push(this.poly(ring, H.lot, C.carPark)); if (over()) yield; }
+    yield* this.addPrim(R, () => this.makePrim(ground, { kind: SK.grass }));
+    yield* this.addPrim(R, () => this.makePrim(edges, { kind: SK.grassEdge }));
+    yield* this.addPrim(R, () => this.makePrim(lotPolys, { kind: SK.lot }));
     // detail primitives
     this.jobPhase = "meshes";
     stats.verts = { body: M.verts, near: N.verts, marks: K.verts };
-    if (!this.detail) this.detail = detailAppearance(C.glass);
+    if (!this.detail) this.detail = detailAppearance(C.glass, detailUniforms(this.fx));
     else this.detail.material.uniforms.glass = C.glass.clone(); // palette change
     this.materials.push(this.detail.material);
     const SH = Cesium.ShadowMode;
@@ -824,7 +878,7 @@ export class AirportScene {
     this.wsWind = { dir: Number.isFinite(wind?.dir) ? wind.dir : 240, spd: Number.isFinite(wind?.spd) ? wind.spd : 8 };
     const W = new Mesh((x, y, h) => this.cart(x, y, h));
     for (const [x, y] of this.wsSpots.slice(0, 24)) windsock(W, x, y, this.wsWind.dir, this.wsWind.spd);
-    if (!this.detail) this.detail = detailAppearance(C.glass);
+    if (!this.detail) this.detail = detailAppearance(C.glass, detailUniforms(this.fx));
     const groups = W.instances([0, 6000]);
     if (this.wsPrim && !this.wsPrim.isDestroyed()) parent.remove(this.wsPrim);
     this.wsPrim = groups.length ? parent.add(this.track(detailPrimitive(groups.flat(), this.detail.appearance, Cesium.ShadowMode.ENABLED))) : null;
@@ -1020,7 +1074,11 @@ export class AirportScene {
     const work = mayWork(this);
     let pending = !!this.job;
     if (this.job) { if (work) this.stepJob(now); }
-    else { this.checkWind(now); pending = this.updateNear(cx, cy, camH, work); }
+    else {
+      this.checkWind(now);
+      pending = this.updateNear(cx, cy, camH, work);
+      if (!pending && this.fxJob && work) this.stepFx(now);
+    }
     if (FRAME.owner === this) FRAME.ownerRan = true;
     if (this.buildPhase === "start" && !this.job && !pending) { this.buildPhase = "done"; buildEvent(this.ap.icao, "done"); }
     if (pending || this.job) {
@@ -1033,7 +1091,10 @@ export class AirportScene {
     const recolorAll = vis !== this.vis;
     this.vis = vis;
     for (const m of this.materials) m.uniforms.night = night;
-    if (this.poolMat) this.poolMat.uniforms.color.alpha = clamp(night * 0.16, 0, 0.16);
+    // floodlight pools: a wet surface reflects specularly (the streaks), its diffuse pool dims
+    if (this.poolMat) this.poolMat.uniforms.color.alpha = clamp(night * 0.16, 0, 0.16) * (1 - 0.35 * SURF.wet);
+    const fx = this.fx, rf = fx.lightData ? fx : null;
+    fx.update(Math.hypot(cx, cy, camH));
     // camera-side dependent lights (bidirectional runway lights, unidirectional stop bars) only
     // change state when the camera moves: re-evaluate after > 5 m of travel or a recolour
     const cl = this.camLast;
@@ -1062,8 +1123,8 @@ export class AirportScene {
     if (Math.hypot(cx, cy, camH) > 45000) {
       if (!this.farState) {
         this.farState = true;
-        for (const l of this.flashers) { tmp.red = tmp.green = tmp.blue = 1; tmp.alpha = 0; l.bb.color = tmp; }
-        for (const l of this.papis) l.bb.show = false;
+        for (const l of this.flashers) { tmp.red = tmp.green = tmp.blue = 1; tmp.alpha = 0; l.bb.color = tmp; rf?.setLight(l, 1, 1, 1, 0); }
+        for (const l of this.papis) { l.bb.show = false; rf?.setLight(l, 0, 0, 0, 0); }
       }
       return;
     }
@@ -1078,6 +1139,7 @@ export class AirportScene {
       tmp.red = tmp.green = tmp.blue = 1; tmp.alpha = on * (0.55 + 0.45 * night);
       l.bb.color = tmp;
       l.bb.scale = l.size * (0.7 + 0.6 * on);
+      rf?.setLight(l, 1, 1, 1, tmp.alpha);
     }
     // PAPI: white above each unit's setting angle, red below; the beam is ~±15° wide in azimuth
     for (const l of this.papis) {
@@ -1094,12 +1156,14 @@ export class AirportScene {
       tmp.alpha = beam * (0.45 + 0.55 * vis);
       l.bb.show = beam > 0;
       l.bb.color = tmp;
+      rf?.setLight(l, tmp.red, tmp.green, tmp.blue, beam > 0 ? tmp.alpha : 0);
     }
     for (const l of this.wigwags) {
       const facing = (cx - l.x) * l.face[0] + (cy - l.y) * l.face[1] > 0;
       const on = !facing ? 0 : ((t + l.wig) % 1.0) < 0.5 ? 1 : 0.06;
       tmp.red = 1; tmp.green = 0.78; tmp.blue = 0.18; tmp.alpha = on * vis;
       l.bb.color = tmp;
+      rf?.setLight(l, 1, 0.78, 0.18, tmp.alpha);
     }
     for (const l of this.obstruction) {
       const on = (t % 2) < 1.2 ? 1 : 0.15;
@@ -1120,10 +1184,11 @@ export class AirportScene {
   }
 
   applyColor(l, c, vis) {
-    if (!c) { l.bb.show = false; return; }
+    if (!c) { l.bb.show = false; this.fx.setLight(l, 0, 0, 0, 0); return; }
     l.bb.show = true;
     tmp.red = c[0]; tmp.green = c[1]; tmp.blue = c[2]; tmp.alpha = clamp(vis * l.alpha, 0, 1);
     l.bb.color = tmp;
+    this.fx.setLight(l, c[0], c[1], c[2], tmp.alpha);
   }
 }
 

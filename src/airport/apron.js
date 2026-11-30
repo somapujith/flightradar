@@ -61,15 +61,17 @@ export function apronInstance(scene, ring, height, gran) {
   } catch { return null; /* degenerate */ }
 }
 
-/** apron instances -> { material, primitive } (async, worker-built) or null */
-export function apronPrimitiveFrom(inst, color) {
+/** apron instances -> { material, primitive } (async, worker-built) or null. `appearance`: the
+ *  weather-aware pavement appearance (surfaceFx, slab joints in its shader); default: the plain
+ *  slab-joint material */
+export function apronPrimitiveFrom(inst, color, appearance = null) {
   inst = inst.filter(Boolean);
   if (!inst.length) return null;
-  const material = apronMaterial(color);
+  const material = appearance ? null : apronMaterial(color);
   return {
     material,
     primitive: new Cesium.Primitive({
-      geometryInstances: inst, appearance: new Cesium.MaterialAppearance({ material, translucent: false, closed: false, faceForward: true }),
+      geometryInstances: inst, appearance: appearance || new Cesium.MaterialAppearance({ material, translucent: false, closed: false, faceForward: true }),
       asynchronous: true, allowPicking: false, compressVertices: false, releaseGeometryInstances: true, shadows: Cesium.ShadowMode.RECEIVE_ONLY,
     }),
   };

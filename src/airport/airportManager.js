@@ -3,6 +3,7 @@
 import * as Cesium from "cesium";
 import { D2R, clamp, dist } from "../core/geo.js";
 import { AirportScene, setAirportPalette, getAirportPalette } from "./airportScene.js";
+import { updateSurface } from "./surfaceFx.js";
 import { buildLayout } from "./layout.js";
 import { airportDot } from "../render/textures.js";
 
@@ -64,6 +65,7 @@ export class AirportManager {
 
   update(now, night) {
     if (now - this.lastScan > 400) { this.lastScan = now; this.scan(now); }
+    updateSurface(now, night); // wetness / puddles / snow / sky colours for every scene's surfaces
     const cam = this.viewer.scene.camera;
     for (const sc of this.scenes.values()) sc.scene.update(now, cam, night);
   }
