@@ -107,3 +107,23 @@ credit display while their layer is on screen.
   schema/tiles © [OpenMapTiles](https://openmaptiles.org). Roads, land use, buildings, points of
   interest and aeroways are painted in the browser into procedural city-light imagery (a derived
   rendering, not a copy of the data).
+
+## 3D city buildings (streamed at run time, `src/cities/`)
+
+Building footprints and heights come from [OpenFreeMap](https://openfreemap.org/) vector tiles
+(free, no API key; `https://tiles.openfreemap.org/planet`), which follow the
+[OpenMapTiles](https://openmaptiles.org/) schema (`building` layer: `render_height`,
+`render_min_height`, `colour`, `hide_3d`) and are built from [OpenStreetMap](https://www.openstreetmap.org/copyright)
+data. Tiles are fetched directly by the browser; nothing is stored in the repository. The app
+credits "OpenFreeMap © OpenMapTiles © OpenStreetMap contributors" in Cesium's credit display
+whenever buildings are shown.
+
+- Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the
+  [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/).
+- Vector tile schema and generation © [OpenMapTiles](https://www.openmaptiles.org/) (schema: CC-BY 4.0;
+  data in the tiles: ODbL). Tile hosting by OpenFreeMap (MIT-licensed project).
+
+Changes: footprints are clipped to their tile, simplified and extruded in the browser; buildings
+whose height is not mapped get an estimated height (local built-up density, footprint size, nearby
+mapped heights, regional prior); facades, roofs, rooftop plant and window lighting are procedural.
+The vector tiles are decoded by a small built-in decoder (no third-party code added).
