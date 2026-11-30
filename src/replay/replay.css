@@ -1,0 +1,118 @@
+/* Replay scrubber (src/replay/ui.js). Uses the app's design tokens (src/style.css :root). */
+#hud > #replay-bar {
+  --rp-amber: var(--accent2, #ffd166);
+  --rp-red: #ff5d62;
+  /* in the gap between the left column (flight card / layers) and the airport panel + dock */
+  position: absolute; left: calc(var(--edge) + 382px); right: calc(var(--edge) + var(--dock-w, 52px) + 416px);
+  margin: 0 auto; max-width: 640px;
+  bottom: calc(var(--edge) + 46px);
+  height: 44px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px;
+  background: var(--bg); backdrop-filter: var(--glass); -webkit-backdrop-filter: var(--glass);
+  border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow-2);
+  font: 600 11px var(--sans); color: var(--text); user-select: none; -webkit-user-select: none;
+  animation: rp-in .22s var(--ease, ease-out);
+  transition: bottom .35s var(--ease, ease-out), border-color .2s;
+}
+#hud > #replay-bar[hidden] { display: none; }
+@keyframes rp-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+#replay-bar:not(.is-live) { border-color: rgba(255, 209, 102, 0.42); box-shadow: var(--shadow-2), 0 0 0 1px rgba(255, 209, 102, 0.08); }
+
+/* left cluster, fixed width in both states (the timeline never moves under the pointer):
+   live "REPLAY last 60 min", replaying "REPLAY -12:30 (pause) (4x)" */
+#replay-bar .rp-left { flex: none; width: 196px; display: flex; align-items: center; gap: 6px; }
+#replay-bar .rp-badge { flex: 1 1 auto; display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; }
+#replay-bar .rp-ico { align-self: center; display: flex; color: var(--dim); }
+#replay-bar .rp-mode { font: 700 10px var(--sans); letter-spacing: 0.12em; }
+#replay-bar .rp-sub { font: 500 10.5px var(--sans); color: var(--dim); }
+#replay-bar .rp-lag { font: 700 14px var(--mono); color: var(--rp-amber); letter-spacing: 0.01em; }
+#replay-bar.is-live .rp-mode { color: var(--text); opacity: 0.8; }
+#replay-bar:not(.is-live) .rp-ico, #replay-bar:not(.is-live) .rp-sub { display: none; }
+#replay-bar:not(.is-live) .rp-mode { color: #1a1204; background: var(--rp-amber); padding: 2px 6px; border-radius: 4px; align-self: center; }
+#replay-bar.is-live .rp-lag { display: none; }
+#replay-bar.is-loading .rp-mode { animation: rp-blink 1s ease-in-out infinite; }
+@keyframes rp-blink { 50% { opacity: 0.45; } }
+
+#replay-bar button { font: inherit; color: inherit; cursor: pointer; }
+#replay-bar .rp-btn { flex: none; width: 30px; height: 30px; border-radius: 15px; display: grid; place-items: center; padding: 0;
+  border: 1px solid var(--line); background: var(--surface); transition: background .15s, border-color .15s, color .15s; }
+#replay-bar .rp-btn:hover { background: var(--surface-2); border-color: var(--line-strong); }
+#replay-bar .rp-speed { width: 38px; font: 700 11px var(--mono); }
+#replay-bar.is-paused .rp-play { color: var(--rp-amber); border-color: rgba(255, 209, 102, 0.5); }
+#replay-bar.is-live .rp-btn { display: none; }
+
+/* timeline: fixed 60 min scale, live at the right end */
+#replay-bar .rp-track { position: relative; flex: 1 1 auto; min-width: 110px; height: 100%; margin: 0 8px; cursor: pointer; touch-action: none; outline: none; }
+#replay-bar .rp-track:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+#replay-bar .rp-hist { position: absolute; left: 0; right: 0; top: 5px; width: 100%; height: 13px; overflow: hidden; pointer-events: none; }
+#replay-bar .rp-hist path { fill: rgba(140, 170, 210, 0.28); }
+#replay-bar:not(.is-live) .rp-hist path { fill: rgba(255, 209, 102, 0.24); }
+#replay-bar .rp-rail { position: absolute; left: 0; right: 0; top: 18px; height: 4px; border-radius: 2px; background: rgba(140, 170, 210, 0.22); overflow: hidden; pointer-events: none; }
+#replay-bar .rp-fill { height: 100%; width: 100%; background: rgba(140, 170, 210, 0.45); }
+#replay-bar:not(.is-live) .rp-fill { background: linear-gradient(90deg, rgba(255, 209, 102, 0.35), var(--rp-amber)); }
+/* not recorded yet (older than the server's history): hatched over the rail */
+#replay-bar .rp-na { position: absolute; z-index: 1; left: 0; top: 3px; height: 22px; width: 0; pointer-events: none; border-radius: 4px;
+  background: repeating-linear-gradient(135deg, rgba(9, 13, 20, 0.92) 0 3px, rgba(9, 13, 20, 0.6) 3px 6px); }
+#replay-bar .rp-knob { position: absolute; z-index: 2; top: 20px; left: 100%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; pointer-events: none;
+  background: #fff; box-shadow: 0 0 0 3px rgba(255, 93, 98, 0.35), 0 1px 4px rgba(0, 0, 0, 0.6); }
+#replay-bar:not(.is-live) .rp-knob { box-shadow: 0 0 0 3px rgba(255, 209, 102, 0.45), 0 1px 4px rgba(0, 0, 0, 0.6); }
+#replay-bar .rp-ticks { position: absolute; left: 0; right: 0; bottom: 3px; height: 11px; pointer-events: none; font: 500 8.5px var(--mono); color: var(--dim); opacity: 0.85; }
+#replay-bar .rp-ticks i { position: absolute; font-style: normal; transform: translateX(-50%); }
+#replay-bar .rp-ticks i:first-child { transform: none; }
+#replay-bar .rp-ticks i:last-child { transform: translateX(-100%); }
+/* replay UTC time: a flag over the knob (the hover label takes its place while pointing) */
+#replay-bar .rp-clock { position: absolute; z-index: 3; bottom: calc(100% + 6px); left: 100%; transform: translateX(-50%); padding: 2px 6px; border-radius: 5px; white-space: nowrap; pointer-events: none;
+  font: 600 10px var(--mono); color: #1a1204; background: var(--rp-amber); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45); }
+#replay-bar .rp-clock::after { content: ""; position: absolute; left: 50%; top: 100%; margin-left: -4px; border: 4px solid transparent; border-top-color: var(--rp-amber); }
+#replay-bar.is-live .rp-clock, #replay-bar.is-hover .rp-clock { display: none; }
+#replay-bar .rp-fl { display: none; margin-right: 5px; font-weight: 800; }
+#replay-bar .rp-hover { position: absolute; z-index: 3; bottom: calc(100% + 8px); left: 0; transform: translateX(-50%); padding: 3px 7px; border-radius: 6px; white-space: nowrap; pointer-events: none;
+  font: 600 10.5px var(--mono); color: var(--text); background: rgba(12, 17, 26, 0.96); border: 1px solid var(--line-strong); opacity: 0; transition: opacity .12s; }
+#replay-bar .rp-hover.show { opacity: 1; }
+
+/* LIVE: an indicator while live, the way back while replaying */
+#replay-bar .rp-live { flex: none; height: 30px; padding: 0 11px 0 9px; border-radius: 15px; display: flex; align-items: center; gap: 6px;
+  font: 700 10.5px var(--sans); letter-spacing: 0.1em; border: 1px solid var(--line); background: var(--surface); transition: background .15s, border-color .15s; }
+#replay-bar .rp-live:disabled { cursor: default; color: var(--dim); background: none; border-color: transparent; }
+#replay-bar .rp-live:not(:disabled) { color: #fff; border-color: rgba(255, 93, 98, 0.55); background: rgba(255, 93, 98, 0.14); }
+#replay-bar .rp-live:not(:disabled):hover { background: rgba(255, 93, 98, 0.26); }
+#replay-bar .rp-ldot { width: 7px; height: 7px; border-radius: 50%; background: var(--rp-red); box-shadow: 0 0 6px rgba(255, 93, 98, 0.8); }
+#replay-bar .rp-live:disabled .rp-ldot { animation: rp-pulse 2s ease-in-out infinite; }
+#replay-bar .rp-live:not(:disabled) .rp-ldot { background: rgba(255, 255, 255, 0.4); box-shadow: none; }
+@keyframes rp-pulse { 50% { opacity: 0.35; } }
+
+/* the flight card's static "LIVE" pill (src/ui/flightCard.js) must not claim live data in a replay */
+html.rp-replay #flight .fc-badge.live { font-size: 0; background: var(--accent2, #ffd166); color: #1a1204; border-color: transparent; }
+html.rp-replay #flight .fc-badge.live::after { content: "REPLAY"; font-size: 9.5px; letter-spacing: 0.08em; }
+
+/* keep toasts clear of the bar (desktop layout; the compact layout places toasts at the top) */
+html:not([data-m]) #hud:has(> #replay-bar:not([hidden])) > #toasts { bottom: calc(var(--edge) + 100px); }
+#hud.immersive > #replay-bar.is-live { opacity: 0.35; transition: opacity .4s; }
+#hud.immersive > #replay-bar.is-live:hover { opacity: 1; }
+
+@media (max-width: 1200px) {
+  #hud > #replay-bar { left: calc(var(--edge) + 352px); right: calc(var(--edge) + var(--dock-w, 52px) + 376px); }
+}
+@media (max-width: 1100px) {
+  /* no quick-airport strip; the side panels leave little room: centre, above the legend */
+  #hud > #replay-bar { left: calc(var(--edge) + 282px); right: calc(var(--edge) + 232px); bottom: 84px; }
+}
+/* compact layout (phones / small tablets: html[data-m] from src/ui/sheet.js, which positions the bar
+   in its bottom stack and sizes the buttons for touch): only the inside is arranged here; the lag
+   moves into the flag over the knob so the timeline keeps its room */
+html[data-m] #replay-bar { padding-left: 10px; gap: 4px; }
+html[data-m] #replay-bar .rp-left { width: 146px; gap: 4px; }
+html[data-m] #replay-bar .rp-sub, html[data-m] #replay-bar .rp-lag { display: none; }
+html[data-m] #replay-bar .rp-fl { display: inline; }
+html[data-m] #replay-bar .rp-badge { gap: 4px; }
+html[data-m] #replay-bar:not(.is-live) .rp-mode { padding: 2px 4px; letter-spacing: 0.06em; }
+html[data-m] #replay-bar .rp-track { margin: 0 4px; min-width: 90px; }
+html[data-m] #replay-bar .rp-ticks i:nth-child(2), html[data-m] #replay-bar .rp-ticks i:nth-child(4) { display: none; }
+html[data-m] #replay-bar .rp-live { padding: 0 9px 0 8px; }
+/* narrow window without the compact layout script: full-width row at the bottom */
+@media (max-width: 700px) {
+  html:not([data-m]) #hud > #replay-bar { left: var(--edge); right: var(--edge); bottom: var(--edge); max-width: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #hud > #replay-bar, #replay-bar .rp-ldot, #replay-bar.is-loading .rp-mode { animation: none !important; }
+}

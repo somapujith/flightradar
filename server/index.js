@@ -14,8 +14,10 @@ import { getLayoutJson } from "./osm.js";
 import { airlineLogo } from "./logos.js";
 import { RawJson, toRawJson } from "./httpcache.js";
 import { clientConnected, clientDisconnected } from "./activity.js";
+import { attachHistory } from "./history.js";
 
 const store = new AircraftStore();
+const history = attachHistory(store); // last 60 min of traffic for replay (/api/history)
 const clients = new Set();
 let lastClientAt = 0; // last moment a browser was connected (community fill pauses when idle)
 
@@ -157,6 +159,7 @@ function flightsBody() {
 const routes = [
   [/^\/api\/health$/, async () => statusPayload()],
   [/^\/api\/flights$/, async () => flightsBody()],
+  [/^\/api\/history(\/stats)?$/, async ([, sub], url) => history.route(url, sub)],
   [/^\/api\/flight\/([\w-]{1,24})$/, async ([, id]) => {
     const a = store.get(id);
     const fr24Id = a?.fr24Id || (/^[0-9a-f]{8}$/.test(id) ? id : id.startsWith("fr") ? id.slice(2) : "");
