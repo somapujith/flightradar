@@ -21,9 +21,11 @@ export const MAP_STYLES = {
     maximumLevel: 19, credit: "Imagery © Esri, Maxar, Earthstar Geographics",
     tileDiscardPolicy: esriMissingTilePolicy(),
   }),
+  // Esri Dark Gray Canvas (keyless, same provider as the imagery). CARTO's dark_all basemap now
+  // answers every request without an API key with an "API KEY REQUIRED" tile.
   dark: () => new Cesium.UrlTemplateImageryProvider({
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png", subdomains: "abcd", maximumLevel: 19,
-    credit: "© OpenStreetMap contributors © CARTO",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    maximumLevel: 16, credit: "Base map © Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community",
   }),
 };
 

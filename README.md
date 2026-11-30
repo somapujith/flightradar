@@ -520,7 +520,7 @@ Rules for every source:
 - **[OpenStreetMap](https://www.openstreetmap.org/copyright)**: airport layouts and diorama
   area context via the Overpass API, © OpenStreetMap contributors, ODbL.
 - **Esri World Imagery**: satellite basemap, © Esri, Maxar, Earthstar Geographics.
-- **[CARTO](https://carto.com/attributions)**: dark basemap, © OpenStreetMap contributors © CARTO.
+- **Esri World Dark Gray Canvas**: dark basemap, © Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community.
 - **[NASA GIBS](https://earthdata.nasa.gov/gibs)**: VIIRS Black Marble night lights, and
   GOES-East/West ABI and Himawari AHI infrared clouds.
 - **[NASA SVS Deep Star Maps 2020](https://svs.gsfc.nasa.gov/4851)**: starfield sky box
