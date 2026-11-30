@@ -21,6 +21,7 @@ export class Cine {
     this.focus = 300; this.range = 25; this.maxPx = 8; this.dofK = 0; this.taps = 24;
     this.mbK = 0; this.mbScale = 0; this.mbTaps = 10; this.maxUv = 0.025;
     this.reproj = new Matrix4();
+    this.curP = new Matrix4(); // un-jittered current projection (TAA jitters czm_projection)
     this.prevVP = new Matrix4(); this.hasPrev = false;
     this.prevPos = new Cartesian3(); this.prevDir = new Cartesian3();
     this.target = new Cartesian3(0, 0, -1); this.targetR = 0; this.targetM = 0;
@@ -38,7 +39,7 @@ export class Cine {
     this.dof = new Composite({ name: "aero-40-dof", stages: [chain, mix], inputPreviousStageTexture: false });
     this.motion = new Stage({ name: "aero-45-motionblur", fragmentShader: MOTION,
       uniforms: {
-        u_reproj: () => this.reproj, u_scale: () => this.mbScale, u_maxUv: () => this.maxUv, u_strength: () => this.mbK, u_taps: () => this.mbTaps,
+        u_reproj: () => this.reproj, u_curP: () => this.curP, u_scale: () => this.mbScale, u_maxUv: () => this.maxUv, u_strength: () => this.mbK, u_taps: () => this.mbTaps,
         u_target: () => this.target, u_targetR: () => this.targetR, u_targetM: () => this.targetM, u_debug: () => (this.debug ? 1 : 0),
       } });
     this.dof.enabled = false;
@@ -103,6 +104,7 @@ export class Cine {
     // a cut (teleport / instant view change) is not motion
     const cut = !this.hasPrev || moveDir < 0.94 || moved > h * 0.5 + 200;
     Matrix4.multiply(this.prevVP, cam.inverseViewMatrix, this.reproj);
+    Matrix4.clone(P, this.curP);
     Matrix4.multiply(P, V, this.prevVP);
     Cartesian3.clone(cam.positionWC, this.prevPos);
     Cartesian3.clone(cam.directionWC, this.prevDir);

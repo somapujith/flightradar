@@ -1,7 +1,7 @@
 // Keeps scene.postProcessStages in a stable order while stages come and go at runtime:
 //   1. other scene stylisation stages (e.g. "illustrate" ink) - drawn on the geometry first
-//   2. "aero-<order>-<name>" stages by order: 10 clouds, 20 heat haze, 30 sun shafts, 40 DOF /
-//      45 motion blur, 50 grade (camera / lens effects last)
+//   2. "aero-<order>-<name>" stages by order: 10 clouds, 12 TAA, 15 glint, 20 heat haze, 30 sun
+//      shafts, 40 DOF / 45 motion blur, 50 grade (camera / lens effects last)
 //   3. the diorama's own stages ("diorama_*": cloud deck, tilt-shift) - a finished look of its own
 // Relative order inside a group is preserved. Checked on every add() and every 16 frames.
 const AERO = /^aero-(\d+)/;

@@ -129,7 +129,6 @@ export class Builtins {
       if (this.hdrBase === undefined) this.hdrBase = t >= 1; // the device's starting tier
       s.highDynamicRange = pref === "low" ? false : pref === "auto" ? this.hdrBase : true;
     }
-    this.col.fxaa.enabled = true;
     const q = AO_TIER[t];
     if (q) {
       this.ao.dirs = q.dirs;
@@ -142,10 +141,14 @@ export class Builtins {
 
   /**
    * per frame. f = { camH (m above ground), night 0..1, dio (diorama active), ill (illustrated
-   * strength), space 0..1 }
+   * strength), space 0..1, taa (TAA resolving this frame) }
    */
   update(f, dt) {
     const t = this.tier;
+    // ---- FXAA only without TAA (on a temporally resolved image it would only blur)
+    const fxaa = !f.taa;
+    if (this.col.fxaa.enabled !== fxaa) this.col.fxaa.enabled = fxaa;
+
     // ---- exposure: neutral by day and from orbit (the light levels belong to the sky model); a
     // little lower at night close to the ground - linear-light HDR lifts moonlit surfaces compared
     // with the old display-space lighting, and lights still read through the night bloom

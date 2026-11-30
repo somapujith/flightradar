@@ -1,6 +1,7 @@
 // AeroScope add-on: clean, cinematic image. Fully automatic (no buttons):
-//   built-ins  MSAA (tiered), HDR + PBR-neutral tonemapping with day / night exposure, FXAA,
-//              close-range ambient occlusion, thresholded HDR bloom          (builtins.js)
+//   built-ins  MSAA (tiered), HDR + PBR-neutral tonemapping with day / night exposure, FXAA
+//              (without TAA), close-range ambient occlusion, thresholded HDR bloom (builtins.js)
+//   aero-12-taa         temporal anti-aliasing, high / ultra                 (taa.js)
 //   aero-30-shafts      god rays + occlusion-aware lens flare                (lens.js)
 //   aero-40-dof         drone-cam depth of field on the followed aircraft    (cine.js)
 //   aero-45-motionblur  camera-motion blur (drone cam, camera flights)       (cine.js)
@@ -16,6 +17,7 @@ import { Lens } from "./lens.js";
 import { Cine } from "./cine.js";
 import { Grade } from "./grade.js";
 import { Shake } from "./shake.js";
+import { Taa } from "./taa.js";
 import { profile } from "./timing.js";
 
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -29,13 +31,14 @@ function install(R) {
   const cine = new Cine(viewer);
   const grade = new Grade(viewer);
   const shake = new Shake();
+  const taa = new Taa(viewer);
   quality.on(t => builtins.setTier(t, quality.pref));
 
   const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
   const C = R.Cesium;
   const carto = new C.Cartographic();
   let ground = 0, groundT = 0, last = performance.now(), forced = null, bypass = false, warned = false;
-  const f = { tier: 3, camH: 1e7, night: 0, sunElev: 0, space: 1, dio: 0, ill: 0, drone: null, cine: false, flight: 0, reduced: false };
+  const f = { tier: 3, camH: 1e7, night: 0, sunElev: 0, space: 1, dio: 0, ill: 0, drone: null, cine: false, flight: 0, reduced: false, taa: false, bypass: false };
   const droneInfo = { id: null, entry: null, flying: false, len: 40 };
 
   scene.preRender.addEventListener(() => {
@@ -73,10 +76,15 @@ function install(R) {
       // drone-cam shake: hand the provider to the drone (src/tour/drone.js) once it exists
       const dc = T?.droneCam;
       if (dc && dc.offset !== shake.provider && dc.offset == null) dc.offset = shake.provider;
+      // TAA first: it decides this frame's jitter, and FXAA (builtins) follows it
+      f.bypass = bypass;
+      taa.update(f);
+      f.taa = taa.active;
 
       if (bypass) { // A/B comparisons: the stock look (LDR, no AO / bloom / lens / grade)
         if (scene.highDynamicRange) scene.highDynamicRange = false;
         for (const s of [col.ambientOcclusion, col.bloom, lens.stage, cine.dof, cine.motion, grade.stage]) if (s.enabled) s.enabled = false;
+        if (!col.fxaa.enabled) col.fxaa.enabled = true;
         return;
       }
       builtins.update(f, dt);
@@ -94,12 +102,15 @@ function install(R) {
   const warmList = () => [lens.stage, cine.dof, cine.motion, col.ambientOcclusion, col.bloom].filter(Boolean);
   const prewarm = async h => {
     forced = warmList();
+    taa.forced = true; // its output pass links as a pass-through; the resolve program compiles in the background
     const t0 = performance.now();
     while (performance.now() - t0 < 15000) {
       await h.frames(2);
-      if (forced.every(s => s.ready)) break;
+      const taaWarm = taa.prepare() && (!taa.stage || taa.stage.ready);
+      if (forced.every(s => s.ready) && taaWarm) break;
     }
     forced = null;
+    taa.forced = false;
   };
   try {
     if (window.__prewarm?.register) window.__prewarm.register("aero-post", prewarm, { priority: 5 });
@@ -107,9 +118,9 @@ function install(R) {
   } catch (e) { console.warn("[post] prewarm", e); }
 
   window.__post = {
-    builtins, lens, cine, grade, shake, order, frame: f,
+    builtins, lens, cine, grade, shake, taa, order, frame: f,
     setTonemapper: n => builtins.setTonemapper(n),
-    /** A/B: true = stock image (LDR, no AO / bloom / lens / DOF / motion blur / grade / shake) */
+    /** A/B: true = stock image (LDR, no AO / bloom / TAA / lens / DOF / motion blur / grade / shake) */
     bypass(v) {
       bypass = !!v;
       shake.off = bypass;
@@ -127,6 +138,7 @@ function install(R) {
       shafts: { on: lens.stage.enabled, shaft: +lens.shaft.toFixed(3), flare: +lens.flare.toFixed(3), sun: [+lens.sun.x.toFixed(3), +lens.sun.y.toFixed(3)], el: +lens.sunEl.toFixed(1) },
       dof: { on: cine.dof.enabled, k: +cine.dofK.toFixed(3), focus: Math.round(cine.focus), range: Math.round(cine.range) },
       motion: { on: cine.motion.enabled, k: +cine.mbK.toFixed(3) },
+      taa: { on: taa.active, want: taa.want, warm: !!taa.warmDone, failed: taa.failed, fxaa: col.fxaa.enabled, objects: taa.objN, sharp: taa.sharp, feedback: taa.feedback.slice(), ...taa.stats },
       grade: Object.fromEntries(Object.entries(grade.v).map(([k, v]) => [k, +v.toFixed(3)])),
       shake: +shake.level.toFixed(3), stages: order.names(), frame: { ...f, drone: f.drone ? f.drone.id : null },
     }),

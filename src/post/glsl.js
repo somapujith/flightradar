@@ -402,6 +402,7 @@ uniform sampler2D colorTexture;
 uniform int u_taps;
 uniform sampler2D depthTexture;
 uniform mat4 u_reproj;     // previous clip <- current eye
+uniform mat4 u_curP;       // current clip <- current eye without the TAA jitter (czm_projection has it)
 uniform float u_scale;     // shutter fraction / frame-time correction
 uniform float u_maxUv;     // max blur length (uv)
 uniform float u_strength;
@@ -424,10 +425,11 @@ void main() {
   float z = aero_eyeZ(raw);
   if (isTarget(uv, z)) { out_FragColor = u_debug > 0.5 ? vec4(base.rgb * 0.3 + vec3(0.0, 0.0, 0.7), 1.0) : base; return; }
   vec3 ray = aero_ray(uv);
-  vec4 prev = aero_sky(raw) ? u_reproj * vec4(ray, 0.0) : u_reproj * vec4(ray * z, 1.0);
-  if (prev.w <= 1e-6) { out_FragColor = base; return; }
-  vec2 puv = prev.xy / prev.w * 0.5 + 0.5;
-  vec2 v = (uv - puv) * u_scale * u_strength;
+  vec4 pe = aero_sky(raw) ? vec4(ray, 0.0) : vec4(ray * z, 1.0);
+  vec4 prev = u_reproj * pe, now = u_curP * pe;
+  if (prev.w <= 1e-6 || now.w <= 1e-6) { out_FragColor = base; return; }
+  // velocity between the un-jittered positions (the TAA sub-pixel jitter is not motion)
+  vec2 v = (now.xy / now.w - prev.xy / prev.w) * 0.5 * u_scale * u_strength;
   // the subject's neighbourhood (its label / callout, which has no depth of its own) stays still
   if (u_target.z > 0.0) {
     vec2 dt = (uv - u_target.xy) * vec2(czm_viewport.z / czm_viewport.w, 1.0);
@@ -517,4 +519,168 @@ void main() {
   vec4 f = texture(colorTexture, v_textureCoordinates);
   vec3 c = aero_neutral(max(f.rgb, vec3(0.0)) * exposure);
   out_FragColor = vec4(czm_inverseGamma(c), f.a);
+}`;
+
+// ------------------------------------------------------------------------------------ TAA
+// Resolve: current (jittered, tonemapped) frame + reprojected history -> new history (RGBA16F:
+// rgb = resolved colour, a = log2 of the closest view depth of the 3x3, for disocclusion tests).
+export const TAA_RESOLVE = `
+uniform sampler2D colorTexture;   // current frame (jittered)
+uniform sampler2D depthTexture;   // its depth
+uniform sampler2D u_hist;         // previous history (linear filtering)
+uniform mat4 u_curP;              // current clip <- current eye, no jitter
+uniform mat4 u_reproj;            // previous clip <- current eye, no jitter
+uniform mat4 u_objInv[8];         // moving aircraft: model frame (m) <- current eye
+uniform mat4 u_objPrev[8];        // previous clip <- model frame
+uniform vec4 u_objBox[8];         // airframe box in the model frame: |x| < x, |y| < y, z in (z, w)
+uniform float u_objN;
+uniform vec4 u_labRect[16];       // moving aircraft labels: uv rectangle (x0, y0, x1, y1)
+uniform vec2 u_labVel[16];        // and their screen motion since the last frame (uv)
+uniform float u_labN;
+uniform vec4 u_k;                 // x history on, y feedback (still), z feedback (moving), w debug
+uniform vec2 u_g;                 // clip box width (sigmas): still pixels, moving pixels
+in vec2 v_textureCoordinates;
+${COMMON}
+const float SKY = 40.0;           // stored log2 depth of the sky
+vec3 toYC(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
+vec3 fromYC(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+// previous clip position of an eye-space surface point: the aircraft it belongs to, or the world
+vec4 prevClip(vec4 pe, out float obj) {
+  obj = 0.0;
+  for (int k = 0; k < 8; k++) {
+    if (float(k) >= u_objN) break;
+    vec3 q = (u_objInv[k] * pe).xyz;
+    vec4 b = u_objBox[k];
+    if (abs(q.x) < b.x && abs(q.y) < b.y && q.z > b.z && q.z < b.w) { obj = float(k + 1); return u_objPrev[k] * vec4(q, 1.0); }
+  }
+  return u_reproj * pe;
+}
+// Catmull-Rom history fetch from 5 bilinear taps (corners dropped)
+vec3 histCR(vec2 uv, vec2 size) {
+  vec2 pos = uv * size;
+  vec2 c = floor(pos - 0.5) + 0.5;
+  vec2 f = pos - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 t0 = (c - 1.0) / size, t3 = (c + 2.0) / size, t12 = (c + w2 / w12) / size;
+  vec3 r = texture(u_hist, vec2(t12.x, t0.y)).rgb * (w12.x * w0.y)
+         + texture(u_hist, vec2(t0.x, t12.y)).rgb * (w0.x * w12.y)
+         + texture(u_hist, t12).rgb * (w12.x * w12.y)
+         + texture(u_hist, vec2(t3.x, t12.y)).rgb * (w3.x * w12.y)
+         + texture(u_hist, vec2(t12.x, t3.y)).rgb * (w12.x * w3.y);
+  float w = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(r / w, vec3(0.0));
+}
+// clip q toward the centre of the box (not a per-channel clamp: no hue shifts)
+vec3 clipBox(vec3 q, vec3 lo, vec3 hi) {
+  vec3 c = 0.5 * (hi + lo), e = 0.5 * (hi - lo) + 1e-4;
+  vec3 v = q - c;
+  vec3 a = abs(v / e);
+  float m = max(a.x, max(a.y, a.z));
+  return m > 1.0 ? c + v / m : q;
+}
+float logZ(float raw) { return raw >= 1.0 ? SKY : log2(max(aero_eyeZ(raw), 1e-3)); }
+void main() {
+  ivec2 size = textureSize(colorTexture, 0);
+  vec2 fsize = vec2(size);
+  ivec2 ip = ivec2(gl_FragCoord.xy);
+  vec2 uv = (vec2(ip) + 0.5) / fsize;
+  vec4 cur = texelFetch(colorTexture, ip, 0);
+  // 3x3 neighbourhood: colour moments (YCoCg), the closest depth and the depth range (log2)
+  vec3 m1 = vec3(0.0), m2 = vec3(0.0), lo = vec3(1e5), hi = vec3(-1e5);
+  float dBest = 2.0, dMax = -1.0;
+  ivec2 pBest = ip;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      ivec2 q = clamp(ip + ivec2(i, j), ivec2(0), size - 1);
+      vec3 c = toYC(texelFetch(colorTexture, q, 0).rgb);
+      m1 += c; m2 += c * c; lo = min(lo, c); hi = max(hi, c);
+      float d = texelFetch(depthTexture, q, 0).r;
+      if (d < dBest) { dBest = d; pBest = q; }
+      dMax = max(dMax, d);
+    }
+  }
+  // velocity of the closest surface: current (no jitter) minus previous screen position
+  bool sky = dBest >= 1.0;
+  vec3 ray = aero_ray((vec2(pBest) + 0.5) / fsize);
+  float z = sky ? 1.0 : aero_eyeZ(dBest);
+  vec4 pe = sky ? vec4(ray, 0.0) : vec4(ray * z, 1.0);
+  float obj = 0.0;
+  vec4 c1 = sky ? u_reproj * pe : prevClip(pe, obj);
+  vec4 c0 = u_curP * pe;
+  bool ok = u_k.x > 0.5 && c1.w > 1e-6 && c0.w > 1e-6;
+  vec2 vel = ok ? (c0.xy / c0.w - c1.xy / c1.w) * 0.5 : vec2(0.0);
+  // a moving aircraft's label: its own screen motion (it has no depth of its own)
+  float lab = 0.0;
+  for (int k = 0; k < 16; k++) {
+    if (float(k) >= u_labN) break;
+    vec4 r = u_labRect[k];
+    if (uv.x > r.x && uv.x < r.z && uv.y > r.y && uv.y < r.w) { vel = u_labVel[k]; lab = 1.0; ok = u_k.x > 0.5; break; }
+  }
+  vec2 puv = uv - vel;
+  ok = ok && puv.x >= 0.0 && puv.y >= 0.0 && puv.x <= 1.0 && puv.y <= 1.0;
+  float velPx = length(vel * fsize);
+  float zNow = sky ? SKY : log2(max(z, 1e-3));
+  float a = 0.0;
+  vec3 res = cur.rgb;
+  if (ok) {
+    // disocclusion: the depth the history stored there (closest of its 3x3, any of the 4 texels
+    // around the sample) must lie in this pixel's 3x3 depth range, moved by this surface's own
+    // depth change. A range, not a value: the jitter changes which surface is closest at grazing
+    // depth edges (horizon, roofs) every frame, which is not a disocclusion.
+    float dz = sky ? 0.0 : log2(max(c1.w, 1e-3)) - zNow;
+    float zLo = zNow + dz, zHi = logZ(dMax) + dz;
+    vec2 hp = puv * fsize - 0.5;
+    ivec2 h0 = ivec2(floor(hp));
+    float dd = 1e5;
+    for (int j = 0; j <= 1; j++) for (int i = 0; i <= 1; i++) {
+      float hz = texelFetch(u_hist, clamp(h0 + ivec2(i, j), ivec2(0), size - 1), 0).a;
+      dd = min(dd, max(max(zLo - hz, hz - zHi), 0.0));
+    }
+    const float tol = 0.04; // log2 units (~3 %)
+    float vis = lab > 0.0 ? 1.0 : 1.0 - smoothstep(tol, 3.0 * tol, dd);
+    // variance clip in YCoCg: wider while still (converges), tighter in motion (no ghosts)
+    float motion = smoothstep(0.3, 5.0, velPx);
+    vec3 mu = m1 / 9.0, sig = sqrt(max(m2 / 9.0 - mu * mu, vec3(0.0)));
+    float g = mix(u_g.x, u_g.y, motion);
+    vec3 bl = max(lo, mu - g * sig), bh = min(hi, mu + g * sig);
+    vec3 hy = clipBox(toYC(histCR(puv, fsize)), bl, bh);
+    a = mix(u_k.y, u_k.z, motion) * vis;
+    res = mix(cur.rgb, fromYC(hy), a);
+  }
+  if (u_k.w > 0.5) {
+    if (u_k.w < 1.5) res = mix(cur.rgb * 0.3, vec3(clamp(velPx / 8.0, 0.0, 1.0), clamp(velPx / 32.0, 0.0, 1.0), 0.0), 0.8);
+    else if (u_k.w < 2.5) res = mix(cur.rgb * 0.3, vec3(1.0 - a, a, 0.0), 0.7);
+    else if (u_k.w < 3.5) res = obj > 0.0 ? mix(cur.rgb, vec3(0.0, 0.4, 1.0), 0.6) : lab > 0.0 ? mix(cur.rgb, vec3(1.0, 0.6, 0.0), 0.6) : cur.rgb * 0.6;
+    else res = clamp(abs(res - cur.rgb) * 4.0, 0.0, 1.0); // ghost / smear finder: |TAA - current| x4
+  }
+  out_FragColor = vec4(res, zNow);
+}`;
+
+// Output: contrast-adaptive sharpening (AMD CAS, 5-tap cross) of the resolved history; u_on = 0
+// passes the input through untouched (resolve not running yet / warming up).
+export const TAA_OUTPUT = `
+uniform sampler2D colorTexture;
+uniform sampler2D u_res;
+uniform float u_on;
+uniform float u_sharp;     // 0 .. 1
+in vec2 v_textureCoordinates;
+void main() {
+  vec4 base = texture(colorTexture, v_textureCoordinates);
+  if (u_on < 0.5) { out_FragColor = base; return; }
+  ivec2 ip = ivec2(gl_FragCoord.xy), mx = textureSize(u_res, 0) - 1;
+  vec3 e = texelFetch(u_res, ip, 0).rgb;
+  vec3 b = texelFetch(u_res, clamp(ip + ivec2(0, 1), ivec2(0), mx), 0).rgb;
+  vec3 d = texelFetch(u_res, clamp(ip - ivec2(1, 0), ivec2(0), mx), 0).rgb;
+  vec3 f = texelFetch(u_res, clamp(ip + ivec2(1, 0), ivec2(0), mx), 0).rgb;
+  vec3 h = texelFetch(u_res, clamp(ip - ivec2(0, 1), ivec2(0), mx), 0).rgb;
+  vec3 lo = min(e, min(min(b, d), min(f, h)));
+  vec3 hi = max(e, max(max(b, d), max(f, h)));
+  vec3 amp = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
+  vec3 w = amp * (-1.0 / mix(8.0, 5.0, u_sharp));
+  vec3 c = (e + (b + d + f + h) * w) / (1.0 + 4.0 * w);
+  out_FragColor = vec4(clamp(c, 0.0, 1.0), base.a);
 }`;
