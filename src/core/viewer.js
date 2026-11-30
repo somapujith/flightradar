@@ -3,10 +3,22 @@ import { quality } from "./quality.js";
 import { installPrewarm } from "./prewarm.js";
 import { patchAtmosphereShaders } from "../atmosphere/globePatch.js";
 
+// Where Esri has no imagery at a zoom level (z18/z19 over much of the world outside cities, oceans),
+// it answers with a grey "Map data not yet available" tile (HTTP 200, byte-identical everywhere).
+// Discard it (pixel match against a known-missing tile) so Cesium keeps showing the sharpest real
+// parent imagery instead - what Cesium's own ArcGisMapServerImageryProvider does.
+const ESRI_IMAGERY = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
+const esriMissingTilePolicy = () => new Cesium.DiscardMissingTileImagePolicy({
+  missingImageUrl: `${ESRI_IMAGERY}19/0/0`, // Arctic Ocean corner at z19: always the placeholder
+  pixelsToCheck: [new Cesium.Cartesian2(0, 0), new Cesium.Cartesian2(200, 20), new Cesium.Cartesian2(20, 200), new Cesium.Cartesian2(80, 110), new Cesium.Cartesian2(160, 130)],
+  disableCheckIfAllPixelsAreTransparent: true,
+});
+
 export const MAP_STYLES = {
   satellite: () => new Cesium.UrlTemplateImageryProvider({
-    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    url: `${ESRI_IMAGERY}{z}/{y}/{x}`,
     maximumLevel: 19, credit: "Imagery © Esri, Maxar, Earthstar Geographics",
+    tileDiscardPolicy: esriMissingTilePolicy(),
   }),
   dark: () => new Cesium.UrlTemplateImageryProvider({
     url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png", subdomains: "abcd", maximumLevel: 19,
