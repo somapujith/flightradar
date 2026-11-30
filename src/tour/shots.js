@@ -43,6 +43,10 @@ export class SpotterShot extends Shot {
     this.setSpot(o.spot || { back: 300, lat: (o.end.rw?.widthM || 45) / 2 + 85, h: 3 });
     this.passedT = -1;
     this.dur = o.dur || 34;
+    // along-runway position (m from the threshold) past which the target counts as "passed" and
+    // the shot winds down `post` seconds later (default: the threshold, 11 s)
+    this.passAlong = o.passAlong ?? 0;
+    this.post = o.post ?? 11;
   }
   setSpot(s) {
     this.spot = s;
@@ -68,14 +72,14 @@ export class SpotterShot extends Shot {
       const L = this.F.toLocal(e.pos, sW);
       const h = this.end.hdg * D2R;
       const along = L.x * Math.sin(h) + L.y * Math.cos(h);
-      if (along > 0 && this.passedT < 0) this.passedT = t;
+      if (along > this.passAlong && this.passedT < 0) this.passedT = t;
       this.lost = 0;
     } else {
       this.aim.step(P, this.idle, 34, dt, 0.8, 1.2, 1, t);
       this.lost += dt;
     }
     if (this.persistent) return true;
-    if (this.passedT >= 0 && t - this.passedT > 11) return false;
+    if (this.passedT >= 0 && t - this.passedT > this.post) return false;
     if (this.lost > 3 && t > 3) return false;
     return t < this.dur;
   }
@@ -312,6 +316,178 @@ export class FlybyShot extends Shot {
     Cartesian3.subtract(sT, this.eye, sD);
     if (this.frozen && Cartesian3.dot(sD, this.fwd) > 0 && this.passed < 0) this.passed = t;
     if (this.passed >= 0 && t - this.passed > 5.5) return false;
+    return t < this.dur;
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+/** Drone chase: above and behind the aircraft looking down along its track (like the drone
+ *  cam's classic preset), slowly settling lower. Good for approaches, climb-outs, go-arounds. */
+export class DroneShot extends Shot {
+  constructor(D, o) {
+    super(D, o);
+    this.kind = "drone";
+    this.F = new Frame();
+    this.hS = null;
+    this.dur = o.dur || 20;
+    this.el0 = o.el0 ?? 38; this.el1 = o.el1 ?? 24; // camera elevation above the aircraft (deg)
+    this.yaw = o.yaw ?? 18; // orbit offset from straight behind (deg, mirrored by side)
+    this.dR = new Damp(1.2);
+  }
+  update(t, dt, P) {
+    const D = this.D;
+    const e = targetOf(D, this.id, sT);
+    if (!e) { this.lost += dt; return this.lost < 1.5; }
+    const m = metaOf(D, e), S = sizeOf(m);
+    this.hS = this.hS == null ? e.hdg : norm360(this.hS + angDiff(this.hS, e.hdg) * kExp(dt, 1.3));
+    this.F.at(sT);
+    const k = smoothstep(0, this.dur, t);
+    const el = lerp(this.el0, this.el1, k) * D2R;
+    const a = (this.hS + 180 + this.yaw * this.side * lerp(1, 0.4, k)) * D2R;
+    const R = this.dR.step((3.4 * S + 40) * lerp(1.12, 0.92, k), dt);
+    let z = Math.sin(el) * R;
+    if (e.h + m.groundOffset + z < 4) z = 4 - e.h - m.groundOffset;
+    this.F.toWorld(Math.sin(a) * Math.cos(el) * R, Math.cos(a) * Math.cos(el) * R, z, P.p);
+    // look a little ahead of the aircraft along its track
+    const h = this.hS * D2R;
+    this.F.toWorld(Math.sin(h) * S * 0.9, Math.cos(h) * S * 0.9, 0, sE);
+    lookAt(sV_pose, P.p, sE);
+    this.aim.step(P, sV_pose.d, 52, dt, 0.22, 1, 0.2, t);
+    return t < this.dur;
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+/** Approach line-up: long lens from the airfield beside the runway, past the threshold, looking
+ *  back up the approach path and framing the arrivals stacked on it (telephoto compression),
+ *  weighted toward the lead and easing in on it. */
+export class LineupShot extends Shot {
+  constructor(D, o) {
+    super(D, o);
+    this.kind = "lineup";
+    this.end = o.end;
+    this.ids = o.ids || [o.id];
+    this.F = new Frame().atDeg(o.end.thrLat, o.end.thrLon, 0);
+    const h = o.end.hdg * D2R, fx = Math.sin(h), fy = Math.cos(h), rx = Math.cos(h), ry = -Math.sin(h);
+    // close to the extended centreline: the arrivals stack up behind each other in the long lens
+    const back = o.back ?? -420, lat = ((o.end.rw?.widthM || 45) / 2 + (o.lat ?? 70)) * this.side;
+    this.eye = this.F.toWorld(-fx * back + rx * lat, -fy * back + ry * lat, o.h ?? 9, new Cartesian3());
+    this.alongEye = -back;
+    this.idle = this.F.vecToWorld(-fx, -fy, Math.sin(3 * D2R), new Cartesian3());
+    this.dur = o.dur || 18;
+    this.sum = new Cartesian3();
+    this.dirs = [];
+  }
+  anchor() { return { lat: this.end.thrLat, lon: this.end.thrLon }; }
+  update(t, dt, P) {
+    const D = this.D;
+    Cartesian3.clone(this.eye, P.p);
+    // mean direction to the stacked aircraft + the angular spread they need
+    let n = 0, lead = null, leadD = Infinity;
+    this.sum.x = this.sum.y = this.sum.z = 0;
+    const dirs = this.dirs, hr = this.end.hdg * D2R;
+    for (const id of this.ids) {
+      const e = targetOf(D, id, sT);
+      if (!e || e.gnd) continue;
+      const L = this.F.toLocal(e.pos, sW);
+      if (L.x * Math.sin(hr) + L.y * Math.cos(hr) > this.alongEye - 250) continue; // overhead: out of the line-up
+      const d = lookAt(sV_pose, this.eye, sT);
+      if (d < 1) continue;
+      if (n >= dirs.length) dirs.push(new Cartesian3());
+      Cartesian3.clone(sV_pose.d, dirs[n]);
+      Cartesian3.add(this.sum, sV_pose.d, this.sum);
+      if (d < leadD) { leadD = d; lead = e; }
+      n++;
+    }
+    if (!n) {
+      this.aim.step(P, this.idle, 24, dt, 0.7, 1.2, 0.5, t);
+      this.lost += dt;
+      return this.lost < 2.5 && t < this.dur;
+    }
+    this.lost = 0;
+    Cartesian3.normalize(this.sum, sD);
+    let spread = 0;
+    for (let i = 0; i < n; i++) spread = Math.max(spread, Math.acos(clamp(Cartesian3.dot(dirs[i], sD), -1, 1)));
+    const m = metaOf(D, lead);
+    const fit = Math.max(2 * spread / D2R * 1.7, 2 * Math.atan(sizeOf(m) * 2.6 / Math.max(1, leadD)) / D2R);
+    // weighted toward the lead (the nearest, largest one), easing in on it in the second half
+    const k = 0.3 + 0.4 * smoothstep(this.dur * 0.45, this.dur, t);
+    const want = lerpVec(sD, dirTo(this.eye, lead), n > 1 ? k : 1);
+    this.aim.step(P, want, clamp(fit * (1 - 0.25 * smoothstep(this.dur * 0.45, this.dur, t)), 2.6, 34), dt, 0.5, 1.4, 0.6, t);
+    return t < this.dur;
+  }
+}
+const sQ = new Cartesian3(), sQ2 = new Cartesian3();
+function dirTo(eye, e) { Cartesian3.subtract(e.pos, eye, sQ2); return Cartesian3.normalize(sQ2, sQ2); }
+function lerpVec(a, b, k) { sQ.x = a.x + (b.x - a.x) * k; sQ.y = a.y + (b.y - a.y) * k; sQ.z = a.z + (b.z - a.z) * k; return Cartesian3.normalize(sQ, sQ); }
+
+// ------------------------------------------------------------------------------------------
+/** Pushback from the apron: elevated fixed camera behind-left of the stand (the jet bridge docks
+ *  at the forward-left door), tracking the aircraft as the tug pushes it back. */
+export class ApronShot extends Shot {
+  constructor(D, o) {
+    super(D, o);
+    this.kind = "apron";
+    this.dur = o.dur || 24;
+    this.hdg0 = o.hdg0;
+    this.eye = null;
+    this.F = new Frame();
+  }
+  update(t, dt, P) {
+    const D = this.D;
+    const e = targetOf(D, this.id, sT);
+    if (!e) { this.lost += dt; if (!this.eye) return this.lost < 1.5; }
+    else this.lost = 0;
+    if (!this.eye && e) {
+      const m = metaOf(D, e), S = sizeOf(m);
+      this.S = S;
+      this.F.at(sT);
+      const a = ((this.hdg0 ?? e.hdg) - 128 * this.side) * D2R, R = 2.1 * S + 46;
+      this.eye = this.F.toWorld(Math.sin(a) * R, Math.cos(a) * R, 0.42 * S + 12, new Cartesian3());
+    }
+    if (!this.eye) return true;
+    Cartesian3.clone(this.eye, P.p);
+    if (e) {
+      const d = lookAt(sV_pose, this.eye, sT);
+      const fov = clamp(2 * Math.atan(this.S * 1.05 / Math.max(1, d)) / D2R, 14, 60);
+      this.aim.step(P, sV_pose.d, fov, dt, 0.35, 1.2, 0.5, t);
+    }
+    if (this.lost > 2) return false;
+    return t < this.dur;
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+/** Thunderstorm: wide, low camera on the airfield past the threshold looking out along the
+ *  approach toward the storm (cloud base + lightning), drifting slowly; leans toward an arriving
+ *  aircraft if there is one. */
+export class StormShot extends Shot {
+  constructor(D, o) {
+    super(D, o);
+    this.kind = "storm";
+    this.end = o.end;
+    this.F = new Frame().atDeg(o.end.thrLat, o.end.thrLon, 0);
+    const h = o.end.hdg * D2R, fx = Math.sin(h), fy = Math.cos(h), rx = Math.cos(h), ry = -Math.sin(h);
+    const back = -320, lat = ((o.end.rw?.widthM || 45) / 2 + 130) * this.side;
+    this.eye = this.F.toWorld(-fx * back + rx * lat, -fy * back + ry * lat, 12, new Cartesian3());
+    this.h = o.end.hdg + 180;
+    this.dur = o.dur || 20;
+    this.want = new Cartesian3();
+  }
+  anchor() { return { lat: this.end.thrLat, lon: this.end.thrLon }; }
+  update(t, dt, P) {
+    const D = this.D;
+    Cartesian3.clone(this.eye, P.p);
+    const k = smoothstep(0, this.dur, t);
+    const yaw = (this.h + this.side * lerp(-14, 10, k)) * D2R, pitch = lerp(11, 8, k) * D2R;
+    this.F.vecToWorld(Math.sin(yaw) * Math.cos(pitch), Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), this.want);
+    const e = this.id && targetOf(D, this.id, sT);
+    let want = this.want;
+    if (e && !e.gnd) {
+      lookAt(sV_pose, this.eye, sT);
+      want = lerpVec(this.want, sV_pose.d, 0.45);
+    }
+    this.aim.step(P, want, lerp(74, 60, k), dt, 0.9, 2, 0.7, t);
     return t < this.dur;
   }
 }

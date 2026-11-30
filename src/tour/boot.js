@@ -194,11 +194,20 @@ function install(R) {
     skip: () => director.skip(),
     screenshot,
     capture: opts => saveScreenshot(R.viewer, { download: false, ...opts }),
+    /** director decision log: scored candidates, picks, predicted vs actual key moments */
+    get log() { return director.log; },
+    timing: () => director.timingSummary(),
+    /** the event candidates the director sees right now (scored), for debugging */
+    events: () => {
+      const cam = D.camLatLon(), evs = director.events.scan(cam);
+      for (const c of evs) director.scoreEvent(c, cam, false);
+      return evs.sort((a, b) => b.score - a.score).map(c => ({ k: c.kind, id: c.id, ap: c.ap?.icao, rwy: c.end?.ident, line: c.line, cine: Math.round(c.cine), s: Math.round(c.score), eta: Math.round(c.eta * 10) / 10, lead: Math.round(c.lead * 10) / 10, ok: c.ok, tags: c.tags.join(",") }));
+    },
     get state() {
       const c = director.moment?.c;
       if (drone.active) return { mode: "drone", id: drone.id, preset: drone.preset, flying: drone.flying, zoom: drone.zoom, yaw: drone.uYaw, pitch: drone.uPitch };
       return director.active
-        ? { mode: "tour", phase: director.phase, shot: director.shot?.kind, label: director.shot?.label, kind: c?.kind, id: c?.id, ap: c?.ap?.icao, count: director.count }
+        ? { mode: "tour", phase: director.phase, shot: director.shot?.kind, label: director.shot?.label, kind: c?.kind, ev: !!c?.ev, line: c?.line, id: c?.id, ap: c?.ap?.icao, count: director.count, reserved: director.reserved ? { k: director.reserved.kind, id: director.reserved.id } : null }
         : spotter.active ? { mode: "spotter", ap: spotter.ap?.icao, rwy: spotter.end?.ident, target: spotter.targetId, flying: spotter.flying, queue: (spotter.queue || []).length } : { mode: null };
     },
     director, spot: spotter, droneCam: drone,
