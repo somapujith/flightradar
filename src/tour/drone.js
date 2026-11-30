@@ -38,6 +38,7 @@ export class Drone {
     this.hU = 0;
     this.lb = false;
     this.gA = null; this.gCam = null; this.gLast = 0;
+    this.offset = null; // optional pose offset provider fn(P, entry, dt, drone), e.g. camera shake (src/post)
     this.frame = this.frame.bind(this);
     this.installInput();
   }
@@ -243,6 +244,7 @@ export class Drone {
         this.compute(dt, this.dest, e);
         if (this.trans.step(now, this.dest, this.P)) this.flying = false;
       } else this.compute(dt, this.P, e);
+      if (this.offset) { try { this.offset(this.P, e, dt, this); } catch { this.offset = null; } }
       const p = this.P.p;
       if (Number.isFinite(p.x + p.y + p.z + this.P.d.x + this.P.u.x)) applyPose(cam, this.P);
       else this.resetSprings(e); // never hand Cesium a NaN pose
