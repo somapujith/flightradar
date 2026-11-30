@@ -1,5 +1,6 @@
 import * as Cesium from "cesium";
 import { installPrewarm } from "./prewarm.js";
+import { patchAtmosphereShaders } from "../atmosphere/globePatch.js";
 
 export const MAP_STYLES = {
   satellite: () => new Cesium.UrlTemplateImageryProvider({
@@ -23,6 +24,10 @@ export function createViewer(container) {
     contextOptions: { webgl: { alpha: false, antialias: true, powerPreference: "high-performance" } },
   });
   const scene = viewer.scene, globe = scene.globe;
+  // fog colour = the haze's own radiance, no space-view haze pass close to the ground, HDR orbit look
+  // (one-time source edits before the first frame: no recompiles; see src/atmosphere/globePatch.js)
+  const patched = patchAtmosphereShaders(Cesium, globe);
+  if (!patched.globe || !patched.model) console.warn("[viewer] atmosphere shader patch partial", patched);
   viewer.cesiumWidget.creditContainer.classList.add("credits");
   globe.enableLighting = true;
   globe.dynamicAtmosphereLighting = true;
@@ -103,7 +108,9 @@ function setupSpace(viewer) {
   sky.saturationShift = 0.08;
   sky.brightnessShift = 0.0;
   sky.perFragmentAtmosphere = true; // smooth gradient across the limb (no per-vertex banding)
-  scene.sun.glowFactor = 1.0;
+  // larger sun quad: room for the corona drawn by src/atmosphere/skyShader.js (set once: a change
+  // re-renders the sun texture). Sky, sun disc, haze and light are then driven by core/env.js.
+  scene.sun.glowFactor = 2.5;
 }
 
 export function setMapStyle(viewer, layersRef, style) {
