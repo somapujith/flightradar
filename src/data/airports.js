@@ -1,10 +1,28 @@
 // Airport + runway database (compiled from OurAirports by scripts/build-airports.mjs)
+//
+// public/data/airports.json, format 2: { format: 2, fields, runwayFields, airports: [row] }, one row
+// per airport [icao, iata, name, city, country, lat, lon, elevFt, size, scheduled, runways], biggest
+// airports first. Each runway is [le, he, dLat1, dLon1, dLat2, dLon2, widthM, leDispM, heDispM,
+// lighted, paved, hdgFix, lenFix]: its two ends as integer offsets in 1e-5 degrees from the airport's
+// reference point (exactly the 5-decimal coordinates of format 1), and its heading (0.1 deg) and
+// length (m) as the small difference to runwayHdg10() / runwayLen() of those ends (mostly 0). Decoded
+// values are bit-identical to format 1 (lat/lon/hdg/len as JSON decimals), which is still accepted.
 import { dist, bearing, step, FT, toLocal, D2R, R_EARTH } from "../core/geo.js";
 
+const URL_DEFAULT = "/data/airports.json";
+// src/startup.js starts this download (and its JSON parse) while the globe bundle is still loading
+const PREFETCH = "__aeroscopeAirports";
+
 export class AirportDB {
-  static async load(url = "/data/airports.json") {
-    const j = await (await fetch(url)).json();
-    return new AirportDB(j);
+  static async load(url = URL_DEFAULT) {
+    const pre = url === URL_DEFAULT && globalThis[PREFETCH];
+    if (pre) {
+      delete globalThis[PREFETCH];
+      try { return new AirportDB(await pre); } catch (e) { console.warn("[airports] prefetch failed, retrying", e); }
+    }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`airports: HTTP ${res.status}`);
+    return new AirportDB(await res.json());
   }
 
   constructor(j) {
@@ -14,12 +32,20 @@ export class AirportDB {
     // 2x2 degree cells in a flat array (numeric index, see cellIndex): lookups allocate nothing
     this.cells = new Array(CELL_ROWS * CELL_COLS).fill(null);
     this.lastDist = Infinity; // distance (m) of the last nearestAp() hit
+    const packed = j.format === 2;
     for (const a of j.airports) {
       const ap = {
         icao: a[0], iata: a[1], name: a[2], city: a[3], country: a[4], lat: a[5], lon: a[6],
         elevFt: a[7], elevM: a[7] * FT, size: a[8], scheduled: !!a[9], runways: [],
       };
-      for (const r of a[10]) ap.runways.push(makeRunway(ap, r));
+      if (packed) {
+        const la = Math.round(ap.lat * 1e5), lo = Math.round(ap.lon * 1e5);
+        for (const r of a[10]) {
+          const leLat = (la + r[2]) / 1e5, leLon = (lo + r[3]) / 1e5, heLat = (la + r[4]) / 1e5, heLon = (lo + r[5]) / 1e5;
+          ap.runways.push(makeRunway(ap, r[0], r[1], leLat, leLon, heLat, heLon, r[6], r[7], r[8], r[9], r[10],
+            (runwayHdg10(leLat, leLon, heLat, heLon) + r[11]) / 10, runwayLen(leLat, leLon, heLat, heLon) + r[12]));
+        }
+      } else for (const r of a[10]) ap.runways.push(makeRunway(ap, ...r));
       ap.runways.sort((x, y) => y.lenM - x.lenM);
       ap.mainRunway = ap.runways[0] || null;
       this.list.push(ap);
@@ -119,8 +145,24 @@ const cellIndex = (cLat, cLon) => {
 };
 const byD = (a, b) => a.d - b.d;
 
-function makeRunway(ap, r) {
-  const [le, he, leLat, leLon, heLat, heLon, widthM, leDisp, heDisp, lighted, paved, hdg, lenM] = r;
+// Runway heading in tenths of a degree / length in metres from its end points: the database's
+// stored values are these (from the unrounded source coordinates) rounded; format 2 keeps only the
+// difference to the values from its rounded coordinates. Same arithmetic as the generator: change both
+// together (scripts/build-airports.mjs imports these).
+const RW_R = 6371008.8, RW_D2R = Math.PI / 180;
+export function runwayHdg10(la1, lo1, la2, lo2) {
+  const p1 = la1 * RW_D2R, p2 = la2 * RW_D2R, dl = (lo2 - lo1) * RW_D2R;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return Math.round(((Math.atan2(y, x) / RW_D2R + 360) % 360) * 10);
+}
+export function runwayLen(la1, lo1, la2, lo2) {
+  const p1 = la1 * RW_D2R, p2 = la2 * RW_D2R;
+  const a = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((lo2 - lo1) * RW_D2R / 2) ** 2;
+  return Math.round(2 * RW_R * Math.asin(Math.sqrt(a)));
+}
+
+function makeRunway(ap, le, he, leLat, leLon, heLat, heLon, widthM, leDisp, heDisp, lighted, paved, hdg, lenM) {
   const rw = { ap, le, he, widthM, lighted: !!lighted, paved: !!paved, lenM, hdg };
   const hdgRev = (hdg + 180) % 360;
   // ends: threshold (landing) incl. displacement; start = physical runway end (takeoff start)

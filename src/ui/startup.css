@@ -6,13 +6,17 @@ html, body { margin: 0; background: #0b111a; }
   --startup-dim: var(--dim, #8c9bb0);
   --startup-accent: var(--accent, #5ee7ff);
   --startup-line: var(--line, rgba(140, 170, 210, .16));
-  --startup-mono: var(--mono, "IBM Plex Mono", ui-monospace, Consolas, monospace);
+  /* the app's Plex stacks (not var(--sans) / var(--mono): main.css defines those as soon as the globe bundle
+     starts loading) plus metric-matched local fallbacks (public/fonts/fonts.css), so the swap to Plex barely
+     moves the screen's text */
+  --startup-mono: "IBM Plex Mono", "IBM Plex Mono Fallback", "IBM Plex Mono Fallback 2", "IBM Plex Mono Fallback 3", ui-monospace, Consolas, monospace;
+  --startup-sans: "IBM Plex Sans", "IBM Plex Sans Fallback", "Segoe UI", system-ui, sans-serif;
   --startup-ease: var(--ease, cubic-bezier(.2, .7, .2, 1));
   position: fixed; inset: 0; z-index: 2147483000;
   display: flex; align-items: center; justify-content: center;
   box-sizing: border-box; overflow: auto;
   min-height: 100svh; background: var(--startup-bg); color: var(--startup-text);
-  font-family: var(--sans, "IBM Plex Sans", "Segoe UI", system-ui, sans-serif);
+  font-family: var(--startup-sans);
   transition: opacity 250ms var(--startup-ease);
 }
 #loading *, #loading *::before, #loading *::after { box-sizing: border-box; }
@@ -60,7 +64,7 @@ html, body { margin: 0; background: #0b111a; }
 .startup-details[open] summary svg { transform: rotate(180deg); }
 .startup-details p { margin: 10px 0 0; }
 #loading :is(button, summary):focus-visible { outline: 2px solid var(--startup-accent); outline-offset: 5px; }
-#startup-retry { margin: 22px auto 0; align-items: center; gap: 25px; min-height: 42px; border: 1px solid var(--startup-line); border-radius: 8px; padding: 11px 18px; background: var(--startup-accent); color: #0b111a; font: 600 13px var(--sans, "IBM Plex Sans", system-ui, sans-serif); cursor: pointer; }
+#startup-retry { margin: 22px auto 0; align-items: center; gap: 25px; min-height: 42px; border: 1px solid var(--startup-line); border-radius: 8px; padding: 11px 18px; background: var(--startup-accent); color: #0b111a; font: 600 13px var(--startup-sans); cursor: pointer; }
 #startup-retry:not([hidden]) { display: inline-flex; }
 #startup-retry[hidden] { display: none; }
 #loading.error .startup-signal, #loading.error [data-state="error"] { color: var(--bad, #ff5d5d); }

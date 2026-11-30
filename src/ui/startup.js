@@ -59,7 +59,9 @@ export function initStartup() {
   markStage("airports", "active");
   watchdog = setTimeout(() => setStartupLoading("Startup is taking longer than expected. Please check your connection and try again.", true), 45000);
   watchBackend();
-  import("./startAircraft.js").then(({ mountStartupAircraft }) => {
+  // the 3D aircraft (plain WebGL, ~6 kB) mounts after the screen's first paint, never before it
+  const painted = new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  Promise.all([import("./startAircraft.js"), painted]).then(([{ mountStartupAircraft }]) => {
     if (screen() && !failed && !screen().classList.contains("done")) {
       disposeAircraft = mountStartupAircraft(el.querySelector(".startup-aircraft"));
       if (el.classList.contains("departing")) disposeAircraft.depart?.();

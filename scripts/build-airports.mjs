@@ -1,8 +1,12 @@
 // Downloads the OurAirports open dataset and compiles a compact airports+runways
-// database used by both the client (rendering / sim) and the server (lookups).
+// database used by the client (rendering / sim / search) and scripts/test-sim.mjs.
 //   node scripts/build-airports.mjs
+// Output: format 2 (see src/data/airports.js): runway ends as integer 1e-5 degree offsets from the
+// airport, heading / length as the difference to the values derived from those ends. AirportDB decodes
+// it to exactly the values of the plain format (checked below before writing).
 import fs from "node:fs";
 import path from "node:path";
+import { runwayHdg10, runwayLen } from "../src/data/airports.js";
 
 const BASE = "https://davidmegginson.github.io/ourairports-data";
 const OUT = path.resolve("public/data/airports.json");
@@ -107,11 +111,29 @@ for (const a of airports) {
 // big airports first so the client can draw / label in priority order
 out.sort((a, b) => b[8] - a[8] || b[10].length - a[10].length);
 
+// format 2: runway [le, he, leLat, leLon, heLat, heLon, widthM, leDisp, heDisp, lighted, paved, hdg, lenM]
+// -> [le, he, dLat1, dLon1, dLat2, dLon2, widthM, leDisp, heDisp, lighted, paved, hdgFix, lenFix]
+const i5 = v => Math.round(v * 1e5);
+const packed = out.map(a => {
+  const la = i5(a[5]), lo = i5(a[6]);
+  return [...a.slice(0, 10), a[10].map(r => {
+    const d = [i5(r[2]) - la, i5(r[3]) - lo, i5(r[4]) - la, i5(r[5]) - lo];
+    // the client's decode (src/data/airports.js), checked here so the file always round-trips exactly
+    const leLat = (la + d[0]) / 1e5, leLon = (lo + d[1]) / 1e5, heLat = (la + d[2]) / 1e5, heLon = (lo + d[3]) / 1e5;
+    if (leLat !== r[2] || leLon !== r[3] || heLat !== r[4] || heLon !== r[5]) throw new Error(`${a[0]} ${r[0]}: coordinates do not round-trip`);
+    const hdgFix = Math.round(r[11] * 10) - runwayHdg10(leLat, leLon, heLat, heLon);
+    const lenFix = r[12] - runwayLen(leLat, leLon, heLat, heLon);
+    if ((runwayHdg10(leLat, leLon, heLat, heLon) + hdgFix) / 10 !== r[11]) throw new Error(`${a[0]} ${r[0]}: heading does not round-trip`);
+    return [r[0], r[1], ...d, ...r.slice(6, 11), hdgFix, lenFix];
+  })];
+});
+
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify({
+  format: 2,
   fields: ["icao", "iata", "name", "city", "country", "lat", "lon", "elevFt", "size", "scheduled", "runways"],
-  runwayFields: ["le", "he", "leLat", "leLon", "heLat", "heLon", "widthM", "leDispM", "heDispM", "lighted", "paved", "hdg", "lenM"],
-  airports: out,
+  runwayFields: ["le", "he", "leDLat", "leDLon", "heDLat", "heDLon", "widthM", "leDispM", "heDispM", "lighted", "paved", "hdgFix", "lenFix"],
+  airports: packed,
 }));
 const n = t => out.filter(a => a[8] === t).length;
 console.log(`wrote ${out.length} airports (large ${n(3)}, medium ${n(2)}, small ${n(1)}) -> ${OUT} (${(fs.statSync(OUT).size / 1e6).toFixed(2)} MB)`);

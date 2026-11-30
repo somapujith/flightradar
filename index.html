@@ -33,8 +33,10 @@
     <!-- first globe imagery request: DNS + TCP + TLS before Cesium asks for tiles (CORS fetches) -->
     <link rel="preconnect" href="https://server.arcgisonline.com" crossorigin />
     <link rel="stylesheet" href="/src/ui/startup.css" />
+    <!-- the startup screen's faces (subset, ~13-20 kB each); the label faces are requested by src/startup.js -->
     <link rel="preload" href="/fonts/ibm-plex-sans-400.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/ibm-plex-mono-500.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-sans-500.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/ibm-plex-mono-400.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts/fonts.css" />
     <script>window.CESIUM_BASE_URL = "/cesium";</script>
   </head>
