@@ -1,0 +1,2 @@
+/* Share add-on: the header icon buttons (share / watch) sit tight together next to the close button. */
+#flight .fc-head > .fc-hb:not([hidden]) + .fc-ib { margin-left: -8px; }

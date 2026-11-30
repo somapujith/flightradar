@@ -17,6 +17,9 @@ const ICON = {
   locate: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>`,
   plane: `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M21 15.5v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V8.5l-8 5v2l8-2.5V18l-2 1.5V21l3.5-1 3.5 1v-1.5L13 18v-5z" transform="rotate(90 12 12)"/></svg>`,
   radio: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><path d="M12 13v8"/></svg>`,
+  // header actions owned by the share / watch add-ons (src/share, src/watch): they handle the clicks
+  share: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11M7.5 8 12 3.5 16.5 8"/><path d="M8 11H6.5A1.5 1.5 0 0 0 5 12.5v6A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-6a1.5 1.5 0 0 0-1.5-1.5H16"/></svg>`,
+  bell: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="fill" d="M6.5 16.5v-5a5.5 5.5 0 0 1 11 0v5l1.5 1.5h-14z"/><path d="M10.2 20.5a2 2 0 0 0 3.6 0"/></svg>`,
 };
 
 // ------------------------------------------------------------------ naming helpers
@@ -110,6 +113,11 @@ export class FlightCard {
     const row = (k, v, cls = "") => (v ? `<div class="fc-row ${cls}"><dt>${esc(k)}</dt><dd>${v}</dd></div>` : "");
     const apName = (x, r) => `<div class="fc-apn${r ? " r" : ""}"><span title="${esc(x.name)}">${esc(x.name || x.city || "—")}</span><small>${esc([x.city && x.city !== x.name ? x.city : "", x.country].filter(Boolean).join(", "))}</small></div>`;
     const hasRoute = o.code || t.code;
+    // share / watch: rendered hidden until their add-on has installed (it un-hides them)
+    const R = window.__radar, watched = !sim && !!R?.watch?.has?.(f.id);
+    const hide = on => (on ? "" : " hidden");
+    const watchBtn = sim ? "" : `<button type="button" class="fc-ib fc-hb${watched ? " on" : ""}" data-act="watch" data-watch="${esc(f.id)}" aria-pressed="${watched}" aria-label="${watched ? "Stop watching this flight" : "Watch this flight"}" data-tip="${watched ? "Stop watching" : "Watch: takeoff &amp; landing alerts"}"${hide(R?.watch)}>${ICON.bell}</button>`;
+    const shareBtn = sim ? "" : `<button type="button" class="fc-ib fc-hb" data-act="share" data-share="flight" data-id="${esc(f.id)}" aria-label="Share this flight" data-tip="Share flight"${hide(R?.share)}>${ICON.share}</button>`;
 
     this.root.innerHTML = `
       <header class="fc-head">
@@ -118,6 +126,7 @@ export class FlightCard {
           <h2 title="${esc(identity)}">${esc(identity)}</h2>
           <div class="fc-sub">${sim ? `<span class="fc-badge sim">SIM</span>` : `<span class="fc-badge live">LIVE</span>`}${sub}</div>
         </div>
+        ${watchBtn}${shareBtn}
         <button type="button" class="fc-ib" data-act="close" aria-label="Close flight card" data-tip="Close (Esc)">${ICON.back}</button>
       </header>
       <div class="fc-scroll">

@@ -31,6 +31,7 @@ export const ICONS = {
   sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>', "i sm"),
   moon: svg('<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>', "i sm"),
   dusk: svg('<path d="M4 18h16M7 14.5a5 5 0 0 1 10 0"/><path d="M12 5v3M5.6 8.6l1.6 1.6M18.4 8.6l-1.6 1.6"/>', "i sm"),
+  share: svg('<path d="M12 3.5v11M7.5 8 12 3.5 16.5 8"/><path d="M8 11H6.5A1.5 1.5 0 0 0 5 12.5v6A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-6a1.5 1.5 0 0 0-1.5-1.5H16"/>'),
 };
 
 export const QUICK_AIRPORTS = ["KJFK", "KLAX", "KATL", "KSFO", "KORD", "EGLL", "LFPG", "EDDF", "EHAM", "LEMD", "OMDB", "OTHH", "LTFM", "VIDP", "VABB", "WSSS", "VHHH", "RJTT", "RKSI", "YSSY", "CYYZ", "SBGR", "FAOR", "ZBAA"];
@@ -280,7 +281,7 @@ export class HUD {
     this.airportEl.innerHTML = `
       <header>
         <div><div class="cs">${esc(ap.iata || ap.icao)} <small>${esc(ap.icao)}</small></div><div class="sub">${esc(ap.name)}</div><div class="sub dim">${esc([ap.city, ap.country].filter(Boolean).join(", "))} · elev ${Math.round(ap.elevFt).toLocaleString()} ft</div></div>
-        <div class="apbtns"><button class="icon-btn" id="a-orbit" data-tip="Cinematic orbit (O)" aria-label="Cinematic orbit">${ICONS.orbit}</button><button class="icon-btn" id="a-tower" data-tip="Tower view (T)" aria-label="Tower view">${ICONS.tower}</button><button class="icon-btn" id="a-close" data-tip="Close airport (Esc)" aria-label="Close airport panel">${ICONS.close}</button></div>
+        <div class="apbtns"><button class="icon-btn" data-share="airport" data-code="${esc(ap.icao)}" data-tip="Share airport" aria-label="Share this airport"${window.__radar?.share ? "" : " hidden"}>${ICONS.share}</button><button class="icon-btn" id="a-orbit" data-tip="Cinematic orbit (O)" aria-label="Cinematic orbit">${ICONS.orbit}</button><button class="icon-btn" id="a-tower" data-tip="Tower view (T)" aria-label="Tower view">${ICONS.tower}</button><button class="icon-btn" id="a-close" data-tip="Close airport (Esc)" aria-label="Close airport panel">${ICONS.close}</button></div>
       </header>
       <div class="metar" id="a-metar"><span class="dim">Weather loading…</span></div>
       <div class="rwys" id="a-rwys">${ap.runways.map(r => `<span class="rwy" title="${Math.round(r.lenM)} m × ${Math.round(r.widthM)} m${r.lighted ? " · lit" : ""}">${esc(r.le)}/${esc(r.he)} <small>${(r.lenM / 0.3048 / 1000).toFixed(1)}k ft</small></span>`).join("")}</div>

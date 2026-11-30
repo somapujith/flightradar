@@ -1,0 +1,29 @@
+/* Watch add-on: flight card bell + milestone banner (the nearme banner's dark-glass pill). Prefixed wt-. */
+
+/* ---------------------------------------------------------------- bell in the flight card header */
+#flight .fc-head > .fc-hb:not([hidden]) + .fc-ib { margin-left: -8px; } /* same rule in share.css */
+#flight .fc-ib[data-watch] .fill { fill: none; transition: fill .15s; }
+#flight .fc-ib[data-watch].on { color: var(--accent2); border-color: rgba(255,209,102,0.42); background: rgba(255,209,102,0.1); }
+#flight .fc-ib[data-watch].on .fill { fill: currentColor; }
+#flight .fc-ib[data-watch].on:hover { color: var(--accent2); background: rgba(255,209,102,0.16); }
+
+/* ---------------------------------------------------------------- banner */
+#hud > #wt-banner { position: absolute; top: calc(var(--top, 76px) + 2px); left: 390px; right: 480px; margin: 0 auto; width: max-content; z-index: 12; display: flex; align-items: stretch; max-width: min(640px, calc(100vw - 870px));
+  background: var(--bg2); border: 1px solid var(--line-strong); border-radius: var(--r-pill); box-shadow: var(--shadow-2), 0 0 0 1px rgba(255,209,102,0.08);
+  backdrop-filter: var(--glass); -webkit-backdrop-filter: var(--glass); color: var(--text); overflow: hidden; pointer-events: auto; font-family: var(--sans); }
+#wt-banner.in { animation: wt-drop .34s var(--ease); }
+#hud > #wt-banner { transition: opacity 0.45s ease; }
+body.cloudgate-on #hud > #wt-banner { opacity: 0 !important; pointer-events: none !important; } /* like the panels while an airport builds */
+@keyframes wt-drop { from { opacity: 0; transform: translateY(-8px); } }
+@media (max-width: 1180px) { #hud > #wt-banner { left: 16px; right: 16px; max-width: calc(100vw - 32px); } }
+@media (prefers-reduced-motion: reduce) { #wt-banner.in { animation: none; } }
+#wt-banner button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; }
+.wt-banner-main { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 6px 7px 8px; text-align: left; border-radius: var(--r-pill) 0 0 var(--r-pill); }
+.wt-banner-main:hover { background: var(--surface-2); }
+.wt-banner-ic { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: 50%; color: #1b1300; background: var(--accent2); box-shadow: 0 0 12px rgba(255,209,102,0.45); }
+.wt-banner-t { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); color: var(--dim); }
+.wt-banner-t > * + *::before { content: "·"; margin: 0 7px; color: var(--faint); }
+.wt-banner-t b { font: 700 13px var(--mono); color: var(--text); letter-spacing: 0.02em; }
+.wt-banner-t .what { font-family: var(--sans); color: var(--accent2); }
+.wt-banner-x { width: 34px; flex: none; color: var(--dim) !important; font-size: 17px !important; line-height: 1; border-left: 1px solid var(--line) !important; }
+.wt-banner-x:hover { color: var(--text) !important; background: var(--surface-2) !important; }
