@@ -204,6 +204,7 @@ const routes = [
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
+  if (url.pathname.startsWith("/terrain/")) return (await import("./terrainProxy.js")).serveTerrain(req, res, url); // terrain tile cache (server/terrainProxy.js)
   if (url.pathname.startsWith("/api/")) {
     for (const [re, fn] of routes) {
       const m = url.pathname.match(re);

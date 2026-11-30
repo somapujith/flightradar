@@ -11,7 +11,22 @@
 //   finished after its request was dropped is parked and handed out instantly next time).
 // - Every built tile's height grid is kept (LRU) for synchronous CPU height queries.
 import * as Cesium from "cesium";
+import { API_BASE } from "../core/apiBase.js";
 import { buildMesh, tileRect, levelError, interpolateGrid, NF, LEVEL0_ERR } from "./mesh.js";
+
+/** base URL of the terrain tile cache (/terrain/{z}/{x}/{y}.png: Cloudflare Worker edge cache or
+ *  server/terrainProxy.js), on the API origin when the deploy is split (VITE_API_URL); null = fetch
+ *  the S3 bucket directly. The worker falls back to S3 on its own whenever the proxy fails.
+ *  localStorage.terrainProxy = "off" forces direct S3 (A/B measurements); a URL ending in /terrain
+ *  uses that tile cache instead (e.g. the deployed Worker from a local build). */
+function terrainProxyBase() {
+  try {
+    const o = localStorage.getItem("terrainProxy");
+    if (o === "off") return null;
+    if (/^https?:\/\/[^\s]+\/terrain\/?$/.test(o || "")) return o.replace(/\/+$/, "");
+  } catch { /* no storage */ }
+  return `${API_BASE || location.origin}/terrain`;
+}
 
 export const FLAT_LEVEL = 4;
 const MAX_JOBS = 72; // Cesium requests in flight (built or queued in the worker)
@@ -48,6 +63,7 @@ export class AeroTerrainProvider {
     this.listeners = new Set(); // fn(L, x, y) when a tile grid is stored
     this.stats = { requested: 0, built: 0, dropped: 0, throttled: 0, failed: 0, flat: 0, reused: 0, n17: 0, n33: 0, n65: 0 };
     worker.addEventListener("message", e => this.onMessage(e.data));
+    worker.postMessage({ t: "src", proxy: terrainProxyBase() });
   }
 
   // ------------------------------------------------------------------ TerrainProvider interface

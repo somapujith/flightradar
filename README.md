@@ -323,7 +323,10 @@ Choose *New → Blueprint* and pick this repository. `render.yaml` builds the Do
 runs one web service with health check `/api/health`. It deploys only after CI passes. Set
 secrets (`OPENWEATHER_API_KEY`, `FR24_USER`/`FR24_PASSWORD`, `ADSB_API_KEY`) in the Render
 dashboard, never in the file. Free instances sleep after about 15 minutes idle and cold-start
-on the next request (about 30–60 s), and their cache is ephemeral.
+on the next request (about 30–60 s), and their cache is ephemeral. The Cloudflare Worker's cron
+keep-alive (below) pings `/api/health` every 10 minutes so the instance stays awake: the free
+plan's 750 instance-hours a month cover one always-on service. A paid Starter instance never
+sleeps and needs no keep-alive. The startup screen still covers a cold start if a ping is missed.
 
 ### Fly.io
 
@@ -549,8 +552,20 @@ above and in [ATTRIBUTION.md](ATTRIBUTION.md).
 ## Deploy: Cloudflare Worker in front, Node backend through cloudflared
 
 The live backend (`server/index.js`) has to run continuously (WebSocket, polling, disk cache), so it
-runs on any machine with Node and is reached through a Cloudflare Tunnel. The Worker
-(`worker/index.js`, `wrangler.jsonc`) serves the site and proxies `/api/*` and `/ws` to it.
+runs on any machine with Node (the Render service, or reached through a Cloudflare Tunnel). The Worker
+(`worker/index.js`, `wrangler.jsonc`) serves the site and proxies `/api/*` and `/ws` to it. The
+Worker deploys from GitHub through Cloudflare's Git integration (build `npm run build`, deploy
+`npx wrangler deploy`). It also does two jobs of its own:
+
+- **Terrain tile cache** — `/terrain/{z}/{x}/{y}.png` fetches AWS Terrain Tiles (Terrarium) and keeps
+  them in the edge cache for a year (Cache API) and in the browser for 30 days (`immutable`). Only
+  real tile coordinates are accepted (z 0–15, x/y < 2^z); anything else is 400. The terrain worker
+  uses this route and falls back to the S3 bucket directly when it fails. `x-terrain-cache: HIT`
+  shows edge cache hits. If every response says `MISS` on `*.workers.dev`, attach a custom domain.
+  The Node server serves the same route from an in-memory LRU (`server/terrainProxy.js`,
+  `TERRAIN_CACHE_MB`, default 64), so a direct Render URL and `npm start` get it too.
+- **Keep-alive** — a Cron Trigger (`*/10 * * * *`) GETs `BACKEND_ORIGIN/api/health` so the free
+  Render instance never sleeps. See the Render section above for the plan limits.
 
 1. Backend machine: `npm ci && npm run build && npm start` (port 8787), then
    `cloudflared tunnel --url http://localhost:8787` (quick tunnel, prints a `https://….trycloudflare.com`

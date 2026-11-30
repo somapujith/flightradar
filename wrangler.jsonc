@@ -10,12 +10,17 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // the Worker runs first only for the live-data routes; everything else is a static asset
-    "run_worker_first": ["/api/*", "/ws"]
+    // the Worker runs first only for the live-data routes and the terrain tile cache; everything
+    // else is a static asset (asset requests do not count as Worker invocations)
+    "run_worker_first": ["/api/*", "/ws", "/terrain/*"]
   },
   // the Node backend (server/index.js) the Worker forwards /api and /ws to: Render web service
   "vars": { "BACKEND_ORIGIN": "https://aeroscope3d.onrender.com" },
   // keep any other variables added in the dashboard across deploys
   "keep_vars": true,
+  // keep-alive: GET BACKEND_ORIGIN/api/health every 10 minutes so the free Render instance (sleeps
+  // after ~15 min idle) stays up. Render's free plan has 750 instance-hours/month: enough for one
+  // always-on service. Alternative: a paid Starter instance (never sleeps) and drop this trigger.
+  "triggers": { "crons": ["*/10 * * * *"] },
   "observability": { "enabled": true }
 }

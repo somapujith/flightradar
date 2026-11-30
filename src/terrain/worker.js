@@ -3,12 +3,29 @@
 // (see mesh.js). One worker: fetch queue ordered by the globe's own load priority, decoded tiles
 // in an LRU, a geographic tile usually needs one or two mercator tiles.
 //
-// in : {t:"init", airports, cache} | {t:"cfg", cache} | {t:"tile", id, x, y, L, z, tol, rank}
+// in : {t:"init", airports, cache} | {t:"cfg", cache} | {t:"src", proxy} | {t:"tile", id, x, y, L, z, tol, rank}
 //      {t:"rank", ids, ranks} | {t:"cancel", ids} | {t:"sample", id, pts, z}
 // out: {t:"tile", id, ...mesh} | {t:"err", id, msg} | {t:"sample", id, h}
 import { AirportField } from "./heightfield.js";
 import { buildMesh, tileRect, NF } from "./mesh.js";
 
+// Tile sources. Preferred: the terrain tile cache {t:"src", proxy} (provider.js), i.e. same-origin
+// /terrain/{z}/{x}/{y}.png: Cloudflare Worker edge cache in production, server/terrainProxy.js on
+// the Node server; browser-cached for 30 days. Fallback: the public AWS bucket directly (HOSTS).
+// A proxy failure (network error, timeout, an answer that is not a PNG - e.g. an SPA index.html
+// from a host without the route - or an HTTP error) refetches that tile direct at once; 3 in a row
+// bypass the proxy for 1 min (doubling up to 10 min), after which it is tried again. A 404 carrying
+// the proxy's x-terrain-cache header is the bucket's own answer, not a proxy failure.
+let PROXY = null;
+// concurrent proxy fetches: an https proxy is HTTP/2 or 3 (multiplexed) -> all of MAX_FETCH; plain
+// http (localhost) is HTTP/1.1 with 6 connections per origin shared with the app's own requests ->
+// 4. With those 4 busy, further tiles overflow to the S3 hosts while the proxy is slow (its own
+// cache is cold: no faster than S3) and wait for a proxy slot while it answers fast (cache hits).
+let proxyCap = 0, proxyActive = 0, proxyStreak = 0, proxyDowns = 0, proxyDownUntil = 0;
+let proxyMs = 0; // moving average of a proxied tile's fetch time (ms), 0 = not measured yet
+const PROXY_FAST_MS = 400;
+const PROXY_TIMEOUT_MS = 10000;
+const proxyUp = () => !!PROXY && performance.now() >= proxyDownUntil;
 // public AWS Open Data bucket, three endpoint spellings = three HTTP/1.1 connection pools
 const HOSTS = [
   "https://s3.amazonaws.com/elevation-tiles-prod/terrarium",
@@ -26,7 +43,7 @@ const pending = new Map(); // "z/x/y" -> fetch entry
 const queue = []; // fetch entries not started
 let active = 0;
 const jobs = new Map(); // id -> job
-const stats = { fetched: 0, bytes: 0, failed: 0, built: 0, buildMs: 0, decodeMs: 0, despiked: 0 };
+const stats = { fetched: 0, bytes: 0, failed: 0, built: 0, buildMs: 0, decodeMs: 0, despiked: 0, viaProxy: 0, viaDirect: 0, proxyFails: 0 };
 
 let canvas = null, ctx2d = null;
 function decoder() {
@@ -146,6 +163,7 @@ function getTile(z, x, y, rank, jobId) {
 
 function pump() {
   while (active < MAX_FETCH && queue.length) {
+    if (proxyUp() && proxyActive >= proxyCap && proxyMs && proxyMs < PROXY_FAST_MS) break; // see proxyCap
     let bi = 0;
     for (let i = 1; i < queue.length; i++) if (queue[i].rank < queue[bi].rank) bi = i;
     const e = queue[bi];
@@ -155,14 +173,44 @@ function pump() {
   }
 }
 
+/** PNG blob of a Terrarium tile: through the terrain proxy when it is usable and has a free slot,
+ *  else (or when the proxy fails) straight from S3 */
+async function fetchTile(e) {
+  const path = `/${e.z}/${e.x}/${e.y}.png`;
+  if (proxyUp() && proxyActive < proxyCap) {
+    proxyActive++;
+    let missingTile = false;
+    const t0 = performance.now();
+    try {
+      const r = await fetch(PROXY + path, { credentials: "omit", signal: AbortSignal.timeout(PROXY_TIMEOUT_MS) });
+      if (r.ok && (r.headers.get("content-type") || "").startsWith("image/png")) {
+        const blob = await r.blob();
+        const dt = performance.now() - t0;
+        proxyMs = proxyMs ? proxyMs * 0.7 + dt * 0.3 : dt;
+        proxyStreak = proxyDowns = 0;
+        stats.viaProxy++;
+        return blob;
+      }
+      missingTile = r.status === 404 && r.headers.has("x-terrain-cache");
+      r.body?.cancel().catch(() => {});
+    } catch { /* network error / timeout: fall back below */ }
+    finally { proxyActive--; pump(); }
+    if (missingTile) { proxyStreak = 0; throw new Error("HTTP 404"); }
+    stats.proxyFails++;
+    if (++proxyStreak >= 3) { proxyStreak = 0; proxyDownUntil = performance.now() + 60000 * Math.min(10, 2 ** proxyDowns++); }
+  }
+  const r = await fetch(`${HOSTS[(e.x + e.y) % HOSTS.length]}${path}`, { mode: "cors", credentials: "omit" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const blob = await r.blob();
+  stats.viaDirect++;
+  return blob;
+}
+
 async function start(e) {
   e.started = true;
   active++;
   try {
-    const url = `${HOSTS[(e.x + e.y) % HOSTS.length]}/${e.z}/${e.x}/${e.y}.png`;
-    const r = await fetch(url, { mode: "cors", credentials: "omit" });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const blob = await r.blob();
+    const blob = await fetchTile(e);
     stats.bytes += blob.size;
     const h = await decode(blob, e.z, e.y);
     stats.fetched++;
@@ -323,6 +371,11 @@ self.onmessage = ev => {
     case "cfg":
       if (m.cache) { cacheCap = m.cache; while (tiles.size > cacheCap) tiles.delete(tiles.keys().next().value); }
       break;
+    case "src":
+      PROXY = typeof m.proxy === "string" && /^https?:\/\//.test(m.proxy) ? m.proxy.replace(/\/+$/, "") : null;
+      proxyCap = !PROXY ? 0 : PROXY.startsWith("https:") ? MAX_FETCH : 4;
+      proxyStreak = proxyDowns = proxyDownUntil = proxyMs = 0;
+      break;
     case "tile":
       buildTile(m);
       break;
@@ -338,8 +391,18 @@ self.onmessage = ev => {
     case "sample":
       samplePoints(m);
       break;
-    case "stats":
-      postMessage({ t: "stats", id: m.id, stats: { ...stats, cached: tiles.size, cacheCap, queued: queue.length, active, jobs: jobs.size, cacheMB: +(tiles.size * 0.25).toFixed(1) } });
+    case "stats": {
+      // tile source: proxy state, plus this worker's resource timeline (proxy / direct entries and
+      // the proxy's HTTP version; the browser keeps the first 250 entries)
+      let rtProxy = 0, rtDirect = 0, msProxy = 0, msDirect = 0, proto = "";
+      for (const r of performance.getEntriesByType?.("resource") || []) {
+        if (PROXY && r.name.startsWith(PROXY)) { rtProxy++; msProxy += r.duration; proto ||= r.nextHopProtocol; }
+        else if (r.name.includes("elevation-tiles-prod")) { rtDirect++; msDirect += r.duration; }
+      }
+      const avg = (ms, n) => (n ? Math.round(ms / n) : 0);
+      const src = { proxy: PROXY, state: !PROXY ? "off" : proxyUp() ? "on" : "bypassed", cap: proxyCap, active: proxyActive, ms: Math.round(proxyMs), rtProxy, rtDirect, rtProxyMs: avg(msProxy, rtProxy), rtDirectMs: avg(msDirect, rtDirect), proto };
+      postMessage({ t: "stats", id: m.id, stats: { ...stats, src, cached: tiles.size, cacheCap, queued: queue.length, active, jobs: jobs.size, cacheMB: +(tiles.size * 0.25).toFixed(1) } });
       break;
+    }
   }
 };
