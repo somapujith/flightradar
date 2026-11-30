@@ -248,6 +248,17 @@ function phaseOf(f, agl) {
   return f.altFt > 18000 ? "Cruise" : "Level flight";
 }
 
+// ---------------------------------------------------------------- live feed (WebSocket)
+// Asks for the compact binary protocol (/ws?v=2&z=1, see src/feed/wire.js / server/wire.js); a
+// server that does not speak it (older backend, the JSON mock feed) answers in JSON, which is
+// handled exactly as before. The view message tells the server what this tab looks at (coarse
+// camera, ids to keep fresh, hidden / replay) so it can send far-away traffic less often.
+import { WireDecoder, KIND_SNAP, isGzip, canGunzip, gunzip } from "./wire.js";
+
+const VIEW_MS = 1500;
+const R2D_ = 180 / Math.PI;
+const round5 = v => Math.round(v * 5) / 5; // 0.2 deg grid (~22 km): the camera position is never sent precisely
+
 export class LiveFeed {
   constructor(heights) {
     this.heights = heights;
@@ -258,34 +269,74 @@ export class LiveFeed {
     this.listeners = new Set();
     this.lastMsg = 0;
     this.retry = 0;
+    this.proto = 0; // protocol the server answered with: 1 JSON, 2 binary
+    this.rx = { bytes: 0, msgs: 0, since: Date.now() }; // received payload (diagnostics)
+    this.byIdx = []; // binary protocol: aircraft index -> LiveTrack
+    this.sink = this.makeSink();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => this.sendView(true));
   }
 
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(ev) { for (const fn of this.listeners) fn(ev); }
 
   connect() {
-    const ws = new WebSocket(wsUrl());
+    const base = wsUrl();
+    const ws = new WebSocket(`${base}${base.includes("?") ? "&" : "?"}v=2${canGunzip() ? "&z=1" : ""}`);
+    ws.binaryType = "arraybuffer";
     this.ws = ws;
-    ws.onopen = () => { this.connected = true; this.retry = 0; this.emit({ type: "connection", ok: true }); this.sendView(true); };
+    const dec = new WireDecoder();
+    let pending = null; // a gunzip in flight: later messages queue behind it (order matters)
+    const settle = p => {
+      const w = p.catch(e => this.dropped(ws, e)).then(() => { if (pending === w) pending = null; });
+      pending = w;
+    };
+    ws.onopen = () => { this.connected = true; this.retry = 0; this.viewLists = ""; this.emit({ type: "connection", ok: true }); this.sendView(true); };
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.connected = false;
       this.emit({ type: "connection", ok: false });
       setTimeout(() => this.connect(), Math.min(15000, 1000 * 2 ** this.retry++));
     };
     ws.onerror = () => ws.close();
-    ws.onmessage = ev => this.onMessage(JSON.parse(ev.data));
+    ws.onmessage = ev => {
+      if (this.ws !== ws) return;
+      const d = ev.data;
+      this.rx.bytes += typeof d === "string" ? d.length : d.byteLength;
+      this.rx.msgs++;
+      if (pending) { settle(pending.then(() => (this.ws === ws ? this.receive(d, dec, ws) : null))); return; }
+      let r;
+      try { r = this.receive(d, dec, ws); } catch (e) { this.dropped(ws, e); return; }
+      if (r) settle(r);
+    };
+  }
+
+  /** one message of either protocol; returns a promise while a gzipped frame is being inflated */
+  receive(d, dec, ws) {
+    if (typeof d === "string") { if (!this.proto) this.proto = 1; this.onMessage(JSON.parse(d)); return null; }
+    const u = new Uint8Array(d);
+    if (isGzip(u)) return gunzip(u).then(b => { if (this.ws === ws) this.onFrame(b, dec); });
+    this.onFrame(u, dec);
+    return null;
+  }
+
+  /** an undecodable message: start over with a fresh connection (and snapshot) */
+  dropped(ws, e) {
+    console.warn("[feed] bad message, reconnecting:", e?.message || e);
+    if (this.ws === ws) try { ws.close(); } catch { /* ignore */ }
+  }
+
+  clock(serverNow, now) {
+    // clock skew (server - client): transport delay only makes the observed value smaller,
+    // so follow the largest observation and relax slowly downwards (clock drift)
+    const s = serverNow - now;
+    this.skew = !this.skewInit ? s : s > this.skew ? s : this.skew + (s - this.skew) * 0.02;
+    this.skewInit = true;
   }
 
   onMessage(msg) {
     const now = Date.now();
     this.lastMsg = now;
-    // clock skew (server - client): transport delay only makes the observed value smaller,
-    // so follow the largest observation and relax slowly downwards (clock drift)
-    if (msg.now) {
-      const s = msg.now - now;
-      this.skew = !this.skewInit ? s : s > this.skew ? s : this.skew + (s - this.skew) * 0.02;
-      this.skewInit = true;
-    }
+    if (msg.now) this.clock(msg.now, now);
     if (msg.type === "status") { this.status = msg; this.emit({ type: "status", status: msg }); return; }
     if (msg.type === "snap") {
       // keep existing tracks (and their smoothing state) across reconnects; drop the rest
@@ -306,13 +357,100 @@ export class LiveFeed {
     this.emit({ type: "data" });
   }
 
+  /** binary frame (src/feed/wire.js) */
+  onFrame(u, dec) {
+    this.proto = 2;
+    dec.decode(u, this.sink);
+  }
+
+  /** applies decoded binary frames to the tracks (same LiveTrack API as the JSON path) */
+  makeSink() {
+    const self = this;
+    let now = 0, ids = null;
+    return {
+      begin(kind, serverNow) {
+        now = Date.now();
+        self.lastMsg = now;
+        self.clock(serverNow, now);
+        // snapshot: indices start over; tracks that are not in it are dropped at the end
+        if (kind === KIND_SNAP) { self.byIdx = []; ids = new Set(); } else ids = null;
+      },
+      remove(idx) {
+        const t = self.byIdx[idx];
+        if (!t) return;
+        if (self.tracks.get(t.id) === t) self.tracks.delete(t.id);
+        self.byIdx[idx] = undefined;
+      },
+      def(idx, full, id, v, has) {
+        let t = self.byIdx[idx];
+        if (full) {
+          if (t && t.id !== id) { if (self.tracks.get(t.id) === t) self.tracks.delete(t.id); t = undefined; }
+          if (!t) {
+            t = self.tracks.get(id);
+            if (!t) { t = new LiveTrack(id); self.tracks.set(id, t); }
+            self.byIdx[idx] = t;
+          }
+          ids?.add(id);
+        } else if (!t) return;
+        const M = t.meta;
+        // same layout as the JSON protocol's metadata rows (fr24Id is not sent: the browser never uses it)
+        t.setMeta([t.id, has & 1 ? v[0] : M.cs, has & 2 ? v[1] : M.fl, has & 4 ? v[2] : M.type, has & 8 ? v[3] : M.reg,
+          has & 16 ? v[4] : M.from, has & 32 ? v[5] : M.to, has & 64 ? v[6] : M.al, has & 128 ? v[7] : M.sq,
+          M.src, full ? "" : M.fr24Id, has & 256 ? v[8] : M.cat]);
+      },
+      pos(idx, p, src) {
+        const t = self.byIdx[idx];
+        if (!t) return;
+        p[0] = t.id;
+        t.setFix(p, self.skew, self.heights, now);
+        t.meta.src = src;
+      },
+      end(kind) {
+        if (kind === KIND_SNAP && ids) for (const id of self.tracks.keys()) if (!ids.has(id)) self.tracks.delete(id);
+        ids = null;
+        self.emit({ type: "data" });
+      },
+    };
+  }
+
   setView(lat, lon, r) { this.view = { lat, lon, r }; this.sendView(); }
+
+  /** what the server needs to pace this tab's updates (coarse camera and ids only; no precise location) */
+  viewExtras() {
+    const R = typeof window !== "undefined" ? window.__radar : null;
+    const hid = typeof document !== "undefined" && document.hidden ? 1 : 0;
+    const x = { hid, bg: hid, cam: null, keep: [], pts: [] };
+    try {
+      if (R?.replay?.controller?.active) x.bg = 1; // replay draws recorded traffic, not the feed
+      const c = R?.viewer?.camera?.positionCartographic;
+      if (c && Number.isFinite(c.height)) x.cam = [round5(c.latitude * R2D_), round5(c.longitude * R2D_), Math.round(c.height / 100) / 10];
+      const keep = new Set([R?.state?.selected, R?.ctx?.camCtl?.targetId, R?.tour?.droneId, window.__nearme?.skyState?.target]);
+      for (const w of R?.watch?.list?.() || []) keep.add(w.id);
+      x.keep = [...keep].filter(id => typeof id === "string" && id).slice(0, 40).sort();
+      // "flights near me" (alerts / open panel): its area stays fresh too, on the same coarse grid the
+      // nearme add-on already uses when the view is close to the user's location
+      const nm = window.__nearme, s = nm?.settings;
+      if (s?.loc && (s.alerts || nm._self?.panel?.open)) x.pts = [[round5(s.loc.lat), round5(s.loc.lon), (s.radiusKm || 25) + 30]];
+    } catch { /* add-on state is optional */ }
+    return x;
+  }
+
   sendView(force) {
-    if (!this.view || !this.connected) return;
+    if (!this.connected || this.ws?.readyState !== 1) return;
     const now = Date.now();
-    if (!force && now - (this.lastView || 0) < 1500) return;
+    const x = this.viewExtras();
+    const lists = JSON.stringify([x.keep, x.pts]);
+    const key = `${x.bg}|${x.hid}|${lists}`;
+    if (!force && now - (this.lastView || 0) < VIEW_MS && key === this.viewKey) return;
+    if (!this.view && !x.hid) return;
     this.lastView = now;
-    this.ws.send(JSON.stringify({ type: "view", ...this.view }));
+    this.viewKey = key;
+    // hidden tab: no lat / lon, so the server neither refreshes its fetch focus for it (as before:
+    // a hidden tab sent nothing) nor sends it more than the keep-list / "near me" area
+    const msg = x.hid ? { type: "view", hid: 1, bg: 1 } : { type: "view", ...this.view, bg: x.bg };
+    if (x.cam && !x.hid) msg.cam = x.cam;
+    if (lists !== this.viewLists) { msg.keep = x.keep; msg.pts = x.pts; this.viewLists = lists; }
+    this.ws.send(JSON.stringify(msg));
   }
 
   *aircraft() { for (const t of this.tracks.values()) if (t.fix) yield t; }

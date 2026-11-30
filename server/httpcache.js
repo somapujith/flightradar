@@ -1,4 +1,4 @@
-// Serialize-once / gzip-once response bodies.
+// Serialize-once / compress-once response bodies (gzip; brotli with HTTP_BROTLI=1).
 //
 // Route handlers may return a RawJson (already serialized JSON text, e.g. straight from a
 // disk cache or built from per-aircraft fragments); anything else is serialized once per
@@ -6,10 +6,19 @@
 // are not re-stringified and re-gzipped on every request.
 import zlib from "node:zlib";
 
+/**
+ * HTTP_BROTLI=1: brotli for clients that accept it (gzip otherwise). Off by default: on this app's JSON
+ * (flights snapshot, OSM layouts, diorama areas) quality 5 is only 1.5-6.5 % smaller than gzip-6 for
+ * about twice the CPU, and the live feed no longer goes over HTTP (see server/wire.js).
+ */
+export const brotliEnabled = /^(1|true|yes|on)$/i.test(process.env.HTTP_BROTLI || "");
+const BR_QUALITY = 5; // 11 is far too slow to do per response
+
 export class RawJson {
   constructor(json) {
     this.json = json;
     this._gz = null;
+    this._br = null;
   }
 
   /** gzip once (zlib threadpool); concurrent requests share the same promise */
@@ -19,6 +28,17 @@ export class RawJson {
       this._gz.catch(() => { this._gz = null; }); // don't remember failures
     }
     return this._gz;
+  }
+
+  /** brotli once (zlib threadpool); concurrent requests share the same promise */
+  brotli() {
+    if (!this._br) {
+      const P = zlib.constants;
+      const params = { [P.BROTLI_PARAM_QUALITY]: BR_QUALITY, [P.BROTLI_PARAM_MODE]: P.BROTLI_MODE_TEXT, [P.BROTLI_PARAM_SIZE_HINT]: Buffer.byteLength(this.json) };
+      this._br = new Promise((ok, fail) => zlib.brotliCompress(this.json, { params }, (e, b) => (e ? fail(e) : ok(b))));
+      this._br.catch(() => { this._br = null; }); // don't remember failures
+    }
+    return this._br;
   }
 }
 

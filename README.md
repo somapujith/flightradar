@@ -435,9 +435,38 @@ handful of requests per minute per IP (bursts get HTTP 429). The server therefor
 | `GET /api/metar/:icao` | Decoded METAR (aviationweather.gov, cached 5 min) |
 | `GET /api/weather/owm?lat=&lon=` | OpenWeatherMap current conditions (needs key) |
 | `GET /api/weather/tiles/:layer/:z/:x/:y.png` | OWM map tiles: `clouds_new`, `precipitation_new`, `wind_new`, `temp_new` |
-| `WS /ws` | One `snap` on connect, then `u` deltas every `BROADCAST_MS` and `status` every 5 s. Clients send `{type:"view", lat, lon, r}` |
+| `WS /ws` | JSON protocol: one `snap` on connect, then `u` deltas every `BROADCAST_MS` and `status` every 5 s. Clients send `{type:"view", lat, lon, r}` |
+| `WS /ws?v=2&z=1` | Compact binary protocol (what the browser uses), see below |
 
-Large JSON responses (layouts, areas) are gzipped.
+Large JSON responses (layouts, areas) are gzipped (`HTTP_BROTLI=1`: brotli for clients that accept it; only a few percent smaller on this JSON).
+
+#### Live feed wire format
+
+Render's proxy strips WebSocket compression (`permessage-deflate`), so the browser asks for a compact
+binary feed instead (`server/wire.js` encodes, `src/feed/wire.js` decodes; the format is described at the top
+of `server/wire.js`). Clients that don't ask for it (older cached bundles, test tools, `HISTORY_TEST_WS`)
+keep getting the JSON protocol, and the browser falls back to JSON by itself when a server answers in JSON.
+
+- **Snapshot**: one binary frame, columnar and sorted by ICAO hex, gzipped once and shared by clients that
+  connect within a second (`z=1`: the browser inflates it with `DecompressionStream`). ~320 KB instead of
+  ~1.9 MB of JSON for 12k aircraft.
+- **Updates**: every aircraft has a per-connection index. Metadata (callsign, type, registration, route,
+  squawk, category) is sent once, then only changed fields; repeated strings (types, airports, airlines)
+  go through a per-connection dictionary. Positions are bit-packed at the JSON's precision (1e-5 deg, 1 ft,
+  0.1 deg, 1 kt, 1 fpm, 10 ms), as deltas from the last position that client received (~10 B instead of
+  ~65 B). The source tag travels with the position; `fr24Id` is not sent (the browser never uses it).
+- **Pacing**: the view message also carries `cam: [lat, lon, heightKm]` (rounded to 0.2 deg), `keep: [ids]`
+  (selected / followed / drone / watched flights), `pts: [[lat, lon, km]]` ("near me" area, same coarse
+  grid), `bg` (replay) and `hid` (hidden tab: no lat / lon, so it is no fetch focus). A pending position goes
+  out once the client's copy is older than ~1 s per 20 km of distance from the camera, at most 60 s inside
+  the visible horizon (so nothing gets dimmed as stale that otherwise wouldn't) and 240 s behind it, in a
+  hidden tab or during replay. `keep` / `pts` aircraft always get every update. The browser extrapolates
+  in between as before.
+- **Status**: only `sources` (per-source state, without counters), sent when a source changes state or
+  once a minute.
+
+Measured on a production-like model (12k aircraft, FR24 sweep every ~48 s):
+JSON ~24 KB/s per tab; binary 2.7 KB/s at the globe view, 1.3 KB/s at an airport, 0.5 KB/s in a hidden tab.
 
 ## Data sources & licences
 

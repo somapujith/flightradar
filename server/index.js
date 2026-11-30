@@ -12,7 +12,8 @@ import { FR24Provider } from "./providers/fr24.js";
 import { CommunityAdsb } from "./providers/community.js";
 import { getLayoutJson } from "./osm.js";
 import { airlineLogo } from "./logos.js";
-import { RawJson, toRawJson } from "./httpcache.js";
+import { RawJson, toRawJson, brotliEnabled } from "./httpcache.js";
+import { Wire } from "./wire.js";
 import { clientConnected, clientDisconnected } from "./activity.js";
 import { attachHistory } from "./history.js";
 
@@ -218,8 +219,9 @@ const server = http.createServer(async (req, res) => {
         // gzip large JSON (airport layout / diorama area payloads are several MB). Serialized and
         // gzipped once per result object (cached results, layouts, the flights snapshot), not per request.
         const body = toRawJson(v);
-        if (body.json.length > 32768 && (req.headers["accept-encoding"] || "").includes("gzip")) {
-          return send(res, 200, await body.gzip(), "application/json", { "content-encoding": "gzip", vary: "accept-encoding" });
+        if (body.json.length > 32768) {
+          if (brotliEnabled && acceptsEnc(req, "br")) return send(res, 200, await body.brotli(), "application/json", { "content-encoding": "br", vary: "accept-encoding" });
+          if (acceptsEnc(req, "gzip")) return send(res, 200, await body.gzip(), "application/json", { "content-encoding": "gzip", vary: "accept-encoding" });
         }
         return send(res, 200, body.json);
       } catch (e) {
@@ -308,16 +310,30 @@ async function serveStatic(req, res, url) {
 }
 
 // ------------------------------------------------------------------ websocket
-// permessage-deflate level 3: ~same ratio as the default 6 on this JSON at about half the CPU
+// Two protocols on /ws:
+//  - JSON ({type:"snap"|"u"|"status"}): the default, for old cached bundles, test tools and
+//    server/history.js testIngest. One delta per tick, serialized once, sent to every JSON client.
+//  - compact binary (server/wire.js, src/feed/wire.js): clients that connect to /ws?v=2 (&z=1: the
+//    snapshot may be gzipped). Per-client frames paced by what the client looks at (view message).
+// permessage-deflate (level 3: ~same ratio as the default 6 on the JSON at about half the CPU) is
+// offered, but Render's proxy strips it: on the deployed site only the binary format saves bytes.
 const wss = new WebSocketServer({ server, path: "/ws", perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 } } });
-wss.on("connection", ws => {
+const wire = new Wire(store);
+wss.on("connection", (ws, req) => {
   ws.view = null;
   clients.add(ws);
   lastClientAt = Date.now();
   clientConnected();
-  // snapshot body is built from per-aircraft cached fragments and shared per store version
-  ws.send(`{"type":"snap","now":${Date.now()},${store.snapshotJson()}}`);
-  ws.send(statusJson());
+  let q;
+  try { q = new URL(req.url || "/", "http://x").searchParams; } catch { q = new URLSearchParams(); }
+  if (q.get("v") === "2") {
+    // snapshot (shared, gzipped once), then status; per-tick frames start once it is out
+    wire.add(ws, { z: q.get("z") === "1" }, cl => wire.sendStatus(statusPayload(), Date.now(), cl));
+  } else {
+    // snapshot body is built from per-aircraft cached fragments and shared per store version
+    ws.send(`{"type":"snap","now":${Date.now()},${store.snapshotJson()}}`);
+    ws.send(statusJson());
+  }
   let gone = false;
   const left = () => { if (gone) return; gone = true; clientDisconnected(); };
   ws.on("close", left);
@@ -325,35 +341,45 @@ wss.on("connection", ws => {
   ws.on("message", raw => {
     try {
       const msg = JSON.parse(raw);
-      if (msg.type === "view" && Number.isFinite(msg.lat) && Number.isFinite(msg.lon)) {
+      if (msg.type !== "view") return;
+      // a hidden tab (hid) only updates its pacing, it is no fetch focus (it used to send nothing)
+      if (!msg.hid && Number.isFinite(msg.lat) && Number.isFinite(msg.lon)) {
         ws.view = { lat: msg.lat, lon: msg.lon, r: Math.min(2000, Math.max(5, Number(msg.r) || 200)), at: Date.now() };
       }
+      ws.wire?.setView(msg);
     } catch { /* ignore */ }
   });
-  ws.on("close", () => { clients.delete(ws); lastClientAt = Date.now(); });
-  ws.on("error", () => { clients.delete(ws); lastClientAt = Date.now(); });
+  const drop = () => { clients.delete(ws); wire.remove(ws); lastClientAt = Date.now(); };
+  ws.on("close", drop);
+  ws.on("error", drop);
 });
 
 // stale-aircraft sweep on its own slow timer (not part of every broadcast tick)
 setInterval(() => store.prune(), 5000);
 
-// one delta per tick, serialized once, the same string sent to every client
+// JSON: one delta per tick, serialized once, the same string sent to every JSON client.
+// binary: one shared sync of the store, then a (small) frame per client with what it is due.
 let lastVersion = 0;
 setInterval(() => {
-  if (!clients.size) {
-    // nobody listening: don't build deltas (a new client starts from a fresh snapshot anyway)
+  const now = Date.now();
+  let json = 0;
+  for (const c of clients) if (!c.wire) json++;
+  if (!json) {
+    // no JSON listener: don't build deltas (a new client starts from a fresh snapshot anyway)
     lastVersion = store.version; store.removed.length = 0;
-    return;
+  } else {
+    const msg = store.deltaJson(lastVersion, now);
+    lastVersion = store.version;
+    if (msg) for (const c of clients) if (!c.wire && c.readyState === 1 && c.bufferedAmount < 8e6) c.send(msg);
   }
-  const msg = store.deltaJson(lastVersion, Date.now());
-  lastVersion = store.version;
-  if (!msg) return;
-  for (const c of clients) if (c.readyState === 1 && c.bufferedAmount < 8e6) c.send(msg);
+  wire.tick(now);
 }, config.broadcastMs);
 setInterval(() => {
   if (!clients.size) return;
-  const msg = statusJson();
-  for (const c of clients) if (c.readyState === 1) c.send(msg);
+  let msg = null;
+  for (const c of clients) if (!c.wire && c.readyState === 1) c.send(msg ??= statusJson());
+  // binary clients: trimmed status, only when a source changed state (or once a minute)
+  if (wire.clients.size) wire.sendStatus(statusPayload());
 }, 5000);
 
 server.listen(config.port, config.host, () => {
