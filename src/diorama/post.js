@@ -469,6 +469,14 @@ export class DioramaPost {
     this.maskDirty = true;
   }
 
+  /** no bundle shown: drop the 2048² mask canvas + texture (texture() makes a blank one on demand) */
+  releaseMask() {
+    this.maskTex?.destroy();
+    this.maskTex = null;
+    this.maskCanvas = blankMask();
+    this.maskDirty = true;
+  }
+
   /** (re)creates the water mask texture on demand — called from the uniform function while drawing */
   texture() {
     if (this.maskDirty || !this.maskTex) {

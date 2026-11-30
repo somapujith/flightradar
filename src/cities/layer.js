@@ -37,6 +37,10 @@ const TIERS = [
   { maxH: 10000, range: 11000, tiles: 90, mb: 520, workers: 2, minPx: 1.05, shadows: true, fog: true, cast: 2000 },
 ];
 
+/** phones: a smaller GPU budget for tiles kept beyond the wanted set (eviction only ever drops
+ *  unwanted, faded-out tiles, so what is on screen is unchanged) */
+const tierCfg = t => (quality.device === "phone" ? { ...TIERS[t], mb: Math.round(TIERS[t].mb * 0.6) } : TIERS[t]);
+
 const sC3 = new Cesium.Cartesian3();
 const sSphere = new Cesium.BoundingSphere();
 
@@ -62,7 +66,7 @@ export class CityLayer {
     this.globalFade = 0;
     this.globalTarget = 0;
     this.tier = quality.tier;
-    this.cfg = TIERS[this.tier];
+    this.cfg = tierCfg(this.tier);
     this.ground = new Ground(this.viewer, this.ctx);
     this.groundVersion = this.ground.version;
     this.zones = new Zones(radar);
@@ -111,7 +115,7 @@ export class CityLayer {
 
   setTier(t) {
     this.tier = t;
-    this.cfg = TIERS[t];
+    this.cfg = tierCfg(t);
     // shadow flags / LOD / range follow on the next frames; extra workers simply stay idle
   }
 

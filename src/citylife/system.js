@@ -8,9 +8,12 @@ import { RoadTraffic, trafficProfile } from "./traffic.js";
 import { Trains } from "./trains.js";
 import { BoxMesh } from "./mesh.js";
 import { glowTexture } from "../render/textures.js";
+import { streamKeeper } from "../airport/bbStream.js";
+import { dropStaleCommands } from "../airport/staleCommands.js";
 
 const { Cartesian3, Matrix4, Color, NearFarScalar } = Cesium;
 const D2R = Math.PI / 180;
+const RELEASE_H = 150000; // camera height (m) above which an inactive world is released
 
 export const CFG = {
   halfKm: 6, activeDist: 25000, activeCamH: 25000, maxVehicles: 800, boxCap: 6144,
@@ -73,9 +76,9 @@ export class CityLife {
     const now = performance.now();
     const dt = this.last ? Math.min(1.2, (now - this.last) / 1000) : 0;
     this.last = now;
-    if (!this.enabled) return;
-    const ap = this.focusAirport();
     const cam = this.scene.camera.positionCartographic;
+    if (!this.enabled) { this.releaseFar(now, cam); return; } // the dock turns city life off when leaving
+    const ap = this.focusAirport();
     let active = false;
     if (ap && cam.height < CFG.activeCamH) {
       const dy = (cam.latitude / D2R - ap.lat) * 111320, dx = (cam.longitude / D2R - ap.lon) * 111320 * Math.cos(ap.lat * D2R);
@@ -86,10 +89,25 @@ export class CityLife {
     const on = active && w && w.icao === ap?.icao;
     this.stats.active = !!on;
     if (w) { w.mesh.show = !!on; w.lights.show = !!on && w.lightsOn; }
-    if (!on) return;
+    if (!on) { this.releaseFar(now, cam); return; }
+    this.farSince = 0;
+    // every frame the glows are drawn (update() itself may skip frames): steady buffer usage
+    if (w.lightsOn) w.keep?.();
     const t0 = performance.now();
     this.update(w, dt);
     this.stats.ms = this.stats.ms * 0.9 + (performance.now() - t0) * 0.1;
+  }
+
+  /** camera gone to the globe view: release the inactive world (road graph, vehicles, ~10-20 MB at
+   *  a hub) after 10 s up there; coming back rebuilds it from the server's cached area */
+  releaseFar(now, cam) {
+    const w = this.world;
+    if (!w || !(cam.height > RELEASE_H)) { this.farSince = 0; return; }
+    if (!this.farSince) { this.farSince = now; return; }
+    if (now - this.farSince < 10000) return;
+    this.dispose(w);
+    this.world = null;
+    this.farSince = 0;
   }
 
   // ---------------------------------------------------------------- loading
@@ -155,6 +173,8 @@ export class CityLife {
     const w = {
       icao: ap.icao, ap, frame, roads, rails, traffic, trains, mesh, lights, bbs, used: 0, lightsOn: false,
       guide: trains.guideway(), hourAt: 0,
+      // after the slots (slot indices stay 2*vehicle / trains after them)
+      keep: streamKeeper(lights, this.glow, frame.origin),
     };
     traffic.setTargetFraction(trafficProfile(this.localHour(ap)));
     traffic.fill();
@@ -192,6 +212,7 @@ export class CityLife {
   dispose(w) {
     this.root.remove(w.mesh);
     this.root.remove(w.lights);
+    dropStaleCommands(this.scene);
   }
 
   clockSeconds() {

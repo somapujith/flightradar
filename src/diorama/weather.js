@@ -564,6 +564,14 @@ export class DioramaWeather {
   }
 
   // ---------------------------------------------------------------- airport geometry
+  /** bundle b was disposed by the diorama: drop its prepared area (MBs of map data) but keep the
+   *  airport identity, so showing the same airport again keeps the weather clusters (see setBundle) */
+  forget(b) {
+    if (this.b !== b) return;
+    this.b = { ap: b.ap };
+    this.area = null;
+  }
+
   /** the diorama now shows bundle b: airfield keep-clear area, runways, night light map */
   setBundle(b) {
     if (this.b === b && this.area === b?.area) return;

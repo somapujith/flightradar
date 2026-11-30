@@ -10,8 +10,17 @@ import { airportDot } from "../render/textures.js";
 export class LayoutStore {
   constructor() { this.map = new Map(); this.listeners = new Set(); }
   get(icao) { return this.map.get(icao) || null; }
-  set(icao, lay) { this.map.set(icao, lay); for (const fn of this.listeners) fn(icao, lay); }
+  set(icao, lay) { this.map.delete(icao); this.map.set(icao, lay); for (const fn of this.listeners) fn(icao, lay); }
   on(fn) { this.listeners.add(fn); }
+  /** keep at most max layouts (oldest first out), never one for which keep(icao) holds: a long
+   *  session visits many airports and loads the layouts of up to 7 around each; a dropped one is
+   *  simply refetched (the server caches OSM layouts) when its airport streams in again */
+  trim(max, keep) {
+    for (const icao of this.map.keys()) {
+      if (this.map.size <= max) break;
+      if (!keep(icao)) this.map.delete(icao);
+    }
+  }
 }
 
 export class AirportManager {
@@ -29,29 +38,55 @@ export class AirportManager {
     this.buildMarkers();
   }
 
+  /** Airport dots + labels. Large airports (visible up to 3,200 km) are always there; medium / small
+   *  ones (visible below 600 / 150 km) only exist while the camera is within reach (updateMarkers):
+   *  ~3,700 of ~4,800 labels (one billboard per glyph) need not sit in memory at the globe view. */
   buildMarkers() {
     const P = this.viewer.scene.primitives;
     this.dots = P.add(new Cesium.BillboardCollection());
     this.labels = P.add(new Cesium.LabelCollection());
-    const img = airportDot();
-    for (const ap of this.airports.list) {
-      if (!ap.runways.length) continue;
-      const far = ap.size === 3 ? 3.2e6 : ap.size === 2 ? 6e5 : 1.5e5;
-      const pos = Cesium.Cartesian3.fromDegrees(ap.lon, ap.lat, 30);
-      const id = { type: "airport", icao: ap.icao };
-      this.dots.add({
-        position: pos, image: img, scale: ap.size === 3 ? 0.55 : 0.42, id,
-        color: ap.size === 3 ? Cesium.Color.fromCssColorString("#ffd166") : Cesium.Color.fromCssColorString("#b8c4d6"),
-        distanceDisplayCondition: new Cesium.DistanceDisplayCondition(9000, far), disableDepthTestDistance: 0,
-        scaleByDistance: new Cesium.NearFarScalar(5e4, 1.2, 4e6, 0.6),
-      });
-      this.labels.add({
-        position: pos, text: ap.iata || ap.icao, id, font: `${ap.size === 3 ? 700 : 600} ${ap.size === 3 ? 13 : 11.5}px "IBM Plex Sans", system-ui, sans-serif`,
-        fillColor: ap.size === 3 ? Cesium.Color.fromCssColorString("#ffe3a3") : Cesium.Color.fromCssColorString("#d6deea"),
-        outlineColor: Cesium.Color.fromBytes(5, 8, 14, 230), outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-        pixelOffset: new Cesium.Cartesian2(0, -12), verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
-        distanceDisplayCondition: new Cesium.DistanceDisplayCondition(9000, far * 0.8), disableDepthTestDistance: 0,
-      });
+    this.dotImg = airportDot();
+    this.lazyMarks = new Map(); // icao -> {ap, dot, label}
+    for (const ap of this.airports.list) if (ap.runways.length && ap.size >= 3) this.addMarker(ap);
+  }
+
+  addMarker(ap) {
+    const far = markerFar(ap);
+    const pos = Cesium.Cartesian3.fromDegrees(ap.lon, ap.lat, 30);
+    const id = { type: "airport", icao: ap.icao };
+    const big = ap.size === 3;
+    const dot = this.dots.add({
+      position: pos, image: this.dotImg, scale: big ? 0.55 : 0.42, id,
+      color: big ? DOT_BIG : DOT_SMALL,
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(9000, far), disableDepthTestDistance: 0,
+      scaleByDistance: new Cesium.NearFarScalar(5e4, 1.2, 4e6, 0.6),
+    });
+    const label = this.labels.add({
+      position: pos, text: ap.iata || ap.icao, id, font: `${big ? 700 : 600} ${big ? 13 : 11.5}px "IBM Plex Sans", system-ui, sans-serif`,
+      fillColor: big ? LABEL_BIG : LABEL_SMALL,
+      outlineColor: LABEL_OUTLINE, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      pixelOffset: new Cesium.Cartesian2(0, -12), verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(9000, far * 0.8), disableDepthTestDistance: 0,
+    });
+    return { ap, dot, label };
+  }
+
+  /** medium / small airport markers: created within 1.5x their display distance of the camera,
+   *  removed beyond 2x (hysteresis), so every marker that can be on screen exists */
+  updateMarkers(f) {
+    const H = f.camH, lazy = this.lazyMarks;
+    const reach = ap => Math.hypot(dist(f.camLat, f.camLon, ap.lat, ap.lon), H) / markerFar(ap);
+    if (H < MARKER_FAR2 * 1.5) {
+      for (const { ap } of this.airports.nearby(f.camLat, f.camLon, MARKER_FAR2 * 1.5, 1)) {
+        if (ap.size >= 3 || !ap.runways.length || lazy.has(ap.icao) || reach(ap) > 1.5) continue;
+        lazy.set(ap.icao, this.addMarker(ap));
+      }
+    }
+    for (const [icao, m] of lazy) {
+      if (reach(m.ap) <= 2) continue;
+      this.dots.remove(m.dot);
+      this.labels.remove(m.label);
+      lazy.delete(icao);
     }
   }
 
@@ -67,7 +102,10 @@ export class AirportManager {
     if (now - this.lastScan > 400) { this.lastScan = now; this.scan(now); }
     updateSurface(now, night); // wetness / puddles / snow / sky colours for every scene's surfaces
     const cam = this.viewer.scene.camera;
-    for (const sc of this.scenes.values()) sc.scene.update(now, cam, night);
+    for (const sc of this.scenes.values()) {
+      sc.scene.keepNear = sc.ap === this.focus; // the focused airport keeps its near-detail data warm
+      sc.scene.update(now, cam, night);
+    }
   }
 
   /**
@@ -88,6 +126,7 @@ export class AirportManager {
   scan(now) {
     const f = this.focusPointNow();
     this.focusPoint = f;
+    this.updateMarkers(f);
     const transit = this.inTransit(now, f);
     this.transit = transit;
     const H = f.camH;
@@ -125,6 +164,9 @@ export class AirportManager {
     for (const [icao, sc] of this.scenes) {
       if (!wanted.has(icao) && now - sc.lastWanted > 15000) { sc.scene.destroy(); this.scenes.delete(icao); }
     }
+    const live = icao => this.scenes.has(icao) || this.focus?.icao === icao;
+    this.layoutStore.trim?.(LAYOUTS_KEPT, live);
+    if (this.synthetic.size > 64) for (const icao of this.synthetic.keys()) { if (this.synthetic.size <= 48) break; if (!live(icao)) this.synthetic.delete(icao); }
     // focused airport (drives the airport panel, METAR and simulated ground ops)
     if (transit) return; // keep the current focus until the camera settles
     let focus = null;
@@ -168,6 +210,7 @@ export class AirportManager {
       clearTimeout(timer);
       if (lay.synthetic) throw new Error("no OSM detail");
       this.layoutStore.set(ap.icao, lay);
+      this.requested.delete(ap.icao); // stored: a later scene uses it; if trimmed away it is fetched again
       this.synthetic.delete(ap.icao);
       current()?.setLayout(lay);
       this.hooks.onLayout?.(ap, lay, true);
@@ -188,7 +231,13 @@ export class AirportManager {
 }
 
 const now = () => Date.now();
-const MAX_NEW_PER_SCAN = 2; // AirportScene construction (runways + lights) per 400 ms scan
+const MARKER_FAR2 = 6e5; // display distance of medium airports' dots (labels: 80 %)
+const markerFar = ap => (ap.size === 3 ? 3.2e6 : ap.size === 2 ? MARKER_FAR2 : 1.5e5);
+const DOT_BIG = Cesium.Color.fromCssColorString("#ffd166"), DOT_SMALL = Cesium.Color.fromCssColorString("#b8c4d6");
+const LABEL_BIG = Cesium.Color.fromCssColorString("#ffe3a3"), LABEL_SMALL = Cesium.Color.fromCssColorString("#d6deea");
+const LABEL_OUTLINE = Cesium.Color.fromBytes(5, 8, 14, 230);
+const MAX_NEW_PER_SCAN = 2;
+const LAYOUTS_KEPT = 8; // OSM airport layouts kept (beyond the streamed-in scenes) // AirportScene construction (runways + lights) per 400 ms scan
 function runwayBBox(ap) {
   let s = ap.lat, n = ap.lat, w = ap.lon, e = ap.lon;
   for (const r of ap.runways) for (const end of r.ends) {

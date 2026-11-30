@@ -4,10 +4,12 @@
 import { R2D, dist } from "../core/geo.js";
 import { areaFrame } from "../diorama/areaData.js";
 import { ShoreRenderer } from "./renderer.js";
+import { dropStaleCommands } from "../airport/staleCommands.js";
 
 const NEAR_H = 8000;      // normal mode: camera height limit (m)
 const NEAR_D = 12000;     // normal mode: horizontal distance to the airport (m)
 const LAYOUT_WAIT = 7000; // ms to wait for the OSM layout before placing (pavement exclusion)
+const RELEASE_H = 150000; // camera height (m) above which the hidden renderer is released
 
 export class TerrainFX {
   constructor(radar) {
@@ -71,6 +73,8 @@ export class TerrainFX {
       visible = !!ap;
     }
     if (this.cur?.renderer) this.cur.renderer.show = visible && this.cur.icao === ap?.icao;
+    // camera gone to the globe view: free the hidden renderer's GPU buffers (placed again on return)
+    if (!ap && this.cur && h > RELEASE_H) this.drop();
     if (!ap) { this.want = null; return; }
     if (this.cur?.icao === ap.icao) {
       // the real OSM layout arrived after placing: redo once so nothing sits on a taxiway
@@ -131,6 +135,7 @@ export class TerrainFX {
     if (!this.cur) return;
     try { this.viewer.scene.primitives.remove(this.cur.renderer); } catch { /* gone */ }
     this.cur = null;
+    dropStaleCommands(this.viewer.scene);
   }
 
   get info() {

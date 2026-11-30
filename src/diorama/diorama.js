@@ -9,7 +9,10 @@ import { DioramaBuildings } from "./buildings.js";
 import { DioramaPost } from "./post.js";
 import { AirportRecolor } from "./recolor.js";
 import { AIRPORT_PALETTE } from "../airport/palette.js";
+import { dropStaleCommands } from "../airport/staleCommands.js";
 
+const CACHE_N = 2; // prepared diorama bundles kept (current + previous airport)
+const RELEASE_H = 150000; // camera height (m) above which the diorama off drops its cached bundles
 const AIR_FOG = 0.15; // fog "optical depth" at the camera height while the diorama is on (see clearAir)
 const FOV = 34; // narrow lens = miniature look
 const PITCH = -57;
@@ -202,13 +205,16 @@ export class Diorama {
     // placeholder map right away (base land + airfield grass), real OSM area when it arrives
     this.setArea(b, prepareArea(null, ap, center, half));
     this.cache.set(ap.icao, b);
-    while (this.cache.size > 4) {
+    // the current airport + the previous one stay warm (prepared area + paint-worker copy); older
+    // ones are rebuilt from the server's cached area on a revisit
+    while (this.cache.size > CACHE_N) {
       const [k, old] = this.cache.entries().next().value;
       if (old === this.cur) break;
       this.disposeBundle(old);
       this.cache.delete(k);
     }
     fetchArea(ap.icao, areaBox(center.lat, center.lon, half)).then(raw => {
+      if (this.cache.get(ap.icao) !== b) return; // evicted meanwhile: never re-register it with the worker
       if (!raw) { b.status = "nodata"; this.ui.plateStatus(b, this.on && this.cur === b); return; }
       const t = performance.now();
       this.setArea(b, prepareArea(raw, ap, center, half));
@@ -219,22 +225,34 @@ export class Diorama {
     return b;
   }
 
-  /** hands a prepared area to the paint worker and builds its water mask there */
+  /** installs a prepared area; the paint worker gets a copy (Path2D caches, ~10 MB at a hub) only
+   *  while the bundle is shown (see attach / teardownCurrent) */
   setArea(b, area) {
     if (b.areaId) dropArea(b.areaId);
     b.area = area;
-    b.areaId = registerArea(area);
+    b.areaId = 0;
     b.mask = null;
-    if (!area.water.length && !area.lines.length) return;
+    if (this.cur === b) { b.areaId = registerArea(area); this.ensureMask(b); }
+  }
+
+  /** the blurred water mask (a 2048² canvas, ~16 MB): painted by the worker for the shown bundle
+   *  only; a cached bundle drops it when it is torn down and repaints it when it is shown again */
+  ensureMask(b) {
+    const area = b.area;
+    if (b.mask || !b.areaId || (!area.water.length && !area.lines.length)) return;
     const id = b.areaId;
+    if (b.maskReq === id) return;
+    b.maskReq = id;
     waterMaskCanvas(id).then(c => {
-      if (b.areaId !== id) return;
+      if (b.maskReq === id) b.maskReq = 0;
+      if (b.areaId !== id || (this.cur !== b && b.maskDropped)) return;
       b.mask = c;
       if (this.cur === b && this.post) this.post.setMask(c, b.half);
-    }).catch(e => console.warn("[diorama] water mask", e.message));
+    }).catch(e => { if (b.maskReq === id) b.maskReq = 0; console.warn("[diorama] water mask", e.message); });
   }
 
   attach(b) {
+    if (!b.areaId) b.areaId = registerArea(b.area);
     const layers = this.viewer.imageryLayers;
     const sun = this.shadowDir(b);
     const day = new Cesium.ImageryLayer(new DioramaImagery(b.area, b.areaId, { style: "day", shadow: sun }), {});
@@ -243,6 +261,8 @@ export class Diorama {
     layers.add(day);
     layers.add(night);
     b.layers = [day, night];
+    b.maskDropped = false;
+    this.ensureMask(b);
     if (this.post) this.post.setMask(b.mask, b.half);
     const t = performance.now();
     if (b.area.hasData && b.area.buildings.length) this.buildBuildings(b);
@@ -264,8 +284,23 @@ export class Diorama {
     if (b.buildings) { b.buildings.destroy(); b.buildings = null; }
   }
 
-  teardownCurrent() { if (this.cur) this.detach(this.cur); this.cur = null; }
-  disposeBundle(b) { this.detach(b); if (b.areaId) dropArea(b.areaId); b.areaId = 0; }
+  teardownCurrent() {
+    const b = this.cur;
+    if (b) {
+      this.detach(b);
+      b.mask = null; b.maskDropped = true;
+      if (b.areaId) { dropArea(b.areaId); b.areaId = 0; } // re-registered when shown again
+    }
+    this.cur = null;
+    this.post?.releaseMask?.();
+    dropStaleCommands(this.viewer.scene);
+  }
+  disposeBundle(b) {
+    this.detach(b);
+    if (b.areaId) dropArea(b.areaId);
+    this.post?.wx?.forget?.(b); // the miniature weather keeps the last shown bundle's area
+    b.areaId = 0; b.area = null; b.mask = null;
+  }
 
   /** shadow direction for painted building shadows: real sun azimuth by day, soft NW light at night */
   shadowDir(b) {
@@ -373,6 +408,16 @@ export class Diorama {
         this.teardownCurrent(); // free the painted layers / buildings while off (bundle data stays cached)
         this.clearAir(false);
         this.ap = null;
+      }
+      // camera gone to the globe view: the cached bundles of the last airports are not coming back
+      // soon, release them (a revisit prepares the area again from the server's cached copy)
+      if (this.cache.size && now - (this.lastIdle || 0) > 2000) {
+        this.lastIdle = now;
+        if ((cam.positionCartographic?.height ?? 0) > RELEASE_H) {
+          for (const old of this.cache.values()) if (old !== this.cur) this.disposeBundle(old);
+          this.cache.clear();
+          if (this.cur) this.cache.set(this.cur.ap.icao, this.cur);
+        }
       }
       return;
     }

@@ -12,6 +12,8 @@ import { CarParks, SpatialIndex, treesJob } from "./ground.js";
 import { apronInstance, apronPrimitiveFrom, standMarkings } from "./apron.js";
 import { ilsFurniture, approachPoles, windsock, windsockSpots } from "./furniture.js";
 import { SurfaceFx, SURF, K as SK, detailUniforms } from "./surfaceFx.js";
+import { dropStaleCommands } from "./staleCommands.js";
+import { streamKeeper } from "./bbStream.js";
 
 const { Cartesian3, Color, GeometryInstance, ColorGeometryInstanceAttribute, NearFarScalar } = Cesium;
 const GRAN = 4e-5;
@@ -124,6 +126,9 @@ export class AirportScene {
     this.vis = -1;
     this.glow = glowTexture();
     this.flare = flareTexture();
+    // light animation changes colour / scale every frame and show now and then: keep that set steady
+    // so the collection does not re-create its vertex arrays on every show toggle (see bbStream.js)
+    this.keepBB = streamKeeper(this.lightsBB, this.glow, this.cart(0, 0, H.light), ["show", "color", "scale"]);
     this.layout = null;
     this.job = null;
     this.fxJob = null;
@@ -141,12 +146,22 @@ export class AirportScene {
 
   destroy() {
     SCENES.delete(this);
-    this.job = this.rwJob = null;
+    this.job = this.rwJob = this.fxJob = null;
     this.near = [];
     this.fx.destroy();
     const P = this.viewer.scene.primitives;
     if (this.oldRoot) { P.remove(this.oldRoot); this.oldRoot = null; }
     P.remove(this.root);
+    // Cesium's per-pass command lists keep the last frames' DrawCommands (-> primitive -> appearance
+    // uniforms -> SurfaceFx -> this scene) until they are overwritten, so a destroyed scene stays
+    // reachable for a while: drop everything heavy it references (near-detail chunk data, layout,
+    // light / billboard records) so that only this small shell lingers
+    this.nearMesh = this.nearRoot = this.layoutRoot = this.root = this.lightsBB = this.keepBB = null;
+    this.layout = this.detail = this.poolMat = this.wsPrim = this.hidden = null;
+    this.lights = []; this.bidi = []; this.faced = []; this.flashers = []; this.papis = [];
+    this.wigwags = []; this.beacons = []; this.obstruction = []; this.materials = [];
+    this.alsPts = []; this.holds = null; this.wsSpots = null; this.signList = null;
+    dropStaleCommands(this.viewer.scene);
   }
 
   /** rebuild all geometry + lights (e.g. after a palette change), keeping the current layout. The old
@@ -473,7 +488,7 @@ export class AirportScene {
     this.materials = [];
     this.poolMat = null;
     this.wsPrim = null;
-    this.near = []; this.nearRoot = null; this.nearMesh = null;
+    this.near = []; this.nearRoot = null; this.nearMesh = null; this.nearDropped = null; this.farSince = 0;
     this.fxJob = null;
     this.layout = layout;
     this.vis = -1;
@@ -708,7 +723,10 @@ export class AirportScene {
   *detailJob(layout, R, tw, onRunway) {
     const stats = this.detailStats;
     const P = detailPalette(C);
-    const cart = (x, y, h) => this.cart(x, y, h);
+    // the near mesh outlives this job (lazy per-tile primitives): its cart() must not be a closure
+    // of this generator, or it keeps the job's whole scope (spatial indexes, ground instances, the
+    // layout job's marks...) alive as long as the scene
+    const cart = this.cartFn ||= sceneCart(this);
     const M = new Mesh(cart), N = new Mesh(cart), K = new Mesh(cart);
     this.jobPhase = "index";
     // spatial indexes
@@ -871,12 +889,42 @@ export class AirportScene {
     return wanted;
   }
 
+  /** Near-detail chunk data is the scene's biggest CPU-side allocation (~1.3 MB per tile, tens of MB
+   *  at a hub). A scene that is not the focused airport and whose near tiles are all disposed (camera
+   *  far away) drops it; coming back within reach rebuilds the scene (old geometry stays on screen
+   *  until the rebuild swaps in, see rebuild), so the detail returns exactly as before. */
+  dropNear(now, cx, cy, camH) {
+    if (this.keepNear || !this.near.length || this.oldRoot || this.hidden) { this.farSince = 0; return; }
+    if (now - (this.nearCheck || 0) < 1000) return;
+    this.nearCheck = now;
+    const far = frameBudget.farKm * 1000 * 1.5;
+    for (const e of this.near) if (e.prim || Math.hypot(e.x - cx, e.y - cy, camH) < far) { this.farSince = 0; return; }
+    if (!this.farSince) { this.farSince = now; return; }
+    if (now - this.farSince < 8000) return;
+    const pts = new Float64Array(this.near.length * 2);
+    this.near.forEach((e, i) => { pts[i * 2] = e.x; pts[i * 2 + 1] = e.y; });
+    this.nearDropped = pts;
+    this.near = [];
+    this.nearMesh = null;
+    this.farSince = 0;
+    if (this.detailStats) this.detailStats.nearDropped = (this.detailStats.nearDropped || 0) + 1;
+  }
+
+  restoreNear(cx, cy, camH) {
+    const pts = this.nearDropped, R = frameBudget.nearKm * 1000 * 1.3;
+    let d = Infinity;
+    for (let i = 0; i < pts.length; i += 2) d = Math.min(d, Math.hypot(pts[i] - cx, pts[i + 1] - cy, camH));
+    if (d > R && !(this.keepNear && d < R * 3)) return;
+    this.nearDropped = null;
+    if (this.layout) this.rebuild();
+  }
+
   /** windsocks (own small primitive: rebuilt when the reported wind changes) */
   buildWindsocks(parent = this.layoutRoot) {
     if (!parent || !this.wsSpots?.length) return;
     const wind = globalThis.__radar?.ctx?.sim?.ops?.peek?.(this.ap.icao)?.wind;
     this.wsWind = { dir: Number.isFinite(wind?.dir) ? wind.dir : 240, spd: Number.isFinite(wind?.spd) ? wind.spd : 8 };
-    const W = new Mesh((x, y, h) => this.cart(x, y, h));
+    const W = new Mesh(this.cartFn ||= sceneCart(this));
     for (const [x, y] of this.wsSpots.slice(0, 24)) windsock(W, x, y, this.wsWind.dir, this.wsWind.spd);
     if (!this.detail) this.detail = detailAppearance(C.glass, detailUniforms(this.fx));
     const groups = W.instances([0, 6000]);
@@ -1067,6 +1115,7 @@ export class AirportScene {
   // --------------------------------------------------------------- animation
   update(now, camera, night) {
     beginFrame(now);
+    this.keepBB?.();
     const camCarto = camera.positionCartographic;
     const [cx, cy] = toLocal(this.ap.lat, this.ap.lon, camCarto.latitude / D2R, camCarto.longitude / D2R);
     const camH = camCarto.height;
@@ -1076,7 +1125,9 @@ export class AirportScene {
     if (this.job) { if (work) this.stepJob(now); }
     else {
       this.checkWind(now);
+      if (this.nearDropped) this.restoreNear(cx, cy, camH);
       pending = this.updateNear(cx, cy, camH, work);
+      if (!pending && !this.nearDropped) this.dropNear(now, cx, cy, camH);
       if (!pending && this.fxJob && work) this.stepFx(now);
     }
     if (FRAME.owner === this) FRAME.ownerRan = true;
@@ -1195,6 +1246,9 @@ export class AirportScene {
 AirportScene.frameBudget = frameBudget;
 
 const tmp = new Color();
+/** sc.cart as a closure over nothing but the scene (see detailJob) */
+function sceneCart(sc) { return (x, y, h) => sc.cart(x, y, h); }
+
 /** every (guarded) primitive below col has finished loading */
 function allReady(col) {
   for (let i = 0; i < col.length; i++) {

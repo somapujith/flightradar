@@ -27,6 +27,7 @@ const TIERS = [
   { sse: 1.6, maxLevel: 14, zCap: 13, tiles: 600, src: 160, grids: 1200 },
   { sse: 1.5, maxLevel: 15, zCap: 14, tiles: 800, src: 240, grids: 1600 },
 ];
+const PHONE_CACHE = 0.6; // phones: globe tile / decoded source tile caches (see applyTier)
 const RELIEF_K = 1.0; // overall relief-shading strength (the shader scales it by sun height)
 const CAM_CLEARANCE = 2.0; // m: programmatic cameras are never left below the terrain surface
 
@@ -66,7 +67,11 @@ class TerrainSystem {
   }
 
   applyTier(t) {
-    const c = TIERS[Math.max(0, Math.min(3, t))];
+    let c = TIERS[Math.max(0, Math.min(3, t))];
+    // phones (iOS Safari kills tabs early): smaller caches of tiles that are NOT on screen. Rendered
+    // globe tiles are never evicted (Cesium only frees beyond-the-cache, unneeded tiles), so the view
+    // is identical; moving back to an area just reloads more of it
+    if (quality.device === "phone") c = { ...c, tiles: Math.round(c.tiles * PHONE_CACHE), src: Math.round(c.src * PHONE_CACHE), grids: Math.round(c.grids * 0.75) };
     this.tier = c;
     const g = this.globe, p = this.provider;
     g.maximumScreenSpaceError = c.sse;

@@ -5,7 +5,10 @@ import { D2R, R_EARTH, clamp } from "../core/geo.js";
 import { PAL } from "./palette.js";
 import { CameraController } from "../core/camera.js";
 
-const memo = new Map(); // icao -> Promise<area|null>
+// icao -> Promise<area|null> while the request is in flight (concurrent callers share it). The raw
+// payload (several MB of JSON, tens of MB as JS objects at a big hub) is not kept once it resolved:
+// the diorama keeps the prepared area of its recent airports, the server caches the raw area.
+const memo = new Map();
 const failed = new Map();
 
 /** the diorama's area frame for an airport (shared with terrainfx so both ask the server for the same box) */
@@ -21,7 +24,7 @@ export function areaBox(lat, lon, half) {
   return [lat - dLat, lon - dLon, lat + dLat, lon + dLon].map(v => +v.toFixed(5));
 }
 
-/** Fetches (once per airport per session) the raw area JSON; resolves null when unavailable. */
+/** Fetches the raw area JSON (one request per airport at a time); resolves null when unavailable. */
 export function fetchArea(icao, box) {
   if (memo.has(icao)) return memo.get(icao);
   if (Date.now() - (failed.get(icao) || 0) < 60000) return Promise.resolve(null);
@@ -40,6 +43,7 @@ export function fetchArea(icao, box) {
     }
   })();
   memo.set(icao, p);
+  p.then(() => { if (memo.get(icao) === p) memo.delete(icao); });
   return p;
 }
 

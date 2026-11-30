@@ -19,6 +19,7 @@ export const TYPES = {
   post: { mesh: boxMesh, disp: 0, size: 1.1, lo: 700, hi: 2600, ao: 1 },
 };
 const MESH_LOD = { size: 1.8, lo: 800, hi: 2800 };
+const TYPE_LIST = Object.entries(TYPES); // per-frame LOD loop: no entries() arrays per frame
 
 const VS = `
 in vec3 position;
@@ -217,13 +218,16 @@ export class ShoreRenderer {
   update(frameState) {
     if (!this.show || this.failed || this._destroyed || !frameState.passes.render) return;
     try {
-      if (!this.built) this.build(frameState.context);
+      if (!this.built) {
+        try { this.build(frameState.context); }
+        finally { this.data = null; } // uploaded: the instance / mesh arrays (MBs) now live on the GPU only
+      }
       const cam = frameState.camera;
       Cesium.Matrix4.multiplyByPoint(this.inv, cam.positionWC, this.camL);
       // LOD: hide each type once it shrinks below ~0.9 px (depends on the lens: diorama = 34°)
       const fovy = cam.frustum?.fovy || 1.0;
       const pxPerRad = (frameState.context.drawingBufferHeight || 900) / fovy;
-      for (const [name, T] of Object.entries(TYPES)) if (this.lod[name]) this.lod[name].maxDist = Cesium.Math.clamp((T.size * pxPerRad) / 0.9, T.lo, T.hi);
+      for (const [name, T] of TYPE_LIST) if (this.lod[name]) this.lod[name].maxDist = Cesium.Math.clamp((T.size * pxPerRad) / 0.9, T.lo, T.hi);
       if (this.lod.mesh) this.lod.mesh.maxDist = Cesium.Math.clamp((MESH_LOD.size * pxPerRad) / 0.9, MESH_LOD.lo, MESH_LOD.hi);
       const cx = this.camL.x, cy = this.camL.y, cz = this.camL.z;
       let n = 0;

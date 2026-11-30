@@ -56,9 +56,22 @@ export function segAt(e, u) {
   return lo;
 }
 
-function makePoly(ptsLL, frame) {
+/** bump allocator of Float64Array views into shared 512 KB blocks: a graph has tens of thousands of
+ *  short polylines, and a separate ArrayBuffer for each (two per edge) cost more than the data */
+function f64Pool(block = 65536) {
+  let buf = null, off = 0;
+  return n => {
+    if (n > block >> 2) return new Float64Array(n);
+    if (!buf || off + n > buf.length) { buf = new Float64Array(block); off = 0; }
+    const a = buf.subarray(off, off + n);
+    off += n;
+    return a;
+  };
+}
+
+function makePoly(ptsLL, frame, alloc) {
   const n = ptsLL.length;
-  const pts = new Float64Array(n * 3), cum = new Float64Array(n);
+  const pts = alloc(n * 3), cum = alloc(n);
   for (let i = 0; i < n; i++) frame.toLocal(ptsLL[i][0], ptsLL[i][1], 0, pts, i * 3);
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2]);
   return { pts, cum, len: cum[n - 1] };
@@ -248,12 +261,13 @@ export function buildRoads(roads, frame, bbox) {
     ways.push({ ...r, base, link: /_link$/.test(r.cls || ""), ow: asOneway(r.oneway) || (r.junction === "roundabout" ? 1 : 0) });
   }
   const { nodes, segs } = splitWays(ways, frame);
+  const alloc = f64Pool();
   const ext = extentOf(nodes);
   const edges = [];
   for (const s of segs) {
     if (!s.a || !s.b || s.ll.length < 2) continue;
     const w = s.way;
-    const poly = makePoly(s.ll, frame);
+    const poly = makePoly(s.ll, frame, alloc);
     if (poly.len < 0.5) continue;
     const base = w.base;
     let lanesTot = Number.isFinite(+w.lanes) && +w.lanes > 0 ? Math.min(8, +w.lanes) : 0;
@@ -294,10 +308,13 @@ export function buildRoads(roads, frame, bbox) {
     hOut[e.id * 2 + 1] = h1 + Math.PI; hIn[e.id * 2 + 1] = h0 + Math.PI;
   }
   markBoundary(nodes, bbox, 120);
-  // successors with turn weights
-  const next = new Array(nDe), nextCw = new Array(nDe), nextTurn = new Array(nDe);
+  // successors with turn weights, CSR: successors of de are nextDe[nextStart[de] .. nextStart[de+1])
+  // with cumulative weights nextCw[] and turn angles nextTurn[] (flat arrays: no per-edge objects)
+  const nextStart = new Int32Array(nDe + 1);
+  const outDe = [], outCw = [], outTurn = [];
   const exitKind = new Uint8Array(nDe); // 0 normal, 1 exit (respawn), 2 u-turn
   for (let de = 0; de < nDe; de++) {
+    nextStart[de] = outDe.length;
     if (!deOk[de]) continue;
     const e = edges[de >> 1], to = deTo(de);
     const cand = [], w = [], turns = [];
@@ -321,8 +338,10 @@ export function buildRoads(roads, frame, bbox) {
     const cw = new Float32Array(cand.length);
     for (let i = 0; i < cand.length; i++) { sum += w[i]; cw[i] = sum; }
     for (let i = 0; i < cand.length; i++) cw[i] /= sum;
-    next[de] = Int32Array.from(cand); nextCw[de] = cw; nextTurn[de] = Float32Array.from(turns);
+    for (let i = 0; i < cand.length; i++) { outDe.push(cand[i]); outCw.push(cw[i]); outTurn.push(turns[i]); }
   }
+  nextStart[nDe] = outDe.length;
+  const nextDe = Int32Array.from(outDe), nextCw = Float32Array.from(outCw), nextTurn = Float32Array.from(outTurn);
   // entries: directed edges leaving the area boundary inward (start node is a dead end at the edge)
   const entries = [];
   for (let de = 0; de < nDe; de++) {
@@ -345,7 +364,7 @@ export function buildRoads(roads, frame, bbox) {
     const cell = Math.floor(n.x / 80) * 7919 + Math.floor(n.y / 80) * 104729;
     n.signal = { axis, offset: ((cell % 997) + 997) % 997 / 997 * 64, cycle: 64 };
   }
-  return { kind: "roads", nodes, edges, nDe, deOk, deFrom, deTo, next, nextCw, nextTurn, exitKind, entries, ext, hIn, hOut };
+  return { kind: "roads", nodes, edges, nDe, deOk, deFrom, deTo, nextStart, nextDe, nextCw, nextTurn, exitKind, entries, ext, hIn, hOut };
 }
 
 /** true while approach de must hold at its end node at time t (s) */
@@ -373,11 +392,12 @@ export function buildRails(rails, frame, bbox) {
     ways.push(r);
   }
   const { nodes, segs } = splitWays(ways, frame, 2);
+  const alloc = f64Pool();
   const ext = extentOf(nodes);
   const edges = [];
   for (const s of segs) {
     if (!s.a || !s.b || s.a === s.b && s.ll.length < 3) continue;
-    const poly = makePoly(s.ll, frame);
+    const poly = makePoly(s.ll, frame, alloc);
     if (poly.len < 0.5) continue;
     const w = s.way;
     const elevated = w.bridge ? Math.min(18, 6 * Math.max(1, +w.layer || +w.bridge || 1)) : w.kind === "monorail" ? 7 : 0;

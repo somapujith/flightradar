@@ -25,12 +25,14 @@ export const ST = {
 };
 
 class Chunk {
-  constructor(tile) {
+  /** nv: initial vertex capacity (a tile's follow-up chunk starts near full size: its tile is dense,
+   *  and growing it by doubling from 256 would allocate ~2x its final size in short-lived arrays) */
+  constructor(tile, nv = 256) {
     this.tile = tile;
     this.n = 0; this.ni = 0;
     this.cv = 0; this.ci = 0;
     this.p = this.nm = this.f = null; this.c = null; this.i = null;
-    this.growV(256); this.growI(384);
+    this.growV(nv); this.growI(Math.round(nv * 1.5));
   }
   growV(min) {
     const cap = Math.max(min || 0, this.cv * 2), n = this.n;
@@ -49,7 +51,8 @@ class Chunk {
     if (!this.p || (this.cv === this.n && this.ci === this.ni)) return;
     const n = this.n;
     this.p = this.p.slice(0, n * 3); this.nm = this.nm.slice(0, n * 3); this.c = this.c.slice(0, n * 4); this.f = this.f.slice(0, n * 4);
-    this.i = this.i.slice(0, this.ni);
+    // 16-bit indices whenever they fit (always below CHUNK_VERTS): half the index memory, same values
+    this.i = n <= 65535 ? Uint16Array.from(this.i.subarray(0, this.ni)) : this.i.slice(0, this.ni);
     this.cv = n; this.ci = this.ni;
   }
   release() { this.p = this.nm = this.c = this.f = this.i = null; this.cv = this.ci = 0; }
@@ -91,7 +94,7 @@ export class Mesh {
   /** start a new chunk when the current one is full. Only called where no vertex index of the
    *  current shape is held (start of at / quad / wall / cap), so no triangle spans two chunks. */
   room() {
-    if (this.ch.n >= CHUNK_VERTS) { this.ch = new Chunk(this.t); this.t.chunks.push(this.ch); }
+    if (this.ch.n >= CHUNK_VERTS) { this.ch = new Chunk(this.t, CHUNK_VERTS + 2048); this.t.chunks.push(this.ch); }
   }
 
   /** vertex: position, normal, colour [r,g,b] bytes, fx (u, v, style, seed) -> index */
@@ -354,8 +357,11 @@ export function workerGeometry(geometry) {
  */
 export class GuardedPrimitive {
   constructor(options) {
-    this.options = options;
-    this.instances = options.geometryInstances;
+    // the instances (pre-built geometry: MBs of typed arrays) live in this.instances only, so they
+    // are released once the primitive is ready; options keeps just the appearance / flags
+    const { geometryInstances, ...rest } = options;
+    this.options = rest;
+    this.instances = geometryInstances;
     this.show = true;
     this.p = null;
     this.tried = 0;

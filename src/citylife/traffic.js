@@ -94,18 +94,19 @@ export class RoadTraffic {
     return lo;
   }
 
+  /** index into the graph's flat successor arrays (see buildRoads), -1 when de has no successor */
   chooseNext(de) {
-    const g = this.g, nx = g.next[de];
-    if (!nx) return -1;
-    const cw = g.nextCw[de], r = this.rand();
-    for (let i = 0; i < nx.length; i++) if (r <= cw[i]) return i;
-    return nx.length - 1;
+    const g = this.g, a = g.nextStart[de], b = g.nextStart[de + 1];
+    if (a === b) return -1;
+    const cw = g.nextCw, r = this.rand();
+    for (let i = a; i < b; i++) if (r <= cw[i]) return i;
+    return b - 1;
   }
 
   setNext(o) {
     const i = this.chooseNext(o.de);
     if (i < 0) { o.nde = -1; o.nTurn = 0; return; }
-    o.nde = this.g.next[o.de][i]; o.nTurn = this.g.nextTurn[o.de][i];
+    o.nde = this.g.nextDe[i]; o.nTurn = this.g.nextTurn[i];
   }
 
   paint(o, cls) {
