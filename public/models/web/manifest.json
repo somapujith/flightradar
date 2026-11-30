@@ -5,7 +5,8 @@
  "notes": [
   "paintable=false: these models carry their own materials/textures (no part-id paint). radius = half bbox diagonal; radiusFromOrigin = farthest vertex from the origin. See ATTRIBUTION.md for licences (CC-BY requires the credit to stay visible somewhere in the app, e.g. an About/credits panel).",
   "Bell 206 (heli.glb) removed: licence could not be verified at the original source; heli_cc0 (CC0) is the primary helicopter.",
-  "groundOffset of the gearless airliner meshes (narrow, narrow_b737, regional, wide, wide_b787, wide_b789, heavy) includes the procedural landing gear added at runtime (src/render/aircraftRig.js): mesh lowest point (groundOffsetModel) + ~1.2% of the length engine ground clearance."
+  "groundOffset of the gearless airliner meshes (narrow, narrow_b737, regional, wide, wide_b787, wide_b789, heavy) includes the procedural landing gear added at runtime (src/render/aircraftRig.js): mesh lowest point (groundOffsetModel) + ~1.2% of the length engine ground clearance.",
+  "Files are optimised by scripts/optimize-models.mjs (EXT_meshopt_compression, KHR_mesh_quantization, EXT_texture_webp); code that reads their bytes must decode them first (src/render/liveryGeom.js decodeGlb)."
  ],
  "categories": {
   "narrow": "narrow",
@@ -314,7 +315,7 @@
     "BCS3"
    ],
    "triangles": 5229,
-   "bytes": 250636,
+   "bytes": 120500,
    "materials": [
     "01 - Default"
    ],
@@ -419,12 +420,12 @@
     "B753"
    ],
    "triangles": 2670,
-   "bytes": 174028,
+   "bytes": 79792,
    "materials": [
     "07 - Default"
    ],
    "textures": [
-    "image/png 1024x1024"
+    "image/webp 1024x1024"
    ],
    "hints": {
     "livery": "single texture atlas"
@@ -528,12 +529,12 @@
     "IL96"
    ],
    "triangles": 3710,
-   "bytes": 221944,
+   "bytes": 97148,
    "materials": [
     "02 - Default"
    ],
    "textures": [
-    "image/png 1024x1024"
+    "image/webp 1024x1024"
    ],
    "hints": {
     "livery": "single texture atlas"
@@ -625,12 +626,12 @@
     "A310"
    ],
    "triangles": 3378,
-   "bytes": 200820,
+   "bytes": 86624,
    "materials": [
     "02 - Default.001"
    ],
    "textures": [
-    "image/png 1024x1024"
+    "image/webp 1024x1024"
    ],
    "hints": {
     "livery": "single texture atlas"
@@ -717,7 +718,7 @@
     "B78X"
    ],
    "triangles": 9472,
-   "bytes": 462428,
+   "bytes": 139324,
    "materials": [
     "Material.004",
     "material11",
@@ -819,12 +820,12 @@
     "A225"
    ],
    "triangles": 3338,
-   "bytes": 238600,
+   "bytes": 114712,
    "materials": [
     "07 - Default"
    ],
    "textures": [
-    "image/png 1024x1024"
+    "image/webp 1024x1024"
    ],
    "hints": {
     "livery": "single texture atlas"
@@ -920,7 +921,7 @@
     "B74R"
    ],
    "triangles": 4364,
-   "bytes": 242276,
+   "bytes": 56736,
    "materials": [
     "#f4f3ee",
     "#253e76",
@@ -1034,12 +1035,12 @@
     "A148"
    ],
    "triangles": 2670,
-   "bytes": 174356,
+   "bytes": 79920,
    "materials": [
     "07 - Default"
    ],
    "textures": [
-    "image/png 1024x1024"
+    "image/webp 1024x1024"
    ],
    "hints": {
     "livery": "single texture atlas",
@@ -1144,7 +1145,7 @@
     "HDJT"
    ],
    "triangles": 20131,
-   "bytes": 562388,
+   "bytes": 160640,
    "materials": [
     "Material.001"
    ],
@@ -1247,7 +1248,7 @@
     "ASTR"
    ],
    "triangles": 1828,
-   "bytes": 112076,
+   "bytes": 31684,
    "materials": [
     "#f2eee4",
     "#772f37",
@@ -1357,7 +1358,7 @@
     "BBJ2"
    ],
    "triangles": 1932,
-   "bytes": 120492,
+   "bytes": 33364,
    "materials": [
     "#edefef",
     "#2e5753",
@@ -1473,7 +1474,7 @@
     "A400"
    ],
    "triangles": 8946,
-   "bytes": 238232,
+   "bytes": 65776,
    "materials": [
     "Cube.030__0",
     "Body_Wings",
@@ -1595,7 +1596,7 @@
     "M20T"
    ],
    "triangles": 14240,
-   "bytes": 526328,
+   "bytes": 161384,
    "materials": [
     "material",
     "material_1"
@@ -1701,7 +1702,7 @@
     "P46T"
    ],
    "triangles": 3292,
-   "bytes": 201680,
+   "bytes": 52116,
    "materials": [
     "#f0e8da",
     "#a8432d",
@@ -1795,7 +1796,7 @@
    "fuselageHalfWidth": 0.77,
    "icaoTypes": [],
    "triangles": 1094,
-   "bytes": 59336,
+   "bytes": 19220,
    "materials": [
     "Material.001",
     "Material.003",
@@ -1827,12 +1828,12 @@
    "radius": 2.8,
    "radiusFromOrigin": 2.62,
    "triangles": 2072,
-   "bytes": 91164,
+   "bytes": 22688,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "taxi (used as follow-me car)",
    "author": "Kenney (www.kenney.nl)",
@@ -1854,12 +1855,12 @@
    "radius": 4.21,
    "radiusFromOrigin": 5.07,
    "triangles": 2476,
-   "bytes": 113516,
+   "bytes": 26888,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "delivery (box truck, used as catering truck)",
    "author": "Kenney (www.kenney.nl)",
@@ -1881,12 +1882,12 @@
    "radius": 6.01,
    "radiusFromOrigin": 7.2,
    "triangles": 2767,
-   "bytes": 129208,
+   "bytes": 30388,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "firetruck (ARFF)",
    "author": "Kenney (www.kenney.nl)",
@@ -1908,12 +1909,12 @@
    "radius": 3.73,
    "radiusFromOrigin": 4.4,
    "triangles": 2804,
-   "bytes": 128664,
+   "bytes": 30292,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "ambulance",
    "author": "Kenney (www.kenney.nl)",
@@ -1935,12 +1936,12 @@
    "radius": 2.83,
    "radiusFromOrigin": 2.75,
    "triangles": 2304,
-   "bytes": 102224,
+   "bytes": 25008,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "police",
    "author": "Kenney (www.kenney.nl)",
@@ -1962,12 +1963,12 @@
    "radius": 2.98,
    "radiusFromOrigin": 3.19,
    "triangles": 2082,
-   "bytes": 91128,
+   "bytes": 22804,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "van",
    "author": "Kenney (www.kenney.nl)",
@@ -1989,12 +1990,12 @@
    "radius": 3.07,
    "radiusFromOrigin": 3.01,
    "triangles": 2082,
-   "bytes": 91080,
+   "bytes": 22716,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "truck (pickup)",
    "author": "Kenney (www.kenney.nl)",
@@ -2016,12 +2017,12 @@
    "radius": 0.52,
    "radiusFromOrigin": 0.69,
    "triangles": 172,
-   "bytes": 20668,
+   "bytes": 7872,
    "materials": [
     "colormap"
    ],
    "textures": [
-    "image/png 512x512"
+    "image/webp 512x512"
    ],
    "title": "cone",
    "author": "Kenney (www.kenney.nl)",
@@ -2042,12 +2043,12 @@
    "radius": 7.22,
    "radiusFromOrigin": 7.62,
    "triangles": 2226,
-   "bytes": 45812,
+   "bytes": 15744,
    "materials": [
     "Mat"
    ],
    "textures": [
-    "image/png 256x256"
+    "image/webp 256x256"
    ],
    "title": "Bus",
    "author": "Poly by Google",
@@ -2069,7 +2070,7 @@
    "radius": 5.33,
    "radiusFromOrigin": 5.87,
    "triangles": 780,
-   "bytes": 45316,
+   "bytes": 18540,
    "materials": [
     "Material.001",
     "Material.007",
@@ -2100,7 +2101,7 @@
    "radius": 1.98,
    "radiusFromOrigin": 2.5,
    "triangles": 1750,
-   "bytes": 99024,
+   "bytes": 32808,
    "materials": [
     "mat21",
     "mat17",
@@ -2132,7 +2133,7 @@
    "radius": 2.03,
    "radiusFromOrigin": 2.2,
    "triangles": 1590,
-   "bytes": 135988,
+   "bytes": 27384,
    "materials": [
     "Material.002",
     "Material.003",

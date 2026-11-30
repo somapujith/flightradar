@@ -8,6 +8,11 @@
 // (fuselage and fin get the most texels). The geometry is de-indexed so chart seams can split vertices.
 //
 // glTF frame: +Y up, nose +Z, left wing +X, metres.
+//
+// The shipped models are meshopt-compressed and quantized (scripts/optimize-models.mjs): decodeGlb()
+// turns them back into plain glb bytes before anything here reads them, and prepareModel() bakes the
+// quantization's node scale / offset into the rewritten float vertices.
+import { MeshoptDecoder } from "meshoptimizer";
 
 export const REGION = { FUS: 0, FIN: 1, ENG: 2, WING: 3, STAB: 4, GLASS: 5, OTHER: 6 };
 const IMPORTANCE = [1.0, 1.15, 0.7, 0.45, 0.5, 0.6, 0.3];
@@ -41,6 +46,53 @@ export function writeGlb(json, bin) {
   dv.setUint32(o, bin.length + bpad, true); dv.setUint32(o + 4, 0x004e4942, true);
   out.set(bin, o + 8);
   return out;
+}
+
+const MESHOPT = ["EXT_meshopt_compression", "KHR_meshopt_compression"];
+
+/**
+ * glb bytes -> glb bytes without meshopt compression: every compressed buffer view is decoded (with
+ * its filter) and all views are repacked into the one GLB buffer; the fallback buffer and the
+ * extension declarations go. Quantized accessors stay as they are (readAccessor de-normalises them).
+ * Returns the input untouched when nothing is compressed.
+ */
+export async function decodeGlb(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const { json, bin } = parseGlb(bytes);
+  const ext = v => v.extensions && (v.extensions[MESHOPT[1]] || v.extensions[MESHOPT[0]]);
+  const views = json.bufferViews || [];
+  if (!views.some(ext)) return bytes;
+  await MeshoptDecoder.ready;
+  const stored = i => {
+    if ((i ?? 0) !== 0 || json.buffers?.[0]?.uri !== undefined) throw new Error("decodeGlb: data outside the glb buffer");
+    return bin;
+  };
+  const parts = [];
+  let len = 0;
+  for (const v of views) {
+    const e = ext(v);
+    let data;
+    if (e) {
+      const src = stored(e.buffer).subarray(e.byteOffset || 0, (e.byteOffset || 0) + e.byteLength);
+      data = new Uint8Array(e.count * e.byteStride);
+      MeshoptDecoder.decodeGltfBuffer(data, e.count, e.byteStride, src, e.mode, e.filter || "NONE");
+      for (const k of MESHOPT) delete v.extensions[k];
+      if (!Object.keys(v.extensions).length) delete v.extensions;
+    } else data = stored(v.buffer).subarray(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength);
+    len += (4 - (len % 4)) % 4;
+    parts.push([len, data]);
+    v.buffer = 0; v.byteOffset = len; v.byteLength = data.length;
+    len += data.length;
+  }
+  const out = new Uint8Array(len);
+  for (const [o, d] of parts) out.set(d, o);
+  json.buffers = [{ byteLength: len }];
+  for (const k of ["extensionsUsed", "extensionsRequired"]) {
+    if (!json[k]) continue;
+    json[k] = json[k].filter(x => !MESHOPT.includes(x));
+    if (!json[k].length) delete json[k];
+  }
+  return writeGlb(json, out);
 }
 
 /** Accessor -> Float32Array (count * components), de-normalised; integer indices stay exact. */
@@ -234,16 +286,67 @@ export function unwrap(tris, mask, size = 2048) {
 }
 
 // ------------------------------------------------------------------ model preparation
-function nodeList(json) {
+/** column-major local matrix of a node (matrix or TRS) */
+function localMatrix(n) {
+  if (n.matrix) return n.matrix;
+  const [x, y, z, w] = n.rotation || [0, 0, 0, 1], [sx, sy, sz] = n.scale || [1, 1, 1], [tx, ty, tz] = n.translation || [0, 0, 0];
+  return [(1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0, 2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+    2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0, tx, ty, tz, 1];
+}
+const isIdentity = M => M.every((v, i) => Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-9);
+
+/** Inverse-transpose of a column-major 4x4's upper 3x3 (normal matrix), column-major 3x3. */
+function normalMatrix(M) {
+  const a = M[0], b = M[1], c = M[2], d = M[4], e = M[5], f = M[6], g = M[8], h = M[9], k = M[10];
+  const A = e * k - f * h, B = f * g - d * k, C = d * h - e * g;
+  const det = a * A + b * B + c * C || 1;
+  // cofactor matrix / det = inverse-transpose
+  return [A / det, B / det, C / det, (c * h - b * k) / det, (a * k - c * g) / det, (b * g - a * h) / det, (b * f - c * e) / det, (c * d - a * f) / det, (a * e - b * d) / det];
+}
+
+/**
+ * Mesh nodes with their accumulated translation t. With bake = true, a leaf mesh node that is not
+ * animated and not instanced gets its full local matrix M (e.g. the dequantization scale / offset of
+ * a quantized model) to be baked into its rewritten vertices (prepareModel; the node then becomes
+ * identity, so shader positionMC is in model metres again).
+ */
+function nodeList(json, animated, bake) {
   const out = [];
+  const refs = new Map();
+  for (const n of json.nodes || []) if (n.mesh !== undefined) refs.set(n.mesh, (refs.get(n.mesh) || 0) + 1);
   const walk = (i, t) => {
     const n = json.nodes[i];
-    const tt = [t[0] + (n.translation?.[0] || 0), t[1] + (n.translation?.[1] || 0), t[2] + (n.translation?.[2] || 0)];
-    if (n.mesh !== undefined) out.push({ node: i, mesh: n.mesh, t: tt });
+    let M = null;
+    if (bake && n.mesh !== undefined && !n.children?.length && !animated.has(i) && refs.get(n.mesh) === 1) {
+      M = localMatrix(n);
+      if (isIdentity(M)) M = null;
+    }
+    const tt = M ? t : [t[0] + (n.translation?.[0] || 0), t[1] + (n.translation?.[1] || 0), t[2] + (n.translation?.[2] || 0)];
+    if (n.mesh !== undefined) out.push({ node: i, mesh: n.mesh, t: tt, M });
     for (const c of n.children || []) walk(c, tt);
   };
   for (const r of json.scenes?.[json.scene || 0]?.nodes || []) walk(r, [0, 0, 0]);
   return out;
+}
+
+/** in place: points (x3) by M, or directions (x3 / x4 with w kept) by the 3x3 N, renormalised */
+function xformPoints(a, M) {
+  for (let i = 0; i < a.length; i += 3) {
+    const x = a[i], y = a[i + 1], z = a[i + 2];
+    a[i] = M[0] * x + M[4] * y + M[8] * z + M[12];
+    a[i + 1] = M[1] * x + M[5] * y + M[9] * z + M[13];
+    a[i + 2] = M[2] * x + M[6] * y + M[10] * z + M[14];
+  }
+  return a;
+}
+function xformDirs(a, N, n) {
+  for (let i = 0; i < a.length; i += n) {
+    const x = a[i], y = a[i + 1], z = a[i + 2];
+    const X = N[0] * x + N[3] * y + N[6] * z, Y = N[1] * x + N[4] * y + N[7] * z, Z = N[2] * x + N[5] * y + N[8] * z;
+    const l = Math.hypot(X, Y, Z) || 1;
+    a[i] = X / l; a[i + 1] = Y / l; a[i + 2] = Z / l;
+  }
+  return a;
 }
 
 const srgb = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
@@ -257,21 +360,27 @@ const srgb = c => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
  */
 export function prepareModel(buf, mask, opts = {}) {
   const { json, bin } = parseGlb(buf);
+  if ((json.extensionsRequired || []).some(x => MESHOPT.includes(x))) throw new Error("prepareModel: meshopt-compressed glb (decodeGlb() it first)");
   const size = opts.size || 2048;
   const animated = new Set((json.animations || []).flatMap(a => a.channels.map(c => c.target.node)));
+  // node transforms can only be baked where the vertices get rewritten (web models); elsewhere
+  // Cesium draws the file itself and the shaders' positionMC is the untransformed attribute
+  const bakeXf = opts.rewrite !== false && !opts.uvName;
   const prims = [];
   const tris = [];
-  for (const { node, mesh, t } of nodeList(json)) {
+  const nodes = nodeList(json, animated, bakeXf);
+  for (const { node, mesh, t, M } of nodes) {
     for (const prim of json.meshes[mesh].primitives) {
       if (prim.mode !== undefined && prim.mode !== 4) continue;
       const A = prim.attributes;
       const pos = readAccessor(json, bin, A.POSITION);
+      if (M) xformPoints(pos, M);
       const idx = prim.indices !== undefined ? readAccessor(json, bin, prim.indices) : Float32Array.from({ length: pos.length / 3 }, (_, i) => i);
       const uv0 = A.TEXCOORD_0 !== undefined ? readAccessor(json, bin, A.TEXCOORD_0) : null;
       const col = A.COLOR_0 !== undefined ? readAccessor(json, bin, A.COLOR_0) : null;
       const colN = col ? NCOMP[json.accessors[A.COLOR_0].type] : 0;
       const luv = opts.uvName && A[opts.uvName] !== undefined ? readAccessor(json, bin, A[opts.uvName]) : null;
-      const rec = { prim, pos, idx, uv0, col, colN, luv, first: tris.length, t, still: !animated.has(node) };
+      const rec = { prim, pos, idx, uv0, col, colN, luv, first: tris.length, t, still: !animated.has(node), node, M };
       prims.push(rec);
       for (let i = 0; i + 2 < idx.length; i += 3) {
         const p = new Array(9);
@@ -359,6 +468,9 @@ export function prepareModel(buf, mask, opts = {}) {
     for (const [name, ai] of Object.entries(A)) {
       const n = NCOMP[json.accessors[ai].type];
       const src = name === "POSITION" ? r.pos : readAccessor(json, bin, ai);
+      // baked node transform: normals by the normal matrix, tangents (w kept) by the 3x3
+      if (r.M && name === "NORMAL") xformDirs(src, normalMatrix(r.M), 3);
+      else if (r.M && name === "TANGENT") xformDirs(src, [r.M[0], r.M[1], r.M[2], r.M[4], r.M[5], r.M[6], r.M[8], r.M[9], r.M[10]], 4);
       const dst = new Float32Array(nv * n);
       for (let i = 0; i < nv; i++) for (let k = 0; k < n; k++) dst[i * n + k] = src[r.idx[i] * n + k];
       NA[name] = addView(dst, n, json.accessors[ai].type);
@@ -370,6 +482,24 @@ export function prepareModel(buf, mask, opts = {}) {
     r.prim.attributes = NA;
     delete r.prim.indices;
     delete r.prim.targets;
+  }
+  // baked transforms: lines / points of those nodes keep their indices, their positions and
+  // directions are transformed too; then the nodes become identity
+  for (const { node, mesh, M } of nodes) {
+    if (!M) continue;
+    for (const prim of json.meshes[mesh].primitives) {
+      if ((prim.mode ?? 4) === 4) continue;
+      for (const name of ["POSITION", "NORMAL", "TANGENT"]) {
+        const ai = prim.attributes[name];
+        if (ai === undefined) continue;
+        const a = readAccessor(json, bin, ai), type = json.accessors[ai].type;
+        if (name === "POSITION") xformPoints(a, M);
+        else xformDirs(a, name === "NORMAL" ? normalMatrix(M) : [M[0], M[1], M[2], M[4], M[5], M[6], M[8], M[9], M[10]], NCOMP[type]);
+        prim.attributes[name] = addView(a, NCOMP[type], type);
+      }
+      delete prim.targets;
+    }
+    for (const k of ["matrix", "translation", "rotation", "scale"]) delete json.nodes[node][k];
   }
   json.buffers = [{ byteLength: binLen }];
   const nb = new Uint8Array(binLen);

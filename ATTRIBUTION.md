@@ -16,9 +16,12 @@ node transforms baked into the vertices; rotated to the project convention (+Y u
 moved to the bounding-box centre (aircraft: fuselage centreline; vehicles: on the ground);
 primitives merged per material, vertices welded and deduplicated, unused data pruned;
 animations removed; provenance written into `asset.copyright`. We did not change any textures or
-colours unless a row says so. At runtime the aircraft additionally get a livery UV set and
-procedurally generated moving parts (landing gear where the mesh has none, flaps, spoilers, engine
-fan faces: `src/render/aircraftRig.js`); gear and propellers that a model already has are animated.
+colours unless a row says so. For delivery, `scripts/optimize-models.mjs` then compresses every
+file: vertex data quantized (KHR_mesh_quantization) and meshopt-compressed
+(EXT_meshopt_compression), PNG textures re-encoded as lossless WebP (EXT_texture_webp).
+At runtime the aircraft additionally get a livery UV set and procedurally generated moving parts
+(landing gear where the mesh has none, flaps, spoilers, engine fan faces:
+`src/render/aircraftRig.js`); gear and propellers that a model already has are animated.
 
 CC BY licences require credit wherever the models are shown. Keep this file in the repository
 and show a short credit line in the app's about/credits UI, for example:

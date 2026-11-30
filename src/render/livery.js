@@ -19,7 +19,7 @@
 import * as Cesium from "cesium";
 import { schemeFor, hexToRgb, LIVERY_CODES, LIVERIES, MOTIF } from "./liveryData.js";
 import { WEB_MASKS, estimateMask } from "./liveryModels.js";
-import { prepareModel } from "./liveryGeom.js";
+import { prepareModel, decodeGlb } from "./liveryGeom.js";
 import { bakeLivery } from "./liveryBake.js";
 import { airlineAssets, TITLE_ASPECT } from "./liveryAssets.js";
 import { buildRig, RIG_SPEC, fromCesium } from "./aircraftRig.js";
@@ -547,7 +547,8 @@ export function liveryPrep(type, meta) {
       const url = meta.glb || `/models/${type}.glb`;
       const r = await fetch(url);
       if (!r.ok) throw new Error(`HTTP ${r.status} ${url}`);
-      const buf = await r.arrayBuffer();
+      // shipped models are meshopt-compressed + quantized (scripts/optimize-models.mjs)
+      const buf = await decodeGlb(await r.arrayBuffer());
       const mask = maskFor(type, meta);
       const prep = prepareModel(buf, mask, { procedural: !meta.web, uvName: meta.web ? null : "TEXCOORD_2", size: bakeSize(meta), aspect: mask.aspect, rewrite: !!meta.web });
       Object.assign(prep, { mask, meta, type, url, noBake: !meta.web && prep.uvSet !== 2 });
@@ -769,7 +770,7 @@ export async function liveryViewerAssets({ al = "", type = "", category = "narro
   const prep = await liveryPrep(key, meta);
   const ga = !!prep.mask.ga && !al;
   const pixels = !ga && al ? await bakePixels(key, meta, al) : null;
-  const glb = prep.glb || new Uint8Array(await (await fetch(prep.url)).arrayBuffer());
+  const glb = prep.glb || await decodeGlb(await (await fetch(prep.url)).arrayBuffer());
   return { glb, uvSet: prep.uvSet, pixels, meta, key };
 }
 

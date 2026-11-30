@@ -719,7 +719,8 @@ function buildFx(meta, info, mask) {
   return { gltf: M.count ? writeGlb(json, nb) : null, lamps };
 }
 
-/** offline helper: ground offset that puts a proc-gear model onto its wheels (engine clearance) */
+/** offline helper: ground offset that puts a proc-gear model onto its wheels (engine clearance).
+ *  glb: plain bytes - the shipped files are meshopt-compressed, pass them through liveryGeom.decodeGlb() */
 export function suggestedGroundOffset(glb, key, meta) {
   const spec = RIG_SPEC[key];
   if (!spec || spec.gear !== "proc") return meta.groundOffset;
