@@ -46,17 +46,32 @@ function edit(src, pairs) {
 /** Patch the globe's base fragment shader + the model atmosphere stage. Returns what was applied. */
 export function patchAtmosphereShaders(Cesium, globe) {
   const out = { globe: 0, model: false };
-  try {
-    const fs = globe?._surfaceShaderSet?.baseFragmentShaderSource;
-    if (fs && Array.isArray(fs.sources)) {
+  const set = globe?._surfaceShaderSet;
+  const applyGlobe = fs => {
+    try {
+      if (!fs || !Array.isArray(fs.sources)) return;
       const i = fs.sources.findIndex(s => typeof s === "string" && s.includes(FOG_LINE) && s.includes(GA_MIX));
       if (i >= 0 && !fs.sources[i].includes("aero-fog")) {
         const r = edit(fs.sources[i], [[FOG_LINE, `${FOG_NEW} // aero-fog`], [GA_MIX, GA_MIX_NEW], [HDR_SAT, HDR_NEW]]);
         fs.sources[i] = r.src;
         out.globe = r.n;
       }
+    } catch (e) { console.warn("[atmosphere] globe shader patch skipped:", e.message); }
+  };
+  applyGlobe(set?.baseFragmentShaderSource);
+  // Cesium rebuilds the base sources when globe.material / terrain changes: re-apply then, chaining
+  // any accessor another patch (terrain relief + snow, night lights) already installed
+  try {
+    const prop = "baseFragmentShaderSource";
+    if (set && set[prop]) {
+      const d = Object.getOwnPropertyDescriptor(set, prop);
+      if (d && d.set) Object.defineProperty(set, prop, { configurable: true, enumerable: true, get: d.get, set: v => { d.set.call(set, v); applyGlobe(set[prop]); } });
+      else {
+        let v = set[prop];
+        Object.defineProperty(set, prop, { configurable: true, enumerable: true, get: () => v, set: nv => { v = nv; applyGlobe(v); } });
+      }
     }
-  } catch (e) { console.warn("[atmosphere] globe shader patch skipped:", e.message); }
+  } catch (e) { console.warn("[atmosphere] globe re-apply hook skipped:", e.message); }
   try {
     const stage = Cesium.AtmospherePipelineStage;
     const AFS = Cesium._shadersAtmosphereStageFS;
