@@ -1,4 +1,5 @@
 import * as Cesium from "cesium";
+import { quality } from "./quality.js";
 import { installPrewarm } from "./prewarm.js";
 import { patchAtmosphereShaders } from "../atmosphere/globePatch.js";
 
@@ -65,6 +66,7 @@ export function createViewer(container) {
   globe.shadows = Cesium.ShadowMode.RECEIVE_ONLY;
   // async (KHR_parallel_shader_compile) shader linking, program retention and the pre-warm queue
   try { installPrewarm(viewer); } catch (e) { console.warn("[viewer] prewarm unavailable:", e.message); }
+  applyResolution(viewer);
 
   const layers = viewer.imageryLayers;
   const base = layers.get(0);
@@ -75,6 +77,19 @@ export function createViewer(container) {
   // satellite base map instead.
   const nightLights = null;
   return { viewer, layers: { base, nightLights, style: "satellite" } };
+}
+
+/** Phones / tablets: render pixel ratio from quality.res (tier cap + fps adaptation, see
+ *  core/quality.js). With Cesium's default useBrowserRecommendedResolution the canvas is sized in
+ *  CSS pixels, so resolutionScale is the effective device-pixel ratio. Desktop (res null) keeps 1. */
+function applyResolution(viewer) {
+  const set = r => {
+    if (!(r > 0)) return;
+    const v = Math.round(r * 100) / 100;
+    if (viewer.resolutionScale !== v) viewer.resolutionScale = v;
+  };
+  set(quality.res);
+  quality.onRes(set);
 }
 
 // ---------------------------------------------------------------------------- space look

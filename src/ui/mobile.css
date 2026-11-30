@@ -1,0 +1,214 @@
+/* Phone / tablet layout. src/ui/sheet.js sets html[data-m] = "bottom" (portrait phones, narrow
+   windows: bottom sheets) or "side" (landscape phones, tablets: floating card at the bottom-left)
+   and publishes --m-top / --m-left / --m-row / --m-floor / --m-drone / --m-dock / --m-rp (px). html[data-touch] marks
+   a coarse primary pointer. Every rule here is keyed on one of them: the desktop never matches.
+   Some selectors carry #ids / html[...] to outrank add-on stylesheets that load later. */
+
+/* --------------------------------------------------------------- touch: the page itself never moves */
+html[data-touch], html[data-touch] body { touch-action: none; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html[data-touch] body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+html[data-touch] :is(input, textarea, [contenteditable="true"]) { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+html[data-touch] #hud kbd, html[data-touch] #dock-more kbd, html[data-touch] #tour-root kbd { display: none; }
+/* hover tooltips would stick after every tap (pointerover fires on touch) */
+html[data-touch] #tip { display: none !important; }
+
+/* --------------------------------------------------------------- compact: shared geometry */
+html[data-m] {
+  --edge: 8px;
+  --sa-t: env(safe-area-inset-top, 0px); --sa-r: env(safe-area-inset-right, 0px);
+  --sa-b: env(safe-area-inset-bottom, 0px); --sa-l: env(safe-area-inset-left, 0px);
+  --top: var(--m-top, 68px); /* add-ons that place themselves below the top bar */
+  --m-glide: bottom .26s var(--ease), left .26s var(--ease), opacity .2s, visibility .2s;
+}
+
+/* top bar: one row (mark · search · count · help) */
+html[data-m] #topbar { top: calc(var(--sa-t) + 8px); left: calc(var(--sa-l) + 8px); right: calc(var(--sa-r) + 8px); display: flex; height: 52px; min-height: 52px; padding: 0 4px 0 10px; gap: 8px; }
+html[data-m] #topbar .brand { flex: none; gap: 8px; font-size: 13px; letter-spacing: .08em; }
+html[data-m] #topbar .brand .mark { width: 26px; height: 26px; }
+html[data-m="bottom"] #topbar .brand > div { display: none; }
+html[data-m] #topbar .searchbox { flex: 1 1 auto; min-width: 0; max-width: none; width: auto; }
+/* 16 px: iOS Safari zooms the page into smaller inputs */
+html[data-m] #topbar .searchbox input { height: 44px; font-size: 16px; padding-right: 10px; text-overflow: ellipsis; }
+html[data-m] #topbar .searchbox > svg { top: 14px; }
+html[data-m] #topbar .searchbox > kbd, html[data-m] #topbar :is(.tb-sep, .clock, #sources) { display: none; }
+html[data-m] #topbar .stat { flex: none; }
+html[data-m] #topbar .stat b { font-size: 15px; }
+html[data-m] #topbar .stat small { display: none; }
+html[data-m] #topbar .icon-btn { width: 44px; height: 44px; }
+html[data-m] #results { top: 48px; max-height: calc(100svh - var(--m-top, 68px) - 16px); overflow: hidden auto; overscroll-behavior: contain; }
+html[data-m] #results .res { min-height: 52px; }
+
+/* status pills below the top bar */
+html[data-m] #cam-mode { top: var(--m-top); max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; letter-spacing: .08em; padding: 6px 12px; }
+html[data-m] .dio-plate { top: var(--m-top); min-width: 0; max-width: calc(100vw - 32px); padding: 7px 14px 8px; }
+html[data-m] #cam-mode:not([hidden]) ~ .dio-plate { top: calc(var(--m-top) + 40px); }
+html[data-m] .dio-plate .dio-t { font-size: 16px; }
+html[data-m] .dio-plate .dio-st { display: none; }
+/* side layouts: centred in the free area right of the sheet, clear of the dock column */
+html[data-m="side"] :is(#cam-mode, .dio-plate) { left: calc(var(--m-left, 8px) + (100vw - var(--m-left, 8px) - var(--sa-r) - 68px) / 2); max-width: calc(100vw - var(--m-left, 8px) - var(--sa-r) - 84px); }
+html[data-m] #hud > #toasts { top: calc(var(--m-top) + 44px); bottom: auto; width: calc(100vw - 32px); z-index: 6; }
+html[data-m] #hud .toast { max-width: 100%; }
+html[data-m="bottom"]:is([data-snap="full"], [data-m-crowded]) :is(#cam-mode, .dio-plate) { opacity: 0 !important; visibility: hidden; }
+html[data-m] :is(#hud > #legend, #hud > #perf) { display: none; }
+
+/* --------------------------------------------------------------- columns -> free-floating pieces */
+html[data-m] #hud > #left-col, html[data-m] #hud > #right-col { top: 0; left: 0; right: auto; bottom: auto; width: 0; height: 0; max-height: none; overflow: visible; }
+html[data-m] #left-col > .spacer { display: none; }
+
+/* --------------------------------------------------------------- sheets (flight card, airport, near me) */
+html[data-m] :is(#flight, #airport, #nm-panel) {
+  position: fixed; z-index: 4; height: var(--sh-h, 34vh); min-height: 0; max-height: none; margin: 0; flex: none;
+  background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0) 120px), rgba(11, 17, 26, 0.96);
+  backdrop-filter: none; -webkit-backdrop-filter: none; /* a blur over the live globe costs every frame on phones */
+  overscroll-behavior: contain; animation-name: m-sheet-in;
+  transition: height .28s var(--ease), opacity .45s ease;
+}
+html[data-m] :is(#flight, #airport, #nm-panel).m-drag { transition: opacity .45s ease; }
+html[data-m] :is(#flight, #airport).closing { animation-name: m-sheet-out; }
+html[data-m] [data-m-back] { display: none !important; }
+html[data-m="bottom"] :is(#flight, #airport, #nm-panel) {
+  left: 0; right: 0; bottom: 0; top: auto; width: auto; border-width: 1px 0 0; border-radius: 18px 18px 0 0;
+  padding-bottom: var(--sa-b); box-shadow: 0 -12px 36px rgba(0, 0, 0, 0.5);
+}
+html[data-m="side"] :is(#flight, #airport, #nm-panel) {
+  left: calc(var(--sa-l) + 8px); right: auto; bottom: calc(var(--sa-b) + 8px); top: auto; width: clamp(300px, calc(50vw - 24px), 400px);
+}
+@keyframes m-sheet-in { from { opacity: 0; transform: translateY(28px); } }
+@keyframes m-sheet-out { to { opacity: 0; transform: translateY(36px); } }
+/* grab handle: the header (and the top strip) drags the sheet */
+html[data-m] :is(#flight .fc-head, #airport > header, #nm-panel .nm-head) { position: relative; touch-action: none; cursor: grab; }
+html[data-m] .m-drag :is(.fc-head, header, .nm-head), html.m-dragging { cursor: grabbing; }
+html.m-dragging, html.m-dragging * { -webkit-user-select: none !important; user-select: none !important; }
+html[data-m] :is(#flight .fc-head, #airport > header, #nm-panel .nm-head)::before {
+  content: ""; position: absolute; top: 7px; left: 50%; width: 38px; height: 4px; margin-left: -19px; border-radius: 2px; background: var(--line-strong); pointer-events: none;
+}
+html[data-m] #airport > header { position: sticky; }
+/* content scrolls natively only when expanded; otherwise a swipe resizes the sheet */
+html[data-m] #flight .fc-scroll { overflow: hidden; touch-action: none; }
+html[data-m] #flight[data-snap="full"] .fc-scroll { overflow: hidden auto; touch-action: pan-y; }
+html[data-m] #airport { overflow: hidden; touch-action: none; }
+html[data-m] #airport[data-snap="full"] { overflow: hidden auto; touch-action: pan-y; }
+
+/* flight card: identity + route at a glance in the peek */
+html[data-m] #flight .fc-head { padding: 18px 8px 8px 14px; background: transparent; }
+html[data-m] #flight .fc-eyebrow { display: none; }
+html[data-m] #flight .fc-title h2 { font-size: 19px; }
+html[data-m] #flight .fc-ib { width: 44px; height: 44px; }
+html[data-m] #flight .fc-route { padding: 12px 14px 10px; }
+html[data-m] #flight .fc-codes b { font-size: 22px; }
+html[data-m] #flight .fc-names { margin-top: 4px; }
+html[data-m] #flight .fc-apn span { -webkit-line-clamp: 1; line-clamp: 1; }
+html[data-m] #flight[data-snap="peek"]:not(.m-drag) .fc-scroll > :not(.fc-route, .fc-noroute) { visibility: hidden; }
+html[data-m] #flight[data-snap="peek"]:not(.m-drag) .fc-foot { display: none; }
+html[data-m] #flight .fc-prog { margin-top: 10px; }
+html[data-m] #flight .fc-cams button { min-height: 44px; }
+html[data-m] #flight .fc-foot { border-radius: 0; padding: 7px 14px; }
+html[data-m="bottom"] #flight .fc-foot { background: transparent; }
+
+/* airport panel */
+html[data-m] #airport > header { padding: 20px 6px 10px 14px; background: rgba(11, 17, 26, 0.98); }
+html[data-m="bottom"] #airport > header { border-radius: 18px 18px 0 0; }
+html[data-m] #airport > header .cs { font-size: 20px; }
+html[data-m] #airport .apbtns { gap: 0; }
+html[data-m] #airport :is(.icon-btn, .apbtns button) { width: 44px; height: 44px; }
+html[data-m] #airport .tabs button { min-height: 44px; }
+html[data-m] #airport .board td { padding-top: 12px; padding-bottom: 12px; }
+
+/* near-me panel (add-on) */
+html[data-m] #nm-panel .nm-head { padding-top: 18px; }
+html[data-m] #nm-panel .nm-ic { width: 44px; height: 44px; }
+
+/* --------------------------------------------------------------- floating controls (thumb zone) */
+/* dock: a vertical column at the right edge, above the chip row / the sheet / the drone panel */
+html[data-m] #hud > #addon-dock {
+  top: auto; bottom: var(--m-dock, 76px); right: calc(var(--sa-r) + 8px); transform: none;
+  flex-direction: column; width: 52px; max-height: none; padding: 4px; gap: 4px; border-radius: 26px; transition: var(--m-glide);
+}
+html[data-m] #addon-dock > button, html[data-m] #addon-dock > :not(button) > button { width: 44px !important; height: 44px !important; }
+html[data-m] #dock-more { max-height: calc(100svh - var(--m-top, 68px) - 16px); }
+html[data-m] #dock-more .dk-row { min-height: 44px; }
+
+/* weather: a pill at the left (tap to expand), stacked like the dock */
+html[data-m] #right-col > #weather-slot {
+  position: fixed; left: var(--m-left, 8px); bottom: calc(var(--m-floor, 76px) + var(--m-drone, 0px)); width: auto;
+  max-width: min(340px, calc(100vw - var(--m-left, 8px) - var(--sa-r) - 76px));
+  max-height: calc(100svh - var(--m-top, 68px) - var(--m-floor, 76px) - var(--m-drone, 0px) - 8px);
+  border-radius: 22px; transition: var(--m-glide);
+}
+html[data-m] #weather-slot .wx-card { border-radius: 22px; }
+html[data-m] #weather-slot .wx-card:not(.collapsed) { width: min(340px, calc(100vw - var(--m-left, 8px) - var(--sa-r) - 76px)); border-radius: var(--r-lg); }
+html[data-m] #weather-slot .wx-card header { min-height: 44px; }
+html[data-m] #weather-slot .wx-card.collapsed header { padding: 4px 16px 4px 6px; gap: 8px; }
+html[data-m] #weather-slot .wx-card.collapsed :is(.wx-sum, .wx-x, .wx-chev) { display: none; }
+html[data-m] #weather-slot .wx-card.collapsed .wx-ico { width: 32px; height: 32px; }
+html[data-m] #weather-slot .wx-card.collapsed .wx-temp { font-size: 17px; }
+html[data-m] #weather-slot .wx-card.collapsed .wx-cond { max-width: 9em; font-size: 12px; }
+html[data-m] #weather-slot .wx-x { min-width: 44px; min-height: 44px; }
+html[data-m] #weather-slot .wx-body { max-height: calc(100svh - var(--m-top, 68px) - var(--m-floor, 76px) - var(--m-drone, 0px) - 70px); overscroll-behavior: contain; }
+html[data-m] #weather-slot :is(.wx-presets, .wx-chips) button { min-height: 36px; }
+
+/* expanded sheet: floating controls step aside */
+html[data-m][data-m-crowded] #hud > #addon-dock, html[data-m][data-m-wx-crowded] #right-col > #weather-slot { opacity: 0; visibility: hidden; pointer-events: none; }
+html[data-m].m-dragging :is(#hud > #addon-dock, #right-col > #weather-slot, #tour-root .tr-drone) { transition: none; }
+
+/* --------------------------------------------------------------- bottom row: Layers & time + airport chips */
+html[data-m] #left-col > #controls {
+  position: fixed; left: var(--m-left, 8px); bottom: var(--m-row, 16px); width: 44px; max-width: none; padding: 0; border-radius: 22px;
+  display: flex; flex-direction: column-reverse; overflow: hidden; transition: var(--m-glide);
+}
+html[data-m] #controls #panel-toggle { width: 100%; height: 44px; min-height: 44px; padding: 0; justify-content: center; border-radius: 22px; flex: none; }
+html[data-m] #controls.collapsed #panel-toggle :is(span, .chev) { display: none; }
+html[data-m] #left-col > #controls:not(.collapsed) {
+  width: min(300px, calc(100vw - var(--m-left, 8px) - var(--sa-r) - 76px)); border-radius: var(--r-lg);
+  max-height: calc(100svh - var(--m-top, 68px) - var(--m-row, 16px) - 8px);
+}
+html[data-m] #controls:not(.collapsed) #panel-toggle { justify-content: flex-start; padding: 0 12px; }
+html[data-m] #controls:not(.collapsed) .chev { transform: rotate(45deg) translate(-2px, -2px); }
+html[data-m] #controls .body { border-top: 0; border-bottom: 1px solid var(--line); overflow: hidden auto; overscroll-behavior: contain; min-height: 0; }
+html[data-m] #controls .row { min-height: 44px; }
+html[data-m] #controls .btns button { height: 44px; }
+html[data-m] #controls select { height: 36px; font-size: 14px; }
+html[data-m] #controls input[type="checkbox"] { width: 18px; height: 18px; }
+html[data-m] #controls #legend { position: static; width: auto; margin: 6px 8px 8px; padding: 8px 10px 6px; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface); }
+html[data-m][data-m-layers] :is(#right-col > #weather-slot, #hud > #quick, #hud > #replay-bar) { opacity: 0; visibility: hidden; pointer-events: none; }
+
+html[data-m] #hud > #quick {
+  display: flex; position: fixed; left: calc(var(--m-left, 8px) + 52px); right: calc(var(--sa-r) + 8px); bottom: var(--m-row, 16px);
+  height: 44px; margin: 0; max-width: none; padding: 0 2px 0 12px; transition: var(--m-glide);
+}
+html[data-m] #quick .qlabel { font-size: 0; gap: 0; }
+html[data-m] #quick .qchips { height: 100%; align-items: center; scroll-snap-type: x proximity; }
+html[data-m] #quick .qchips button { height: 44px; min-height: 44px; padding: 0 10px; font-size: 12px; scroll-snap-align: start; }
+html[data-m]:not([data-m-row]) :is(#left-col > #controls, #hud > #quick) { opacity: 0; visibility: hidden; pointer-events: none; }
+
+/* replay scrubber (replay add-on): a row of the bottom stack (--m-rp, see sheet.js) */
+html[data-m] #hud > #replay-bar { left: var(--m-left, 8px); right: calc(var(--sa-r) + 8px); bottom: var(--m-rp, 68px); width: auto; height: 52px; border-radius: 26px; transform: none; transition: var(--m-glide); }
+html[data-m="side"] #hud > #replay-bar { right: calc(var(--sa-r) + 68px); max-width: 640px; }
+html[data-m]:not([data-m-rp]) #hud > #replay-bar { opacity: 0; visibility: hidden; pointer-events: none; }
+html[data-m] #replay-bar :is(.rp-live, .rp-btn) { height: 44px; min-width: 44px; border-radius: 22px; }
+
+/* map credits: one quiet line under the chip row, clear of the home indicator */
+html[data-m] .cesium-widget-credits, html[data-m] .credits { bottom: calc(var(--sa-b) + 1px) !important; right: calc(var(--sa-r) + 8px); max-width: calc(100vw - 16px); overflow: hidden; white-space: nowrap; }
+/* the aircraft-model attribution link (render/aircraftLayer.js): same line, left; under the HUD so sheets cover it */
+html[data-m] #model-credits { z-index: 9; right: auto; left: calc(var(--sa-l) + 4px); bottom: calc(var(--sa-b) + 1px); }
+
+/* --------------------------------------------------------------- drone cam / tour / spotter panels (tour add-on) */
+html[data-m] #tour-root .tr-drone { bottom: var(--m-floor, 16px); width: auto; max-width: none; padding: 8px 8px 9px 14px; transform: translateY(8px); transition: opacity .4s, transform .4s, visibility 0s .4s; }
+html[data-m] #tour-root .tr-drone.live { transform: none; transition: opacity .4s, transform .4s, bottom .26s var(--ease), left .26s var(--ease); }
+html[data-m="bottom"] #tour-root .tr-drone { left: calc(var(--sa-l) + 8px); right: calc(var(--sa-r) + 8px); }
+html[data-m="side"] #tour-root .tr-drone { left: var(--m-left, 8px); right: calc(var(--sa-r) + 68px); max-width: 560px; }
+html[data-m]:not([data-m-drone]) #tour-root .tr-drone { opacity: 0; visibility: hidden; }
+html[data-m] #tour-root :is(.tr-dr-t, .tr-dr-keys, .tr-dr-route) { display: none; } /* the flight sheet shows who it is */
+html[data-m] #tour-root .tr-dr-h { flex-wrap: wrap; row-gap: 4px; }
+html[data-m] #tour-root .tr-dr-pre { flex: 1 1 auto; justify-content: space-between; }
+html[data-m] #tour-root .tr-dr-pre button { flex: 1; justify-content: center; height: 44px; padding: 0 8px; font-size: 12px; }
+html[data-m] #tour-root .tr-dr-ib { width: 44px; height: 44px; }
+html[data-m] #tour-root :is(.tr-dr-ib[data-a="lb"], .tr-dr-badge) { display: none; }
+html[data-m] #tour-root .tr-dr-below { margin-top: 6px; }
+html[data-m] #tour-root :is(.tr-ctl, .tr-spot) { top: var(--m-top, 68px); }
+html[data-m] #tour-root :is(.tr-ctl, .tr-spot) button { width: 44px; height: 44px; }
+html[data-m] #tour-root .tr-spot { width: calc(100vw - 16px - var(--sa-l) - var(--sa-r)); }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-m] :is(#flight, #airport, #nm-panel, #hud > #addon-dock, #right-col > #weather-slot, #left-col > #controls, #hud > #quick) { transition: none; animation: none; }
+}

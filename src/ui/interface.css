@@ -54,44 +54,8 @@ html[data-input-modality="keyboard"] :is(#flight, #airport, #flight.closing, #ai
   #hud button.primary:hover:not(:disabled) { box-shadow: 0 0 0 3px var(--accent-soft); }
   #results .res:hover { background-color: var(--accent-soft); }
 }
-@media (max-width: 700px) {
-  :root { --top: 126px; --edge: 10px; }
-  #topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 7px 12px; height: 104px; min-height: 104px; padding: 10px 12px; }
-  #topbar .brand { grid-row: 1; grid-column: 1; }
-  #topbar .stat { grid-row: 1; grid-column: 2; }
-  #topbar #help-btn { grid-row: 1; grid-column: 3; }
-  #topbar .searchbox { grid-row: 2; grid-column: 1 / -1; min-width: 0; max-width: none; width: 100%; }
-  #topbar .clock, #topbar #sources { display: none; }
-  #topbar .brand { font-size: 13px; letter-spacing: .06em; }
-  #topbar .brand .mark { width: 24px; height: 24px; }
-  #topbar .searchbox input { font-size: 14px; }
-  #topbar .stat b { font-size: 15px; }
-  #controls { max-width: calc(100vw - 24px); }
-  #left-col #controls { width: 100%; max-width: none; }
-  #hud > #left-col { top: auto; bottom: var(--edge); width: auto; left: var(--edge); right: var(--edge); max-height: min(65svh, calc(100svh - 186px)); }
-  #left-col > .spacer { display: none; }
-  #hud > #right-col { top: calc(var(--top) + 56px); right: var(--edge); width: calc(100vw - 2 * var(--edge)); bottom: var(--edge); }
-  #hud:has(#flight:not([hidden])) #airport { display: none; }
-  #addon-dock { top: var(--top); transform: none; right: var(--edge); width: auto; max-height: 48px; flex-direction: row; gap: 4px; padding: 3px; }
-  #addon-dock > button, #addon-dock > :not(button) > button { width: 40px !important; height: 40px !important; }
-  #hud > #legend, #hud > #perf { display: none; }
-  #cam-mode { top: calc(var(--top) + 54px); max-width: calc(100vw - 24px); font-size: 10px; white-space: normal; text-align: center; letter-spacing: .04em; }
-  #airport > header .cs { font-size: 20px; }
-  #hud .icon-btn { min-width: 40px; min-height: 40px; }
-}
+/* phones / tablets / narrow windows: src/ui/mobile.css (html[data-m], set by src/ui/sheet.js) */
 @media (prefers-reduced-motion: reduce) {
   #flight, #airport, #flight.closing, #airport.closing { animation: none; }
   #hud :is(button, input, select), #addon-dock button, #dock-more button { transition-duration: 0s; }
-}
-@media (max-width: 700px) and (max-height: 500px) and (min-width: 500px) {
-  :root { --top: 76px; }
-  #topbar { display: flex; height: 56px; min-height: 56px; padding: 7px 12px; gap: 10px; }
-  #topbar .searchbox { flex: 1; min-width: 120px; }
-  #topbar .brand { flex: none; }
-  #topbar .stat { display: none; }
-  #hud > #left-col { top: var(--top); right: auto; width: min(320px, 55vw); max-height: none; }
-  #hud > #right-col { top: var(--top); right: 64px; width: calc(100vw - min(320px, 55vw) - 94px); }
-  #flight .fc-head { padding: 10px 14px; }
-  #flight .fc-eyebrow { display: none; }
-  #addon-dock { top: var(--top); flex-direction: column; max-height: calc(100svh - 90px); }
 }

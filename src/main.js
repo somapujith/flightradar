@@ -19,6 +19,7 @@ import { HUD, fmtUtc } from "./ui/hud.js";
 import { FlightPreview } from "./ui/flightPreview.js";
 import { setStartupLoading, updateStartupTraffic } from "./ui/startup.js";
 import "./ui/dock.js"; // compact right dock + automatic airport visual modes (self-installing)
+import "./ui/sheet.js"; // phones / tablets: bottom sheets, compact layout, fat-finger touch picking (self-installing)
 
 const state = {
   mode: "live", // live-only (see setMode)

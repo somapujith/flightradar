@@ -5,6 +5,8 @@
 //
 // Presets: 1 = map (straight down from ~2 km) · 2 = classic drone (~45°) · 3 = low chase beside
 // the wing. Mouse: wheel = height/distance, drag = orbit (yaw / pitch), double-click = reset.
+// Touch: one-finger drag = orbit, pinch = distance, two-finger vertical drag = height (the drone
+// climbs / descends, keeping its horizontal stand-off), double-tap = reset.
 import { Cartesian3, Cartographic, Frame, Damp, Pose, applyPose, clamp, lerp, smoothstep, angDiff, norm360, gcDist, D2R, R2D, WGS84 } from "./math.js";
 import { Transition } from "./transition.js";
 import { targetOf, metaOf } from "./shots.js";
@@ -142,26 +144,110 @@ export class Drone {
   // ------------------------------------------------------------------ input
   installInput() {
     const canvas = this.D.scene.canvas;
+    // touch / pen contacts on the canvas (pointerId -> position); a mouse uses this.drag only
+    const pts = new Map();
+    let two = null;     // two-finger gesture: { d, my, mode: null | "pinch" | "crane", sd, sy }
+    let lastTap = null; // { t, x, y } of the previous single-finger tap (double-tap = reset)
+    const pair = () => {
+      const [a, b] = pts.values();
+      return { d: Math.hypot(a.x - b.x, a.y - b.y), my: (a.y + b.y) / 2 };
+    };
+    const orbit = (dx, dy) => {
+      const pr = PRESETS[this.preset];
+      this.uYaw += dx * 0.25;
+      this.uPitch = clamp(this.uPitch + dy * 0.18, 2 - pr.pitch, 89.5 - pr.pitch);
+    };
     canvas.addEventListener("pointerdown", e => {
-      if (!this.active || (e.button !== 0 && e.button !== 2)) return;
-      this.drag = { x: e.clientX, y: e.clientY };
+      if (!this.active) return;
+      if (e.pointerType === "mouse") {
+        if (e.button !== 0 && e.button !== 2) return;
+        this.drag = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, moved: false });
+      if (pts.size === 1) this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      else {
+        this.drag = null; // a second finger turns the orbit into a pinch / height gesture
+        lastTap = null;
+        for (const p of pts.values()) p.moved = true;
+        if (pts.size === 2) { const g = pair(); two = { ...g, mode: null, sd: g.d, sy: g.my }; }
+      }
     });
     window.addEventListener("pointermove", e => {
+      if (!this.active) return;
+      const p = e.pointerType === "mouse" ? null : pts.get(e.pointerId);
+      if (p) {
+        p.x = e.clientX; p.y = e.clientY;
+        if (Math.hypot(p.x - p.x0, p.y - p.y0) > 10) p.moved = true;
+        if (pts.size === 2 && two) {
+          const g = pair();
+          // lock onto the dominant gesture: spreading / closing fingers = distance, a parallel
+          // vertical slide = height
+          if (!two.mode) {
+            const dd = Math.abs(g.d - two.sd), dy = Math.abs(g.my - two.sy);
+            if (dd > 14 && dd > dy * 0.8) two.mode = "pinch";
+            else if (dy > 14) two.mode = "crane";
+          }
+          if (two.mode === "pinch" && g.d > 8 && two.d > 8) this.zoom = clamp(this.zoom * (two.d / g.d), 0.22, 7);
+          else if (two.mode === "crane") this.crane(g.my - two.my);
+          two.d = g.d; two.my = g.my;
+          return;
+        }
+      }
       const d = this.drag;
-      if (!d || !this.active) return;
-      const pr = PRESETS[this.preset];
-      this.uYaw += (e.clientX - d.x) * 0.25;
-      this.uPitch = clamp(this.uPitch + (e.clientY - d.y) * 0.18, 2 - pr.pitch, 89.5 - pr.pitch);
+      if (!d || (d.id !== undefined && d.id !== e.pointerId)) return;
+      orbit(e.clientX - d.x, e.clientY - d.y);
       d.x = e.clientX; d.y = e.clientY;
     }, { passive: true });
-    window.addEventListener("pointerup", () => { this.drag = null; });
-    window.addEventListener("blur", () => { this.drag = null; });
+    const up = e => {
+      if (e.pointerType === "mouse") { this.drag = null; return; }
+      const p = pts.get(e.pointerId);
+      if (!p) return;
+      pts.delete(e.pointerId);
+      if (pts.size < 2) two = null;
+      if (pts.size === 1) {
+        // lifting one of two fingers: keep orbiting with the other, without a jump
+        const [[id, q]] = pts;
+        this.drag = this.active ? { x: q.x, y: q.y, id } : null;
+        return;
+      }
+      if (pts.size) return;
+      this.drag = null;
+      // input timestamps, not processing time: a busy frame must not split a double-tap
+      if (!this.active || e.type !== "pointerup" || p.moved || e.timeStamp - p.t0 > 350) { lastTap = null; return; }
+      const now = e.timeStamp;
+      if (lastTap && now - lastTap.t < 300 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
+        lastTap = null;
+        // a synthetic dblclick (after the tap's own click handlers ran) resets the framing here and
+        // also cancels the "tap on empty sky leaves the drone cam" timer of the tour add-on
+        const x = p.x, y = p.y;
+        setTimeout(() => canvas.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window })), 0);
+      } else lastTap = { t: now, x: p.x, y: p.y };
+    };
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", () => { this.drag = null; pts.clear(); two = null; });
     canvas.addEventListener("wheel", e => {
       if (!this.active) return;
       e.preventDefault();
       this.zoom = clamp(this.zoom * (e.deltaY > 0 ? 1.12 : 1 / 1.12), 0.22, 7);
     }, { passive: false });
     canvas.addEventListener("dblclick", () => { if (this.active) this.reset(); });
+  }
+
+  /** Two-finger height: fingers up = climb. Scales the drone's height above the aircraft while its
+   *  horizontal stand-off stays put (pitch and distance change together; straight down = height). */
+  crane(dyPx) {
+    if (!dyPx || !this.active) return;
+    const pr = PRESETS[this.preset];
+    const lo = Math.max(1, 2 + pr.alpha), hi = Math.min(89.7, 89.5 + pr.alpha); // elevation range (pitch 2..89.5°)
+    const el = clamp(pr.pitch + this.uPitch + pr.alpha, lo, hi) * D2R;
+    const h = Math.cos(el), z = Math.sin(el) * Math.exp(-dyPx / 260); // unit distance: stand-off, new height
+    const want = Math.atan2(z, h) * R2D, el2 = clamp(want, lo, hi);
+    // inside the range: same stand-off, new height; at the top keep the height, at the bottom the stand-off
+    const r = want > hi ? z / Math.sin(el2 * D2R) : want < lo ? h / Math.cos(el2 * D2R) : Math.hypot(h, z);
+    this.uPitch = el2 - pr.alpha - pr.pitch;
+    this.zoom = clamp(this.zoom * r, 0.22, 7);
   }
 
   // ------------------------------------------------------------------ camera
