@@ -10,6 +10,8 @@ export class Speaker {
     this.voices = { atc: null, pilot: null, atis: null };
     this.onstate = null;
     this.mode = null; // "atis" while the ATIS broadcast is playing
+    this.volume = 0.95; // utterance volume (the sound add-on's drone radio speaks quieter)
+    this.onspeak = null; // optional (item, speaking) hook: radio squelch / static around each line
     if (!this.ok) return;
     this.pickVoices();
     try { synth.addEventListener?.("voiceschanged", () => this.pickVoices()); } catch { /* old API */ }
@@ -72,13 +74,14 @@ export class Speaker {
     if (v) { u.voice = v; u.lang = v.lang; } else u.lang = this.us ? "en-US" : "en-GB";
     u.rate = item.role === "pilot" ? 1.18 : item.role === "atis" ? 1.04 : 1.12;
     u.pitch = item.role === "pilot" ? (v === this.voices.atc ? 0.78 : 0.95) : item.role === "atis" ? 1.0 : 1.06;
-    u.volume = 0.95;
+    u.volume = this.volume;
     this.busy = true;
     let done = false;
-    const next = () => { if (done) return; done = true; this.busy = false; clearTimeout(guard); setTimeout(() => this.pump(), item.atis ? 120 : 380); };
+    const next = () => { if (done) return; done = true; this.busy = false; clearTimeout(guard); try { this.onspeak?.(item, false); } catch { /* hook */ } setTimeout(() => this.pump(), item.atis ? 120 : 380); };
     // some engines never fire onend (or have no audio device): don't wedge the queue
     const guard = setTimeout(next, 2500 + item.text.length * 110);
     u.onend = next; u.onerror = next;
+    u.onstart = () => { try { this.onspeak?.(item, true); } catch { /* hook */ } };
     try { synth.speak(u); } catch { next(); }
   }
 }
