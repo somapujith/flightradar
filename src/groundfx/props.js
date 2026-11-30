@@ -7,8 +7,9 @@ import * as Cesium from "cesium";
 import { staticLighting } from "../render/aircraftLayer.js";
 
 /** vehicle kind -> manifest prop keys to try (first match wins). Kinds not listed stay procedural
- *  (tug, belt loader, catering high-loader and baggage train are animated / purpose-built). */
-const WANT = { car: ["follow_me"], fuel: ["fuel_truck"], bus: ["apron_bus"], cone: ["cone"] };
+ *  (tug, belt loader, catering high-loader, fuel, GPU, lavatory truck and baggage train are animated
+ *  or purpose-built, and share one look). */
+const WANT = { car: ["follow_me"], bus: ["apron_bus"] };
 
 export class PropLibrary {
   constructor() { this.entries = new Map(); this.loaded = false; }
