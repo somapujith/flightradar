@@ -368,7 +368,9 @@ export class GroundFX {
     // the rotunda must be ahead of the door and outboard of the left side (no tunnel through the nose)
     const ra = (br.Rx - F.x) * F.fx + (br.Ry - F.y) * F.fy, rc = (br.Rx - F.x) * F.rx + (br.Ry - F.y) * F.ry;
     if (ra < a - 3 || rc > -(g.r * s + 2.5)) return null;
-    out.az = Math.atan2(dx, dy) * R2D; out.len = len; out.z = clamp(g.doorZ * s, 1.4, 7); out.cab = norm360(F.hdg + 90);
+    // + the paved-surface lift the aircraft layer stands the model on (entry.fx.surfaceM, ~0.1 m at stands)
+    const surf = Number.isFinite(tr.lv.e?.fx?.surfaceM) ? tr.lv.e.fx.surfaceM : 0;
+    out.az = Math.atan2(dx, dy) * R2D; out.len = len; out.z = clamp(g.doorZ * s + surf, 1.4, 7.2); out.cab = norm360(F.hdg + 90);
     return out;
   }
 
