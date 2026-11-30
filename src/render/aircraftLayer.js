@@ -7,6 +7,12 @@
 // steering, rotation / climb attitude / flare, landing + taxi light beams with a light pool on the
 // ground, strobe / beacon / nav light wash on the skin, cabin windows dimmed for take-off / landing.
 //
+// ---- how fresh layer.entries are (lat / lon / h / altFt / gs / vs / hdg / phase_ / pos / d2 ...)
+// Sampled every frame within 632 km, every 3rd frame to 2,000 km, every 8th beyond. Aircraft that
+// cannot be on screen (outside the view or behind the Earth, and beyond the model / label range) are
+// sampled about every 32nd frame only (cullSetup). Always every frame: the selected and hovered
+// aircraft, camera / drone / tour / spotter targets and aircraft holding an effects trail (pinEntries).
+//
 // ---- shared per-aircraft visual state: entry.fx (for other add-ons, e.g. aircraft particle FX)
 // Read it from layer.entry(id).fx (or iterate layer.modelled). It exists for aircraft that hold a 3D
 // model (the nearest ~70 within 70 km); it is updated every frame before rendering and the object is
@@ -61,7 +67,46 @@ const LABEL_NEAR = 400; // parked aircraft closer than this (m) still get a labe
 const FAR2 = 4e11; // (632 km)^2: beyond this aircraft are re-sampled every 3rd frame...
 const VFAR2 = 4e12; // (2000 km)^2: ...and beyond this every 8th
 const ROT_TOL = 0.5 * D2R; // icon heading change worth writing (rad)
+/** first frame after `frame` on which an entry at squared distance d2 is due for sampling (tiers above) */
+function nextDue(frame, d2, e) {
+  if (d2 > VFAR2) return frame + 1 + ((8 - ((frame + 1 + e.ph8) & 7)) & 7);
+  if (d2 > FAR2) return frame + 1 + ((3 - ((frame + 1 + e.phase) % 3)) % 3);
+  return frame + 1;
+}
 const byD2 = (a, b) => a.d2 - b.d2;
+// ---- culling of traffic nobody can see (update -> cullSetup / isHidden)
+// never culled within this distance (models + hysteresis, nearby effects); labels' range is added per frame
+const FRESH_MIN2 = (MODEL_RANGE * 1.25) ** 2;
+// icon reach: half-diagonal (it rotates) of the largest icon (heavy, 96px sprite * ICON_SCALE * 1.42)
+// at scale 1, + 2 px; times the scale-by-distance factor (ICON_SBD: <= 1.08, 0.36 beyond 12,000 km)
+const ICON_REACH_PX = (96 * ICON_SCALE * 1.42) / Math.SQRT2;
+const CULL_PX = ICON_REACH_PX * 1.08 + 2;
+// frustum margin for camera motion: camera controllers (follow / drone / tour) move the camera after
+// this update, and far traffic is only tested on its tier frames (every 3rd beyond 632 km): at least
+// CULL_TURN, or CULL_TURN_K x the recent per-frame camera turn (+ translation seen from the nearest culled)
+const CULL_TURN = 4 * D2R, CULL_TURN_K = 4.5;
+// WGS84 radii; the occluder is the ellipsoid shrunk by 1 km (terrain / sea below it: Dead Sea -430 m)
+const RA = 6378137.0, RB = 6356752.314245179, IA = 1 / RA, IB = 1 / RB;
+const OCC = 1 - 1000 * IB;
+// icon scale-by-distance upper bound at squared distance d2: ICON_SBD interpolated linearly in d2
+// (Cesium's curve falls at least this fast)
+const SBD_N2 = 6e4 ** 2, SBD_F2 = 1.2e7 ** 2;
+const sbdMax = d2 => (d2 >= SBD_F2 ? 0.36 : d2 <= SBD_N2 ? 1.08 : 1.08 - 0.72 * ((d2 - SBD_N2) / (SBD_F2 - SBD_N2)));
+const WGS84_R2 = Ellipsoid.WGS84.radiiSquared;
+/** Cartesian3.fromDegrees(lon, lat, h, Ellipsoid.WGS84) with the same arithmetic (bit-identical),
+ *  keeping the trig of the position for the caller (out: x, y, z, sinLat, cosLat, sinLon, cosLon) */
+function geodeticToCartesian(lonDeg, latDeg, h, out) {
+  const lon = lonDeg * Cesium.Math.RADIANS_PER_DEGREE, lat = latDeg * Cesium.Math.RADIANS_PER_DEGREE;
+  const cosLat = Math.cos(lat), sinLat = Math.sin(lat), cosLon = Math.cos(lon), sinLon = Math.sin(lon);
+  let nx = cosLat * cosLon, ny = cosLat * sinLon, nz = sinLat;
+  const mag = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  nx = nx / mag; ny = ny / mag; nz = nz / mag;
+  const kx = WGS84_R2.x * nx, ky = WGS84_R2.y * ny, kz = WGS84_R2.z * nz;
+  const gamma = Math.sqrt(nx * kx + ny * ky + nz * kz);
+  out.x = kx / gamma + nx * h; out.y = ky / gamma + ny * h; out.z = kz / gamma + nz * h;
+  out.sinLat = sinLat; out.cosLat = cosLat; out.sinLon = sinLon; out.cosLon = cosLon;
+  return out;
+}
 // moving parts (gear, flaps, spoilers, fans) are drawn when the aircraft is at least this many px
 // long on screen and shown near true size; light beams / pools / prop discs from FX_PX. Caps per
 // quality tier (low .. ultra), nearest first.
@@ -210,6 +255,19 @@ export class AircraftLayer {
     this._u4 = new Cesium.Cartesian4();
     this._cw = new Cartesian3();
     this.fxStats = { rigs: 0, fx: 0, ms: 0 };
+    // culling of hidden traffic (cullSetup); cullOff = true samples everything at the tier rates (A/B, debugging)
+    this.cullOff = false;
+    this.loopFast = true; // false: visit every track every frame (A/B, debugging; see fastSkip)
+    this.cullStats = { on: false, hidden: 0, sampled: 0 };
+    this._cull = {
+      fresh2: 0, mask: 31, mpp: 0, cx: 0, cy: 0, cz: 0,
+      frustum: false, dx: 0, dy: 0, dz: 0, rx: 0, ry: 0, rz: 0, ux: 0, uy: 0, uz: 0, cosX: 0, sinX: 0, cosY: 0, sinY: 0,
+      horizon: false, sx: 0, sy: 0, sz: 0, scc: 0,
+      holiday: 0, rpOn: false, rpT0: 0, rpW0: 0, rpSpeed: 1, rpPaused: false,
+    };
+    this.pos3 = { x: 0, y: 0, z: 0, sinLat: 0, cosLat: 1, sinLon: 0, cosLon: 1 };
+    this._camMo = { ok: false, w: 0, dx: 0, dy: 0, dz: 0, ux: 0, uy: 0, uz: 0, px: 0, py: 0, pz: 0 }; // camera motion (cullSetup)
+    this._jumpPos = new Cartesian3(); // camera position of the last distance refresh (reDistance)
     this.loadWebManifest();
     setLiveryFleet(this.fleet, (type, category) => this.modelKeyFor({ category, meta: { type } }));
   }
@@ -382,42 +440,81 @@ export class AircraftLayer {
     near.length = 0; labelCands.length = 0;
     const labelRange2 = clamp(camH * 2.2, 40000, 700000) ** 2;
     const fovy = cam.frustum.fovy || 1;
-    const mpp = (this.mpp = 2 * Math.tan(fovy / 2) / Math.max(300, scene.canvas.clientHeight));
+    const mpp = (this.mpp = 2 * Math.tan(fovy / 2) / Math.max(300, this.canvasHeight()));
     // icon writes are dirty-checked: a moved position is only written once it is worth ~0.5 px
     const posTol2 = (0.5 * mpp) ** 2;
     const selId = this.selectedId, hovId = this.hoverId;
+    this.reDistance(camPos, camH, frame);
+    // off-screen / behind-the-Earth traffic (see cullSetup): sampled at a low rate only
+    const cull = this.cullSetup(cam, camPos, mpp, labelRange2, frame);
+    const fresh2 = cull ? cull.fresh2 : Infinity;
+    const cs = this.cullStats;
+    cs.hidden = 0; cs.sampled = 0; cs.on = !!cull;
+    // Tracks whose sampling tier is not due this frame are skipped without touching their entry
+    // (ac._layerNext: the next frame that would sample or test it); see fastSkip for when all are visited
+    const fast = this.fastSkip(sources, selId, hovId);
+    const P = this.pos3;
     let n = 0, seen = 0;
     for (const src of sources) {
       // aircraftValues(): plain Map iterator (a generator allocates a result object per aircraft)
       for (const ac of src.aircraftValues ? src.aircraftValues() : src.aircraft()) {
         if (ac.fix === null) continue; // live track without a position yet
-        let e = this.entries.get(ac.id);
-        if (!e) e = this.createEntry(ac);
+        n++;
+        if (fast && frame < ac._layerNext) continue;
+        // entry lookup cached on the track (a Map lookup per aircraft per frame otherwise); a removed
+        // entry is marked dead, so a track re-shown later finds / creates its current one
+        let e = ac._layerEntry;
+        if (e === undefined || e === null || e.dead) {
+          e = this.entries.get(ac.id);
+          if (!e) e = this.createEntry(ac);
+          ac._layerEntry = e;
+        }
         e.ac = ac;
         if (e.frame !== frame) { e.frame = frame; seen++; }
-        n++;
         // Focus tint is independent of altitude colour and updates even for far traffic whose
         // position sampling is skipped this frame. Hovered traffic remains easy to identify.
         const dim = !!selId && ac.id !== selId && ac.id !== hovId;
         if (e.dim !== dim && e.color) this.setDisplayColor(e, dim);
-        // tiered sampling: far traffic every 3rd frame, very far (globe view) every 8th; at those
-        // distances that is far below a pixel of motion. Selected / hovered always.
-        if (e.d2 > FAR2 && ac.id !== selId && ac.id !== hovId) {
-          if (e.d2 > VFAR2 ? (frame + e.ph8) % 8 !== 0 : (frame + e.phase) % 3 !== 0) continue;
+        // Selected / hovered / camera targets (e.pin, see pinEntries) are always sampled.
+        if (e.pin !== frame && ac.id !== selId && ac.id !== hovId) {
+          const d2 = e.d2;
+          // tiered sampling: far traffic every 3rd frame, very far (globe view) every 8th; at those
+          // distances that is far below a pixel of motion.
+          // (e.jump: much closer after a camera jump, sampled now - see reDistance)
+          if (e.jump !== frame && d2 > FAR2 && (d2 > VFAR2 ? ((frame + e.ph8) & 7) !== 0 : (frame + e.phase) % 3 !== 0)) { ac._layerNext = nextDue(frame, d2, e); continue; }
+          // Hidden (off-screen beyond a margin / behind the Earth) and outside the zone models, labels
+          // and effects read every frame: refreshed ~every 32nd frame only, for add-ons that scan all
+          // traffic. Tested on every sampling frame, so it is sampled again as soon as it nears the
+          // view; its icon (normal dirty-checked writes) is never more than those frames old. The test
+          // uses the last sampled position, valid while the track moves continuously: a new fix that
+          // was not blended (snapped: from === null) can jump anywhere, so that one is sampled first.
+          if (d2 > fresh2 && (ac.fix === e.fixSeen || ac.from !== null) && this.isHidden(e, cull)) {
+            cs.hidden++;
+            if (((frame + e.ph32) & cull.mask) >= (d2 > VFAR2 ? 8 : d2 > FAR2 ? 3 : 1)) { ac._layerNext = nextDue(frame, e.d2, e); continue; }
+          }
         }
+        cs.sampled++;
         ac.sample(now, st);
+        e.fixSeen = ac.fix;
         e.altFt = st.altFt; e.gnd = st.gnd; e.hdg = st.hdg; e.gs = st.gs; e.vs = st.vs; e.phase_ = st.phase;
         e.lat = st.lat; e.lon = st.lon; e.h = st.h; e.pitch = st.pitch; e.roll = st.roll; e.lights = st.lights; e.gear = st.gear; e.agl = st.agl;
-        Cartesian3.fromDegrees(st.lon, st.lat, st.h, Ellipsoid.WGS84, e.pos);
-        const d2 = (e.d2 = Cartesian3.distanceSquared(camPos, e.pos));
-        const bb = e.bb;
+        // = Cartesian3.fromDegrees(st.lon, st.lat, st.h, Ellipsoid.WGS84, e.pos), same arithmetic,
+        // sharing its trig with the icon's north axis below
+        geodeticToCartesian(st.lon, st.lat, st.h, P);
+        const pos = e.pos;
+        pos.x = P.x; pos.y = P.y; pos.z = P.z;
+        const cx = camPos.x - pos.x, cy = camPos.y - pos.y, cz = camPos.z - pos.z;
+        const d2 = (e.d2 = cx * cx + cy * cy + cz * cz);
+        ac._layerNext = nextDue(frame, d2, e);
+        const bb = e.bb, bp = e.bbPos;
         // every billboard write marks it dirty (and above 10% dirty Cesium re-uploads the whole
         // collection): only write what changed visibly
-        if (Cartesian3.distanceSquared(e.bbPos, e.pos) > posTol2 * d2 || !(e.bbPos.x === e.bbPos.x) || ac.id === selId) {
-          Cartesian3.clone(e.pos, e.bbPos);
-          bb.position = e.pos;
-          const la = st.lat * D2R, lo = st.lon * D2R, sl = Math.sin(la);
-          this._n.x = -sl * Math.cos(lo); this._n.y = -sl * Math.sin(lo); this._n.z = Math.cos(la);
+        const bx = bp.x - pos.x, by = bp.y - pos.y, bz = bp.z - pos.z;
+        if (bx * bx + by * by + bz * bz > posTol2 * d2 || !(bp.x === bp.x) || ac.id === selId) {
+          bp.x = pos.x; bp.y = pos.y; bp.z = pos.z;
+          bb.position = pos;
+          // local north (the icon's rotation axis)
+          this._n.x = -P.sinLat * P.cosLon; this._n.y = -P.sinLat * P.sinLon; this._n.z = P.cosLat;
           bb.alignedAxis = this._n;
         }
         const rot = -st.hdg * D2R;
@@ -435,10 +532,14 @@ export class AircraftLayer {
         if (d2 < labelRange2) labelCands.push(e);
       }
     }
-    // removals (only when some entry was not seen this frame)
-    if (seen < this.entries.size) {
+    // removals (only when some entry was not seen this frame: with skipped tracks, when fewer tracks
+    // have a position than there are entries - one source, one entry per id - then mark all seen)
+    if ((fast ? n : seen) < this.entries.size) {
+      if (fast) this.markSeen(sources, frame);
       for (const [id, e] of this.entries) {
         if (e.frame !== frame) {
+          e.dead = true; // tracks holding it (ac._layerEntry) look their entry up again
+          if (e.ac && e.ac._layerEntry === e) e.ac._layerNext = 0;
           this.releaseIcon(e.bb);
           this.releaseModel(e);
           if (e.label) { this.labels.remove(e.label); e.label = null; this.labelled.delete(e); }
@@ -509,6 +610,49 @@ export class AircraftLayer {
     this.stats.icons = n;
     this.stats.models = models;
     if (this.hidden) this.applyHidden();
+    else this.keepStreaming();
+  }
+
+  /** Keeps the icon and label billboard collections on Cesium's streaming update path. A
+   *  BillboardCollection re-creates ALL its vertex arrays (typed arrays for every billboard + new GL
+   *  buffers) whenever the set of billboard properties changed since its last re-creation differs from
+   *  the set it was created for (see src/airport/bbStream.js). The label glyphs re-created ~9x a second
+   *  at EGLL (text updates dirty glyph image / offset on some frames only; ~1,000 glyphs each time) and
+   *  the icons (~5,000+) whenever the mix of changed properties shifted (selection ring scale, leader
+   *  depth / eye offset, frames without rotations). One invisible billboard (icons) and one invisible
+   *  label (glyph + background) that change every property this layer ever changes, each frame, keep
+   *  that set constant. */
+  keepStreaming() {
+    if (this.keepOff) return; // A/B, debugging
+    const f = (this._keepF = this._keepF ? 0 : 1);
+    let k = this._keepIcon;
+    if (!k) {
+      k = this._keepIcon = this.icons.add({ image: this.glow, show: false, scale: 0, color: KEEP_C[0], position: KEEP_P[0], alignedAxis: KEEP_AXIS[0], disableDepthTestDistance: 0 });
+    }
+    k.show = !!f; k.position = KEEP_P[f]; k.eyeOffset = KEEP_EYE[f]; k.scale = f * 1e-6; k.color = KEEP_C[f];
+    k.rotation = f * 1e-3; k.alignedAxis = KEEP_AXIS[f]; k.disableDepthTestDistance = f * 1e-3;
+    // label glyphs / backgrounds: only while labels are shown (an empty collection has nothing to rebuild)
+    const any = this.labelled.size > 0 && this.labels.show;
+    let kl = this._keepLabel;
+    if (!any) { if (kl?.show) kl.show = false; return; }
+    if (!kl) {
+      kl = this._keepLabel = this.labels.add({
+        text: "0", font: LABEL_FONT, fillColor: KEEP_C[0], style: Cesium.LabelStyle.FILL, show: false,
+        pixelOffset: KEEP_PX[0], horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        disableDepthTestDistance: 0, showBackground: true, backgroundColor: KEEP_C[0], backgroundPadding: LABEL_PAD,
+        scaleByDistance: LABEL_SBD, position: KEEP_P[0],
+      });
+    }
+    // anchored 1 km under a shown label (keeps the collection's bounds where the labels are)
+    let a = null;
+    for (const e of this.labelled) { a = e.label?.position; if (a) break; }
+    if (a) {
+      Ellipsoid.WGS84.geodeticSurfaceNormal(a, scratchKeep);
+      Cartesian3.multiplyByScalar(scratchKeep, f ? -1000.001 : -1000, scratchKeep);
+      kl.position = Cartesian3.add(a, scratchKeep, scratchKeep);
+    }
+    kl.show = !!f; kl.text = f ? "1" : "0"; kl.fillColor = KEEP_C[f]; kl.backgroundColor = KEEP_C[f];
+    kl.eyeOffset = KEEP_EYE[f]; kl.pixelOffset = KEEP_PX[f]; kl.disableDepthTestDistance = f * 1e-3;
   }
 
   /** Hide / restore every aircraft visual (icons, models, lights, labels, selection, trail, route).
@@ -531,6 +675,170 @@ export class AircraftLayer {
     if (this.selBlob) this.selBlob.show = false;
   }
 
+  /** The camera jumped or flew far (10% of its height) since entry distances were last measured:
+   *  re-measure them all from their last positions, so the sampling tiers and culling fit the new view
+   *  at once instead of after up to 8 frames on distances from the old view; aircraft now over twice as
+   *  close are sampled this frame (their icons were written to the old view's coarser 0.5 px). */
+  reDistance(camPos, camH, frame) {
+    const jp = this._jumpPos;
+    const dx = camPos.x - jp.x, dy = camPos.y - jp.y, dz = camPos.z - jp.z;
+    const T = 0.1 * Math.max(camH, 2000);
+    if (dx * dx + dy * dy + dz * dz <= T * T) return;
+    jp.x = camPos.x; jp.y = camPos.y; jp.z = camPos.z;
+    for (const e of this.entries.values()) {
+      if (!(e.d2 > 0)) continue; // not sampled yet: due anyway
+      const p = e.pos, x = p.x - camPos.x, y = p.y - camPos.y, z = p.z - camPos.z;
+      const d2 = x * x + y * y + z * z;
+      // over twice as close: its icon was last written to the old view's (coarser) tolerance: sample now
+      if (d2 * 4 < e.d2) { e.jump = frame; if (e.ac) e.ac._layerNext = 0; }
+      else if (e.ac) e.ac._layerNext = nextDue(frame - 1, d2, e);
+      e.d2 = d2;
+    }
+  }
+
+  /** Whether update() may skip tracks whose tier is not due (ac._layerNext) this frame. Everything is
+   *  visited when the skipped part could do something: selection / hover changed (focus tint), the
+   *  sources changed or replay started / stopped (other track objects), or several sources (ids could
+   *  repeat). The selected / hovered aircraft are due every frame. */
+  fastSkip(sources, selId, hovId) {
+    const rp = typeof window !== "undefined" && !!window.__radar?.replay?.controller?.active;
+    const full = !this.loopFast || sources.length !== 1 || sources !== this._fsSrc || selId !== this._fsSel || hovId !== this._fsHov || rp !== this._fsRp;
+    this._fsSrc = sources; this._fsSel = selId; this._fsHov = hovId; this._fsRp = rp;
+    const se = selId != null ? this.entries.get(selId) : null, he = hovId != null ? this.entries.get(hovId) : null;
+    if (se?.ac) se.ac._layerNext = 0;
+    if (he?.ac) he.ac._layerNext = 0;
+    return !full;
+  }
+
+  /** e.frame = frame for every entry whose track has a position (removal check after a fast frame) */
+  markSeen(sources, frame) {
+    for (const src of sources) {
+      for (const ac of src.aircraftValues ? src.aircraftValues() : src.aircraft()) {
+        if (ac.fix === null) continue;
+        let e = ac._layerEntry;
+        if (e === undefined || e === null || e.dead) e = this.entries.get(ac.id);
+        if (e) e.frame = frame;
+      }
+    }
+  }
+
+  /** canvas.clientHeight without a per-frame read: reading it in the frame (preUpdate) forces a
+   *  synchronous style + layout whenever something touched the DOM since; a ResizeObserver reads it
+   *  when it changes (layout is clean in its callback) */
+  canvasHeight() {
+    const canvas = this.scene.canvas;
+    if (this._ch === undefined) {
+      this._ch = canvas.clientHeight;
+      if (typeof ResizeObserver === "function") {
+        try { new ResizeObserver(() => { this._ch = canvas.clientHeight; }).observe(canvas); }
+        catch { this._ch = null; }
+      } else this._ch = null;
+    }
+    return this._ch ?? canvas.clientHeight;
+  }
+
+  // ------------------------------------------------------------------ culling
+  /** Per-frame culling parameters, or null (no culling this frame). An aircraft is hidden when its icon
+   *  cannot be on screen: outside the view frustum widened by the largest icon's reach plus CULL_TURN,
+   *  or with the line of sight through the Earth (the ellipsoid shrunk by 1 km and, around the tangent
+   *  point, by the icon's reach, so an icon peeking over the limb counts as visible). Never culled:
+   *  aircraft within the model / label range (+ margin), the selected / hovered ones, camera / tour
+   *  targets and aircraft holding an effects trail (pinEntries). */
+  cullSetup(cam, camPos, mpp, labelRange2, frame) {
+    if (this.cullOff) return null;
+    const fr = cam.frustum, fovy = fr.fovy, aspect = fr.aspectRatio;
+    if (!(fovy > 0) || !(aspect > 0) || fr.xOffset || fr.yOffset) return null;
+    const C = this._cull;
+    const R = typeof window !== "undefined" ? window.__radar : null;
+    // Replay entered / left / seeked (every track jumps: their last positions say nothing about the new
+    // view) or re-timed: no culling until everything was sampled again (32 frames covers every tier)
+    const rp = R?.replay?.controller;
+    if (rp) {
+      const on = !!rp.active;
+      if (on !== C.rpOn || (on && (rp.T0 !== C.rpT0 || rp.W0 !== C.rpW0 || rp.speed !== C.rpSpeed || rp.paused !== C.rpPaused))) C.holiday = frame + 32;
+      C.rpOn = on; C.rpT0 = rp.T0; C.rpW0 = rp.W0; C.rpSpeed = rp.speed; C.rpPaused = rp.paused;
+    }
+    if (frame < C.holiday) return null;
+    C.fresh2 = Math.max(FRESH_MIN2, labelRange2 * 1.21);
+    C.mpp = mpp;
+    // replay at 4x / 16x: hidden traffic moves that much further between refreshes
+    const rate = rp?.active && !rp.paused ? rp.speed || 1 : 1;
+    C.mask = rate >= 16 ? 1 : rate >= 4 ? 7 : 31;
+    C.cx = camPos.x; C.cy = camPos.y; C.cz = camPos.z;
+    // camera motion since the last frame (radians, decaying peak): turn + translation as seen from the
+    // nearest culled aircraft; a jump (teleport, cut) widens the margin past 90 deg = no frustum culling
+    const d = cam.directionWC, r = cam.rightWC, u = cam.upWC, M = this._camMo;
+    if (M.ok) {
+      const turn = Math.acos(clamp(d.x * M.dx + d.y * M.dy + d.z * M.dz, -1, 1)) + Math.acos(clamp(u.x * M.ux + u.y * M.uy + u.z * M.uz, -1, 1));
+      const tx = camPos.x - M.px, ty = camPos.y - M.py, tz = camPos.z - M.pz;
+      const w = turn + Math.sqrt((tx * tx + ty * ty + tz * tz) / C.fresh2);
+      M.w = w === w ? Math.max(w, M.w * 0.85) : 10;
+    }
+    M.ok = true; M.dx = d.x; M.dy = d.y; M.dz = d.z; M.ux = u.x; M.uy = u.y; M.uz = u.z; M.px = camPos.x; M.py = camPos.y; M.pz = camPos.z;
+    // frustum: |v.right| <= tan(ax) * v.dir and |v.up| <= tan(ay) * v.dir, half-angles widened
+    const margin = CULL_PX * mpp + Math.max(CULL_TURN, CULL_TURN_K * M.w);
+    const ax = Math.atan(Math.tan(fovy / 2) * aspect) + margin, ay = fovy / 2 + margin;
+    C.frustum = ax < 1.45 && ay < 1.45;
+    if (C.frustum) {
+      C.dx = d.x; C.dy = d.y; C.dz = d.z; C.rx = r.x; C.ry = r.y; C.rz = r.z; C.ux = u.x; C.uy = u.y; C.uz = u.z;
+      C.cosX = Math.cos(ax); C.sinX = Math.sin(ax); C.cosY = Math.cos(ay); C.sinY = Math.sin(ay);
+    }
+    // horizon, in ellipsoid-scaled space (the ellipsoid is the unit sphere there); camera above the occluder
+    C.sx = camPos.x * IA; C.sy = camPos.y * IA; C.sz = camPos.z * IB;
+    C.scc = C.sx * C.sx + C.sy * C.sy + C.sz * C.sz;
+    C.horizon = C.scc > OCC * OCC && !this.globeSeeThrough();
+    this.pinEntries(frame, R);
+    return C;
+  }
+
+  /** the globe does not hide what is behind it (hidden / translucent): no horizon culling */
+  globeSeeThrough() {
+    const g = this.scene.globe;
+    return !g || !g.show || !!g.translucency?.enabled;
+  }
+
+  /** e.pin = frame for aircraft that must never be culled besides the selected / hovered one: camera /
+   *  drone / tour / spotter targets and aircraft holding an effects trail (add-ons read them each frame) */
+  pinEntries(frame, R) {
+    const pin = id => { if (id != null) { const e = this.entries.get(id); if (e) { e.pin = frame; if (e.ac) e.ac._layerNext = 0; } } };
+    pin(this.hideId);
+    pin(R?.ctx?.camCtl?.targetId);
+    const T = R?.tour;
+    if (T) {
+      try { pin(T.droneId); pin(T.spot?.targetId); pin(T.spot?.shot?.id); pin(T.director?.shot?.id); } catch { /* tour add-on not ready */ }
+    }
+    const trails = typeof window !== "undefined" ? window.__aircraftfx?.fx?.trailOf : null;
+    if (trails?.size) for (const id of trails.keys()) pin(id);
+  }
+
+  /** Is entry e hidden (cullSetup)? Tests its last sampled position against this frame's camera, and
+   *  refreshes e.d2 with that (the camera may have moved since). */
+  isHidden(e, C) {
+    const p = e.pos;
+    const vx = p.x - C.cx, vy = p.y - C.cy, vz = p.z - C.cz;
+    const vv = vx * vx + vy * vy + vz * vz;
+    e.d2 = vv;
+    if (vv <= C.fresh2) return false;
+    if (C.frustum) {
+      const vd = vx * C.dx + vy * C.dy + vz * C.dz;
+      const vr = vx * C.rx + vy * C.ry + vz * C.rz, vu = vx * C.ux + vy * C.uy + vz * C.uz;
+      if ((vr < 0 ? -vr : vr) * C.cosX > vd * C.sinX || (vu < 0 ? -vu : vu) * C.cosY > vd * C.sinY) return true;
+    }
+    if (!C.horizon) return false;
+    // camera -> aircraft segment through the occluder? closest approach to the centre at t = -cv/ss
+    const sx = vx * IA, sy = vy * IA, sz = vz * IB;
+    const cv = C.sx * sx + C.sy * sy + C.sz * sz;
+    if (cv >= 0) return false; // looking away from the Earth's centre
+    const ss = sx * sx + sy * sy + sz * sz;
+    if (-cv >= ss) return false; // closest point is the aircraft itself (above the surface)
+    const q2 = C.scc - (cv * cv) / ss;
+    if (q2 >= OCC * OCC) return false;
+    // shrink by the icon's angular reach times the distance to the tangent point (metres -> scaled)
+    const tDist = (-cv / ss) * Math.sqrt(vv);
+    const r = OCC - (ICON_REACH_PX * sbdMax(vv) + 2) * C.mpp * tDist * IB;
+    return r > 0 && q2 < r * r;
+  }
+
   createEntry(ac) {
     const info = CATEGORY_INFO[ac.category] || CATEGORY_INFO.narrow;
     const id = { type: "aircraft", id: ac.id };
@@ -548,7 +856,8 @@ export class AircraftLayer {
     const e = {
       ac, bb, id, pos: new Cartesian3(), bbPos: new Cartesian3(NaN, NaN, NaN), bbRot: NaN, d2: 0, // d2 0: sampled on its first frame
       frame: 0, ck: null, model: null, label: null, displayColor: new Color(), dim: false,
-      phase: h % 3, ph8: h % 8, seed: (h % 1000) / 1000,
+      // sampling phases (small ints): far tier every 3rd / 8th frame, hidden refresh every 32nd
+      phase: (h % 3) | 0, ph8: h & 7, ph32: h & 31, pin: 0, jump: 0, fixSeen: null, dead: false, seed: (h % 1000) / 1000,
     };
     this.entries.set(ac.id, e);
     return e;
@@ -791,7 +1100,7 @@ export class AircraftLayer {
     for (const e of top) {
       if (!e.label) {
         e.label = this.labels.add({
-          font: '500 12px "IBM Plex Mono", ui-monospace, monospace', fillColor: Color.WHITE, style: Cesium.LabelStyle.FILL,
+          font: LABEL_FONT, fillColor: Color.WHITE, style: Cesium.LabelStyle.FILL,
           pixelOffset: LABEL_OFFSET, horizontalOrigin: Cesium.HorizontalOrigin.LEFT, verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
           disableDepthTestDistance: 0, showBackground: true, backgroundColor: LABEL_BG, backgroundPadding: LABEL_PAD, id: e.id,
           scaleByDistance: LABEL_SBD,
@@ -968,6 +1277,14 @@ const LABEL_OFFSET = new Cesium.Cartesian2(16, -14);
 const LABEL_SBD = new NearFarScalar(2e4, 1.0, 8e5, 0.8);
 const ICON_SBD = new NearFarScalar(6e4, 1.08, 1.2e7, 0.36);
 const ddtOf = sel => (sel ? Number.POSITIVE_INFINITY : 0);
+const LABEL_FONT = '500 12px "IBM Plex Mono", ui-monospace, monospace';
+// stream keepers (keepStreaming): two values per property, alternated every frame; invisible
+const KEEP_C = [new Color(0, 0, 0, 0), new Color(0, 0, 0, 1 / 1024)];
+const KEEP_P = [new Cartesian3(6377137, 0, 0), new Cartesian3(6377137.001, 0, 0)]; // 1 km under 0 N 0 E
+const KEEP_AXIS = [Cartesian3.UNIT_Z, Cartesian3.normalize(new Cartesian3(0, 1e-3, 1), new Cartesian3())];
+const KEEP_EYE = [Cartesian3.ZERO, new Cartesian3(0, 0, -1e-3)];
+const KEEP_PX = [new Cesium.Cartesian2(16, -14), new Cesium.Cartesian2(16, -14.001)];
+const scratchKeep = new Cartesian3();
 const scratchRing = new Color();
 const scratchGlow = new Color();
 const scratch4 = new Cesium.Cartesian4();

@@ -11,7 +11,7 @@ import { wsUrl } from "../core/apiBase.js";
 // correction stays well below the aircraft's own speed, and the drawn heading is the
 // direction the aircraft is actually seen moving (no crabbing sideways). Only huge
 // errors snap.
-import { FT, KT, FPM, D2R, R2D, R_EARTH, clamp, angDiff, norm360, normLon, lerpAngle } from "../core/geo.js";
+import { FT, KT, FPM, D2R, R2D, R_EARTH, clamp, angDiff, norm360, normLon } from "../core/geo.js";
 import { categoryOf } from "../data/aircraftTypes.js";
 import { heightCache } from "../core/heights.js";
 
@@ -32,6 +32,80 @@ function travel(dt, cap, easeS) {
   return a + x - (x * x) / (2 * easeS);
 }
 
+// Exact fast paths of geo.js normLon / norm360 / angDiff / lerpAngle for the per-frame sampling: the
+// same arithmetic, minus the floating-point remainders (libm calls) where the operand is already in
+// range. There a % 360 === a, and for 360 <= b < 720 (b % 360) === b - 360 exactly (Sterbenz), so the
+// results are bit-identical to the geo.js versions, which handle everything else.
+const nLon = lon => {
+  const a = lon + 180;
+  if (a >= 0 && a < 360) { const b = a + 360; return (b < 720 ? b - 360 : 0) - 180; }
+  return normLon(lon);
+};
+const n360 = a => {
+  if (a >= 0 && a < 360) { const b = a + 360; return b < 720 ? b - 360 : 0; }
+  if (a > -360 && a < 0) { const b = a + 360; return b < 360 ? b : 0; }
+  return norm360(a);
+};
+const aDiff = (a, b) => {
+  const x = b - a;
+  if (x > -360 && x < 360) {
+    const y = x + 540;
+    const d = (y < 360 ? y : y < 720 ? y - 360 : y - 720) - 180;
+    return d === -180 ? 180 : d;
+  }
+  return angDiff(a, b);
+};
+const lerpAng = (a, b, t) => n360(a + aDiff(a, b) * t);
+
+// Per-fix constants of LiveTrack.extrapolate() (trig, caps, height limits): pure functions of the fix
+// fields, computed once per fix instead of on every call (2 calls per sample, 4 while blending).
+// setFix() attaches them to the fix / blend-source objects it creates (which are never written
+// afterwards), under a symbol so they stay invisible to JSON / Object.keys. Fix objects made elsewhere
+// (e.g. the replay hand-off's blend source, ReplayTrack's rewritten fix) carry none and are evaluated
+// afresh on every call (into the shared scratch KX), exactly as before.
+const FK = Symbol("extrapolate constants");
+class FixConsts {
+  constructor() {
+    this.cap = 0; this.easeS = 0; this.full = 0; this.v = 0; this.w = 0; this.vw = 0; this.turnMax = -1;
+    this.th = 0; this.cosTh = 0; this.sinTh = 0; this.hdgE = 0; this.vsE = 0; this.vcE = 0; this.dE0 = 0; this.dN0 = 0;
+    this.lonDen = 1; this.climb = false; this.tFull = 0; this.kFade = 0; this.h0 = 0; this.hTop = 0; this.floor = 0; this.floorOn = false; this.vsFade = 0;
+  }
+
+  /** (every expression is the one extrapolate() evaluated per call before, same operand order: bit-identical) */
+  fill(f) {
+    const cap = f.gnd ? MAX_EXTRAP_GND_S : MAX_EXTRAP_S, easeS = f.gnd ? 8 : 30;
+    const v = f.gnd && f.gs < 1.5 ? 0 : f.gs;
+    const w = f.gnd ? 0 : clamp(f.tr, -3, 3) * D2R;
+    this.cap = cap; this.easeS = easeS; this.full = cap - easeS; this.v = v; this.w = w; this.vw = v / w;
+    // a turn lasts min(dt, turnMax); turnMax -1 = flying straight
+    this.turnMax = Math.abs(w) < 1e-4 ? -1 : Math.min(MAX_TURN_S, (MAX_TURN_DEG * D2R) / Math.abs(w));
+    const th = f.trk * D2R;
+    this.th = th; this.cosTh = Math.cos(th); this.sinTh = Math.sin(th);
+    // heading after the turn (or straight on) is constant, and so are its trig / the turn's offset
+    const th2 = th + w * (this.turnMax < 0 ? 0 : this.turnMax);
+    const cosE = Math.cos(th2), sinE = Math.sin(th2);
+    this.hdgE = norm360(th2 * R2D);
+    this.vsE = v * sinE; this.vcE = v * cosE;
+    this.dE0 = this.turnMax > 0 ? this.vw * (this.cosTh - cosE) : 0;
+    this.dN0 = this.turnMax > 0 ? this.vw * (sinE - this.sinTh) : 0;
+    this.lonDen = R_EARTH * Math.max(0.01, Math.cos(f.lat * D2R));
+    const climb = f.vs > 0;
+    this.climb = climb; this.tFull = climb ? 30 : 15; this.kFade = climb ? 0.6 : 0.25;
+    this.h0 = f.altFt * FT + f.corr;
+    this.hTop = Math.max(this.h0, 12500); // ~41000 ft
+    this.floor = f.groundH + 300;
+    this.floorOn = this.h0 > this.floor;
+    this.vsFade = f.vs * this.kFade;
+    return this;
+  }
+}
+/** freeze a fix created here: attach its extrapolation constants (the object must not change afterwards) */
+const sealFix = f => { f[FK] = new FixConsts().fill(f); return f; };
+// scratch outputs, shared by all tracks (each use is complete before the next starts; one module-wide
+// set stays in cache, 12k per-track sets did not): A / B setFix, C position(), Q state() + setFix,
+// KX constants of foreign fix objects
+const SA = {}, SB = {}, SC = {}, SQ = {}, KX = new FixConsts();
+
 export class LiveTrack {
   constructor(id) {
     this.id = id;
@@ -39,6 +113,7 @@ export class LiveTrack {
     this.meta = { cs: "", fl: "", type: "", reg: "", from: "", to: "", al: "", sq: "", src: "", fr24Id: "", cat: "" };
     this.category = "narrow";
     this.fix = null;
+    this._layerNext = 0; // render/aircraftLayer.js: next frame its tier is due (next to `fix`: both read per frame)
     this.from = null; // virtual fix the display is cross-fading away from
     this.blend = { t0: 0, T: 1, TH: 1 };
     this.rollS = 0;
@@ -47,7 +122,7 @@ export class LiveTrack {
     this.lastHdg = null;
     this.lastSampleT = 0;
     this.history = null; // recorded only while selected
-    this._a = {}; this._b = {}; this._c = {}; this._q = {};
+    this._layerEntry = null; // render/aircraftLayer.js: this track's layer entry (lookup cache, owned by the layer)
     this._hc = heightCache(); // cached nearest-airport lookup for the MSL correction
     this._lights = { nav: true, beacon: false, strobe: false, landing: false, taxi: false, logo: false }; // reused by sample()
   }
@@ -76,24 +151,25 @@ export class LiveTrack {
       if (dt > 0.8 && dt < 25) f.tr = clamp(angDiff(this.fix.trk, f.trk) / dt, -3, 3);
     }
     if (f.tr == null || !Number.isFinite(f.tr)) f.tr = 0;
+    sealFix(f); // complete: never written again
     if (this.fix) {
       // on-screen state now, turned into a virtual fix moving with the on-screen velocity
-      const cur = this.state(now, this._a), nxt = this.extrapolate(f, now, this._b);
+      const cur = this.state(now, SA), nxt = this.extrapolate(f, now, SB);
       const errM = Math.hypot((cur.lat - nxt.lat) * D2R * R_EARTH, normLon(cur.lon - nxt.lon) * D2R * R_EARTH * Math.cos(f.lat * D2R));
       const dH = cur.h - nxt.h;
       const snapM = f.gnd ? 600 : Math.max(3000, Math.min(20000, f.gs * 60));
       if (errM < snapM && Math.abs(dH) < 3000) {
         const moving = cur.speed > 1.5;
-        this.from = {
+        this.from = sealFix({
           lat: cur.lat, lon: cur.lon, altFt: cur.h / FT, corr: 0, groundH: Math.min(cur.groundH, f.groundH),
           trk: moving ? cur.track : cur.hdg, gs: moving ? cur.speed : 0,
           // vertical: on-screen rate, but never more than the reported one (no runaway climb from chained blends)
           vs: clamp(cur.vz, -Math.abs(this.fix.vs) - 2, Math.abs(this.fix.vs) + 2),
           gnd: this.fix.gnd && f.gnd, tr: 0, t: now,
-        };
+        });
         // blend duration: smoothstep peaks at 1.5x its mean rate and 6x gap/T^2 acceleration, so
         // keep the correction below ~1/3 of the speed and the felt acceleration below ~0.5 g
-        const nx2 = this.extrapolate(f, now + 100, this._q);
+        const nx2 = this.extrapolate(f, now + 100, SQ);
         const vE = normLon(nx2.lon - nxt.lon) * D2R * R_EARTH * Math.cos(nxt.lat * D2R) * 10, vN = (nx2.lat - nxt.lat) * D2R * R_EARTH * 10;
         const cE = cur.speed * Math.sin(cur.track * D2R), cN = cur.speed * Math.cos(cur.track * D2R);
         const dv = Math.hypot(vE - cE, vN - cN);
@@ -109,42 +185,50 @@ export class LiveTrack {
 
   /** dead-reckoned position of a (possibly virtual) fix at time `now` */
   extrapolate(f, now, out) {
+    // per-fix constants (see FixConsts): only the time-dependent part is evaluated here
+    const k = f[FK] || KX.fill(f);
     const ageS = Math.max(0, (now - f.t) / 1000);
-    const cap = f.gnd ? MAX_EXTRAP_GND_S : MAX_EXTRAP_S;
-    const easeS = f.gnd ? 8 : 30;
+    const cap = k.cap, easeS = k.easeS;
     const dt = travel(ageS, cap, easeS);
-    const v = f.gnd && f.gs < 1.5 ? 0 : f.gs;
-    const w = f.gnd ? 0 : clamp(f.tr, -3, 3) * D2R;
+    const v = k.v;
     // constant turn for tTurn seconds, then straight ahead on the resulting heading
-    const tTurn = Math.abs(w) < 1e-4 ? 0 : Math.min(dt, MAX_TURN_S, (MAX_TURN_DEG * D2R) / Math.abs(w));
-    const th = f.trk * D2R, th2 = th + w * tTurn;
-    let dE = 0, dN = 0;
-    if (tTurn > 0) {
-      dE = (v / w) * (Math.cos(th) - Math.cos(th2));
-      dN = (v / w) * (Math.sin(th2) - Math.sin(th));
+    let dE = 0, dN = 0, tTurn;
+    if (k.turnMax < 0 || dt >= k.turnMax) {
+      // straight on (no turn, or the turn is complete): constant heading
+      if (k.turnMax < 0) tTurn = 0;
+      else { tTurn = k.turnMax; dE = k.dE0; dN = k.dN0; }
+      const rest = dt - tTurn;
+      dE += k.vsE * rest; dN += k.vcE * rest;
+      out.hdg = k.hdgE;
+    } else {
+      tTurn = Math.min(dt, k.turnMax); // = dt (0 before the turn starts)
+      const th2 = k.th + k.w * tTurn, sin2 = Math.sin(th2), cos2 = Math.cos(th2);
+      if (tTurn > 0) {
+        dE = k.vw * (k.cosTh - cos2);
+        dN = k.vw * (sin2 - k.sinTh);
+      }
+      const rest = dt - tTurn;
+      dE += v * sin2 * rest; dN += v * cos2 * rest;
+      out.hdg = n360(th2 * R2D);
     }
-    const rest = dt - tTurn;
-    dE += v * Math.sin(th2) * rest; dN += v * Math.cos(th2) * rest;
     out.lat = clamp(f.lat + (dN / R_EARTH) * R2D, -89.9, 89.9);
-    out.lon = normLon(f.lon + (dE / (R_EARTH * Math.max(0.01, Math.cos(f.lat * D2R)))) * R2D);
-    out.hdg = norm360(th2 * R2D);
+    out.lon = nLon(f.lon + (dE / k.lonDen) * R2D);
     // analytic velocity of this trajectory: no second evaluation needed when not blending
-    out.speed = v * (ageS <= cap - easeS ? 1 : ageS >= cap ? 0 : 1 - (ageS - cap + easeS) / easeS);
+    out.speed = v * (ageS <= k.full ? 1 : ageS >= cap ? 0 : 1 - (ageS - cap + easeS) / easeS);
     if (f.gnd) { out.h = f.groundH; out.vz = 0; }
     else {
       // full vertical rate at first, then fading: climbs usually go on for minutes (up to
       // cruise), descents level off / get vectored, so they fade sooner and stop at 300 m AGL
-      const climb = f.vs > 0, tFull = climb ? 30 : 15, kFade = climb ? 0.6 : 0.25;
+      const tFull = k.tFull;
       const a = Math.min(ageS, cap);
-      const vt = a < tFull ? a : tFull + (a - tFull) * kFade;
-      const h0 = f.altFt * FT + f.corr;
-      const raw = h0 + f.vs * vt;
+      const vt = a < tFull ? a : tFull + (a - tFull) * k.kFade;
+      const raw = k.h0 + f.vs * vt;
       let h = raw;
-      if (climb) h = Math.min(h, Math.max(h0, 12500)); // ~41000 ft
-      else if (h0 > f.groundH + 300) h = Math.max(h, f.groundH + 300);
+      if (k.climb) h = Math.min(h, k.hTop); // ~41000 ft
+      else if (k.floorOn) h = Math.max(h, k.floor);
       h = Math.max(f.groundH, h);
       out.h = h;
-      out.vz = h !== raw ? 0 : a < tFull ? f.vs : a < cap ? f.vs * kFade : 0;
+      out.vz = h !== raw ? 0 : a < tFull ? f.vs : a < cap ? k.vsFade : 0;
     }
     return out;
   }
@@ -157,12 +241,12 @@ export class LiveTrack {
     if (!from) return out;
     const x = (now - this.blend.t0) / 1000;
     if (x >= this.blend.T && x >= this.blend.TH) return out;
-    const p0 = this.extrapolate(from, now, this._c);
+    const p0 = this.extrapolate(from, now, SC);
     const s = ease(x / this.blend.T), sh = ease(x / this.blend.TH);
     out.lat = p0.lat + (out.lat - p0.lat) * s;
-    out.lon = normLon(p0.lon + normLon(out.lon - p0.lon) * s);
+    out.lon = nLon(p0.lon + nLon(out.lon - p0.lon) * s);
     out.h = Math.max(Math.min(f.groundH, from.groundH), p0.h + (out.h - p0.h) * sh);
-    out.hdg = lerpAngle(p0.hdg, out.hdg, s);
+    out.hdg = lerpAng(p0.hdg, out.hdg, s);
     return out;
   }
 
@@ -172,10 +256,10 @@ export class LiveTrack {
     this.position(now, out);
     out.groundH = this.fix.groundH;
     if (!this.from) { out.track = out.hdg; return out; } // fast path: analytic velocity from extrapolate()
-    const q = this.position(now + 100, this._q);
-    const dE = normLon(q.lon - out.lon) * D2R * R_EARTH * Math.cos(out.lat * D2R), dN = (q.lat - out.lat) * D2R * R_EARTH;
+    const q = this.position(now + 100, SQ);
+    const dE = nLon(q.lon - out.lon) * D2R * R_EARTH * Math.cos(out.lat * D2R), dN = (q.lat - out.lat) * D2R * R_EARTH;
     out.speed = Math.hypot(dE, dN) * 10;
-    out.track = norm360(Math.atan2(dE, dN) * R2D);
+    out.track = n360(Math.atan2(dE, dN) * R2D);
     out.vz = (q.h - out.h) * 10;
     out.groundH = this.fix.groundH;
     // drawn heading = direction of motion (smooth through blends); stationary: reported heading
@@ -192,7 +276,7 @@ export class LiveTrack {
     const gs = out.speed;
     const age = (now - f.t) / 1000;
     // turn rate actually shown on screen (drives the bank angle), lightly smoothed
-    if (this.lastHdg != null && dt > 0) this.hdgRate += (clamp(angDiff(this.lastHdg, out.hdg) / dt, -6, 6) - this.hdgRate) * Math.min(1, dt * 3);
+    if (this.lastHdg != null && dt > 0) this.hdgRate += (clamp(aDiff(this.lastHdg, out.hdg) / dt, -6, 6) - this.hdgRate) * Math.min(1, dt * 3);
     this.lastHdg = out.hdg;
     let rollT = 0, pitchT = 0;
     const agl = out.h - f.groundH;
