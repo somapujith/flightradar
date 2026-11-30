@@ -91,6 +91,19 @@ The app also shows this credit in Cesium's credit display. The source EXR is not
 repository; to rebuild, download it from the page above and run
 `node scripts/build-sky.mjs <starmap_2020_8k.exr> public/sky`.
 
-Night-side imagery is streamed at run time (not stored in the repository): NASA GIBS
-`VIIRS_Black_Marble` (2016), NASA Earth Observatory / NASA GIBS, public domain; credited in the
-app's credit display.
+## Night lights (streamed at run time, `src/nightlights/`)
+
+Nothing is stored in the repository and no API key is used; both sources are credited in Cesium's
+credit display while their layer is on screen.
+
+- **NASA Black Marble**: NASA GIBS `VIIRS_Black_Marble` (2016 composite, WMTS
+  `GoogleMapsCompatible_Level8`), courtesy NASA Earth Observatory / NASA GIBS, public domain. It is
+  shown as imagery from orbit (only where its ~500 m texels are not magnified), soft-keyed so that
+  only the lights overlay the ground at regional scale, and used as a smooth (B-spline resampled)
+  brightness field that modulates the procedural lights.
+- **OpenStreetMap / OpenMapTiles / OpenFreeMap**: vector tiles from
+  [OpenFreeMap](https://openfreemap.org) (`https://tiles.openfreemap.org/planet`, OpenMapTiles
+  schema). Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL;
+  schema/tiles © [OpenMapTiles](https://openmaptiles.org). Roads, land use, buildings, points of
+  interest and aeroways are painted in the browser into procedural city-light imagery (a derived
+  rendering, not a copy of the data).
