@@ -263,6 +263,12 @@ export class AircraftStore {
     return out;
   }
 
+  /** counts().bySrc, recomputed at most every 5 s (per-source aircraft in status payloads) */
+  srcCounts(now = Date.now()) {
+    if (!this._srcC || now - this._srcC.t >= 5000) this._srcC = { t: now, v: this.counts().bySrc };
+    return this._srcC.v;
+  }
+
   /** adsb / both = any community ADS-B source; bySrc = per source tag (seen in the last 5 min) */
   counts() {
     const c = { total: this.map.size, fr24: 0, adsb: 0, both: 0, ground: 0, fresh60: 0, stale: 0, bySrc: { fr24: 0 } };

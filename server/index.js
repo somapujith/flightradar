@@ -27,7 +27,7 @@ const fr24 = config.fr24.enabled ? new FR24Provider(store, focus) : null;
 // community ADS-B: focus where users look + fill wherever FR24 data is stale (everywhere, when FR24 is off or down)
 const fr24CoverAge = (lat, lon) => (fr24 ? fr24.coverAge(lat, lon) : Infinity);
 const adsb = new CommunityAdsb(store, {
-  focus, coverAge: fr24CoverAge,
+  focus, coverAge: fr24CoverAge, fr24State: () => (fr24 ? fr24.availability() : "off"),
   active: () => clients.size > 0 || Date.now() - lastClientAt < config.adsb.idleSeconds * 1000,
 });
 
@@ -128,7 +128,7 @@ function statusPayload() {
     type: "status", now: Date.now(), counts: store.counts(), clients: clients.size, store: store.stats,
     // one entry per provider: {name, ok, state, lastOk, lastErr, mode, quota?, ...}
     sources: {
-      fr24: fr24?.status || { name: "FlightRadar24", ok: false, state: "disabled", lastOk: 0, lastErr: "disabled", mode: "disabled (FR24_ENABLED=false)" },
+      fr24: fr24?.status || { name: "FlightRadar24", ok: false, health: "disabled", state: "disabled", lastOk: 0, lastErr: "disabled", mode: "disabled (FR24_ENABLED=false)" },
       ...adsb.statuses(), // adsbfi, airplaneslive, adsblol
       adsb: adsb.summary(), // legacy aggregate of the three above (alias: true) for older clients
       weather: owm.status,

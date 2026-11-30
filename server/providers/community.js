@@ -1,18 +1,25 @@
-// Community ADS-B coordinator: schedules every readsb-v2 source by role.
+// Community ADS-B coordinator: schedules every readsb-v2 source (adsb.fi, airplanes.live,
+// adsb.lol). The sources take turns (round robin); each one stays behind its own pacer and
+// quota budget, so a source in backoff is simply skipped and the others carry on.
 //
-//  focus  (adsb.fi, airplanes.live): the area users look at, every ADSB_FOCUS_SECONDS,
-//         alternating between the available focus sources (each one is asked half as often)
-//  fill   (same sources, modest rate): busy-airspace hotspots where FlightRadar24 data is
-//         stale (all of them when FR24 is off/down), one request per ADSB_FILL_GAP_MS in
-//         total, paused while nobody is connected
-//  extra  (adsb.lol, daily quota): focus area every ADSBLOL_FOCUS_SECONDS at most, paced by
-//         its quota budget, plus cached route lookups for the flight card
+//  focus     the area viewers look at (index.js tracks each client's camera view), every
+//            ADSB_FOCUS_SECONDS
+//  hub sweep 250 NM circles around ~100 busy airports, one request per gap (all sources together):
+//            - fill:     FlightRadar24 is stale in some hub areas -> those first   (ADSB_FILL_GAP_MS)
+//            - takeover: FR24 has failed for ADSB_TAKEOVER_SECONDS (or is off) -> every hub,
+//                        busiest most often                                       (ADSB_TAKEOVER_GAP_MS)
+//            - baseline: FR24 healthy -> slow rotation, keeps the ADS-B path verified and the
+//                        store FR24-independent                                   (ADSB_BASELINE_GAP_SECONDS)
+//            - keep-warm while nobody is connected: much slower                   (ADSB_IDLE_*_SECONDS)
+//  adsb.lol  joins the rotation only when its daily quota budget has a token (it keeps one for
+//            focus requests); route lookups for the flight card use its free routeset path
 import { config } from "../config.js";
 import { ReadsbSource } from "./readsb.js";
 import { AdsbLolSource } from "./adsblol.js";
 import { fmtDuration } from "./quota.js";
+import { pollingIdle, KEEP_WARM_SWEEP_SECONDS } from "../activity.js";
 
-// Busy-airspace centres, each queried with a 250 NM radius during fills.
+// Busy-airspace centres, each queried with a 250 NM radius during the hub sweep.
 const HOTSPOTS = [
   // North America
   [40.7, -74], [42.4, -71], [42, -87.9], [33.6, -84.4], [32.9, -97], [39.8, -104.7], [34, -118.4], [37.6, -122.4], [47.4, -122.3],
@@ -41,19 +48,31 @@ export const COMMUNITY_SOURCES = [
   { id: "adsblol", name: "adsb.lol", role: "extra" },
 ];
 
+// hub-sweep job labels (per-source activity in /api/health)
+const JOBS = {
+  fill: n => `filling ${n} hub areas where FR24 is stale`,
+  takeover: n => `FR24 takeover (${n} hub areas)`,
+  warmup: n => `covering ${n} hub areas FR24 has not refreshed yet`,
+  baseline: () => "hub baseline",
+  keepwarm: () => "keep-warm (no viewers)",
+};
+const BASELINE_REVISIT_S = 900; // a hub in baseline mode is due again after this
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export class CommunityAdsb {
   /**
    * focus(): [{lat, lon, r(km), at}] most recent first
-   * coverAge(lat, lon): seconds since FR24 refreshed that area (Infinity when FR24 is off)
-   * active(): false when no browser has been connected for a while (fill pauses)
+   * coverAge(lat, lon): seconds since FR24 refreshed that area (Infinity when FR24 is off or failing)
+   * active(): false when no browser has been connected for a while (hub sweep drops to keep-warm)
+   * fr24State(): "up" | "down" | "off" (labels only: "warmup" vs "takeover"; unknown = takeover)
    */
-  constructor(store, { focus, coverAge, active = () => true }) {
+  constructor(store, { focus, coverAge, active = () => true, fr24State = () => "unknown" }) {
     this.store = store;
     this.focus = focus;
     this.coverAge = coverAge;
     this.active = active;
+    this.fr24State = fr24State;
     this.sources = new Map(); // id -> source (enabled only)
     this.disabled = new Map(); // id -> status stub
     const mk = {
@@ -64,14 +83,15 @@ export class CommunityAdsb {
     for (const { id, name } of COMMUNITY_SOURCES) {
       const on = config.adsb.enabled && config[id].enabled;
       if (on) this.sources.set(id, mk[id]());
-      else this.disabled.set(id, { id, name, enabled: false, ok: false, state: "disabled", lastOk: 0, lastErr: "disabled", mode: config.adsb.enabled ? `disabled (${id.toUpperCase()}_ENABLED=false)` : "disabled (ADSB_ENABLED=false)" });
+      else this.disabled.set(id, { id, name, enabled: false, ok: false, health: "disabled", state: "disabled", lastOk: 0, lastErr: "disabled", count: 0, aircraft: 0, mode: config.adsb.enabled ? `disabled (${id.toUpperCase()}_ENABLED=false)` : "disabled (ADSB_ENABLED=false)" });
     }
-    this.focusSources = [...this.sources.values()].filter(s => s.id !== "adsblol");
+    this.rotation = [...this.sources.values()];
     this.lol = this.sources.get("adsblol") || null;
     this.hot = HOTSPOTS.map(([lat, lon]) => ({ lat, lon, last: 0, n: 0 }));
     this.rr = 0; this.fillRr = 0; this.focusCycle = 0;
-    this.lastFocusAt = 0; this.lastFillAt = 0; this.lastLolAt = 0;
-    this.use = new Map(); // id -> {focusAt, fillAt}
+    this.lastFocusAt = 0; this.lastFillAt = 0;
+    this.use = new Map(); // id -> {job: last time}
+    this.sweep = { mode: "starting", job: "", stale: 0, hubs: this.hot.length, gapS: 0, viewers: false };
     this.timers = [];
     this.stopped = false;
   }
@@ -80,8 +100,8 @@ export class CommunityAdsb {
 
   start() {
     if (!this.any) return;
-    if (this.focusSources.length) { this.loopFocus(); this.loopFill(); }
-    if (this.lol) this.loopLol();
+    this.loopFocus();
+    this.loopFill();
     this.timers.push(setInterval(() => this.updateStatus(), 5000));
     this.updateStatus();
   }
@@ -96,12 +116,23 @@ export class CommunityAdsb {
     this.use.set(id, u);
   }
 
-  /** next focus-role source that may be asked now (round robin) */
+  /** may source s take a request of this priority now (focus 2, sweep 1)? */
+  eligible(s, prio, now) {
+    if (!s.available(now) || s.pacer.queued(prio)) return false;
+    if (s === this.lol) {
+      // quota-paced extra: never closer than ADSBLOL_FOCUS_SECONDS, sweep keeps one token for focus
+      if (now - s.lastRequestAt < config.adsblol.focusSeconds * 1000) return false;
+      return s.quota.canTake(prio >= 2 ? 0 : 1, now);
+    }
+    return s.quota.canTake(0, now);
+  }
+
+  /** next source that may be asked now (round robin, skipping sources in backoff) */
   nextSource(prio, counter) {
-    const list = this.focusSources;
+    const list = this.rotation, now = Date.now();
     for (let i = 0; i < list.length; i++) {
-      const s = list[(this[counter] + i) % list.length];
-      if (s.available() && !s.pacer.queued(prio) && s.quota.canTake(0)) { this[counter] = (this[counter] + i + 1) % list.length; return s; }
+      const k = (this[counter] + i) % list.length, s = list[k];
+      if (this.eligible(s, prio, now)) { this[counter] = (k + 1) % list.length; return s; }
     }
     return null;
   }
@@ -116,80 +147,93 @@ export class CommunityAdsb {
       // with two foci, every third refresh goes to the second one
       const f = foci.length > 1 && this.focusCycle++ % 3 === 2 ? foci[1] : foci[0];
       this.lastFocusAt = Date.now();
-      this.mark(s.id, "focusAt");
+      this.mark(s.id, "focus");
       try { await s.point(f.lat, f.lon, f.r / 1.852, 2); } catch { /* status has it */ }
     }
   }
 
-  /** seconds a hotspot may go without a community refresh (Infinity = not needed) */
-  interval(h) {
-    if (config.adsb.sweep === "always") return config.adsb.fillSeconds * 2;
-    return this.coverAge(h.lat, h.lon) > config.adsb.fr24FreshSeconds ? config.adsb.fillSeconds : Infinity;
+  /** FR24 data younger than this (s) counts as fresh; FR24 itself revisits slowly while nobody watches */
+  freshS() {
+    return pollingIdle() ? Math.max(config.adsb.fr24FreshSeconds, KEEP_WARM_SWEEP_SECONDS * 1.5) : config.adsb.fr24FreshSeconds;
+  }
+
+  /**
+   * What the hub sweep should do now: {mode, job, gapMs, best, stale}.
+   * mode: fill | takeover | baseline | off; job adds keepwarm while nobody is connected.
+   */
+  plan(now = Date.now()) {
+    const always = config.adsb.sweep === "always", fresh = this.freshS();
+    let stale = 0, best = null, bestScore = 0;
+    for (const h of this.hot) {
+      const st = always || this.coverAge(h.lat, h.lon) > fresh;
+      if (st) stale++;
+      // stale hubs: busiest every fillSeconds, quieter ones 2-4x less often; fresh hubs: slow baseline
+      const revisit = st ? config.adsb.fillSeconds * (!h.last || h.n >= 100 ? 1 : h.n >= 30 ? 2 : 4) : BASELINE_REVISIT_S;
+      const over = (now - h.last) / 1000 - revisit;
+      if (over <= 0) continue;
+      const score = over + (st ? 1e7 : 0); // stale hubs always before baseline ones
+      if (score > bestScore) { bestScore = score; best = h; }
+    }
+    const viewers = this.active();
+    // most hubs stale: FR24 down / off = takeover; FR24 up = it has not reached them yet (start-up) = warmup (same rate)
+    const most = stale >= this.hot.length * 0.8;
+    const mode = config.adsb.sweep === "off" ? "off" : most ? (this.fr24State() === "up" && !always ? "warmup" : "takeover") : stale ? "fill" : "baseline";
+    let gapMs = 0;
+    if (mode === "takeover" || mode === "warmup") gapMs = viewers ? config.adsb.takeoverGapMs : config.adsb.idleTakeoverGapSeconds * 1000;
+    else if (mode === "fill") gapMs = viewers ? config.adsb.fillGapMs : config.adsb.idleTakeoverGapSeconds * 1000;
+    else if (mode === "baseline") gapMs = (viewers ? config.adsb.baselineGapSeconds : config.adsb.idleGapSeconds) * 1000;
+    const job = !viewers && mode !== "off" ? "keepwarm" : mode;
+    return { mode, job, gapMs, best: gapMs > 0 ? best : null, stale, viewers };
   }
 
   async loopFill() {
-    if (config.adsb.sweep === "off") return;
     while (!this.stopped) {
-      await sleep(Math.min(1000, Math.max(100, config.adsb.fillGapMs / 2)));
-      if (!this.active() || Date.now() - this.lastFillAt < config.adsb.fillGapMs) continue;
+      await sleep(500);
       const now = Date.now();
-      let best = null, bestOver = 0;
-      for (const h of this.hot) {
-        const over = (now - h.last) / 1000 - this.interval(h);
-        if (over > bestOver) { bestOver = over; best = h; }
-      }
-      if (!best) continue;
+      const p = this.plan(now);
+      this.sweep = { mode: p.mode, job: p.job, stale: p.stale, hubs: this.hot.length, gapS: p.gapMs / 1000, viewers: p.viewers };
+      if (!p.best || now - this.lastFillAt < p.gapMs) continue;
       const s = this.nextSource(1, "fillRr");
       if (!s) continue;
-      this.lastFillAt = Date.now();
-      this.mark(s.id, "fillAt");
-      try { best.n = await s.point(best.lat, best.lon, 250, 1); best.last = Date.now(); }
-      catch { best.last = Date.now() - Math.min(this.interval(best), 3600) * 1000 + 20000; } // let other hotspots go first
+      const h = p.best;
+      this.lastFillAt = now;
+      this.mark(s.id, p.job === "keepwarm" ? "keepwarm" : p.mode);
+      try { h.n = await s.point(h.lat, h.lon, 250, 1); h.last = Date.now(); }
+      catch { h.last = Date.now() - config.adsb.fillSeconds * 1000 + 20000; } // let other hubs go first, retry this one in ~20 s
     }
   }
 
-  /** adsb.lol: focus area at most every ADSBLOL_FOCUS_SECONDS, never beyond its quota budget */
-  async loopLol() {
-    const s = this.lol;
-    while (!this.stopped) {
-      await sleep(2000);
-      const foci = this.foci();
-      if (!foci.length || !s.available()) continue;
-      if (Date.now() - this.lastLolAt < config.adsblol.focusSeconds * 1000) continue;
-      if (!s.quota.canTake(1)) continue; // keep one token for route lookups
-      this.lastLolAt = Date.now();
-      this.mark(s.id, "focusAt");
-      try { await s.point(foci[0].lat, foci[0].lon, foci[0].r / 1.852, 2); } catch { /* status has it */ }
-    }
-  }
-
-  /** route lookup (adsb.lol only; cached; null when the quota can't spare it) */
+  /** route lookup (adsb.lol only; cached; null when unavailable) */
   async route(callsign, lat, lon) {
     if (!this.lol) return null;
     try { return await this.lol.route(callsign, lat, lon); } catch { return null; }
   }
 
-  staleHotspots() { return this.hot.filter(h => this.interval(h) !== Infinity).length; }
+  /** true while the community sources cover every hub because FR24 is failing or off */
+  get takeover() { return this.sweep.mode === "takeover"; }
 
   updateStatus() {
     const now = Date.now();
-    const stale = this.staleHotspots();
+    const per = this.store.srcCounts(now);
+    const sw = this.sweep;
     for (const s of this.sources.values()) {
       const u = this.use.get(s.id) || {};
       const parts = [];
-      if (now - (u.focusAt || 0) < 60000) parts.push("focus");
-      if (s.id !== "adsblol" && now - (u.fillAt || 0) < 60000) {
-        parts.push(stale === this.hot.length ? `global fallback (FR24 stale or off, ${stale} areas)` : `filling ${stale} stale FR24 areas`);
+      if (now - (u.focus || 0) < 60000) parts.push("focus");
+      for (const job of ["takeover", "warmup", "fill", "baseline", "keepwarm"]) {
+        if (now - (u[job] || 0) < Math.max(90000, sw.gapS * 3000)) { parts.push(JOBS[job](sw.stale)); break; }
       }
       let activity = parts.join(" + ");
-      if (s.id === "adsblol" && s.quota.snapshot(now)) {
+      if (s === this.lol && s.quota.snapshot(now)) {
         const q = s.quota.snapshot(now);
         const left = q.remaining !== null && q.limit ? `${q.remaining}/${q.limit} left${(q.windowS ?? 0) >= 80000 ? " today" : ""}` : "";
         const pace = `1 req / ${fmtDuration(Math.max(q.intervalS, config.adsblol.focusSeconds))}`;
-        activity = activity ? `${activity} (quota-paced: ${pace}${left ? `, ${left}` : ""})` : `standby — quota-paced${left ? `, ${left}` : ""}`;
+        const who = s.keyed ? "key" : "per-IP";
+        activity = activity ? `${activity} (quota-paced, ${who}: ${pace}${left ? `, ${left}` : ""})` : `standby — quota-paced, ${who}${left ? `, ${left}` : ""}`;
       }
       s.updateStatus(activity);
-      s.status.role = s.id === "adsblol" ? "extra" : "focus";
+      s.status.role = s === this.lol ? "extra" : "focus";
+      s.status.aircraft = per[s.id] || 0;
     }
   }
 
@@ -200,16 +244,20 @@ export class CommunityAdsb {
     return out;
   }
 
-  /** legacy single "adsb" entry (old HUD): ok when any community source is ok */
+  /** aggregate "adsb" entry (alias: true; older HUDs): ok when any community source is ok, plus the sweep state */
   summary() {
     const all = [...this.sources.values()].map(s => s.status);
-    if (!all.length) return { name: "ADS-B", ok: false, lastOk: 0, lastErr: "disabled", mode: "disabled", alias: true };
+    const sweep = { ...this.sweep, takeover: this.takeover };
+    if (!all.length) return { name: "ADS-B", ok: false, health: "disabled", lastOk: 0, lastErr: "disabled", mode: "disabled", alias: true, count: 0, sweep };
     const ok = all.filter(s => s.ok);
+    const rank = { ok: 0, idle: 1, backoff: 2, error: 3 };
     return {
       name: ok.length ? ok.map(s => s.name).join(" + ") : "ADS-B", ok: ok.length > 0, alias: true,
+      health: all.map(s => s.health).sort((a, b) => (rank[a] ?? 9) - (rank[b] ?? 9))[0] || "idle", // best of the sources
       lastOk: Math.max(...all.map(s => s.lastOk || 0)), lastErr: ok.length ? "" : all.map(s => `${s.name}: ${s.lastErr || s.mode}`).join("; "),
       mode: all.map(s => `${s.name}: ${s.mode}`).join(" · "),
       count: all.reduce((a, s) => a + (s.count || 0), 0),
+      sweep,
     };
   }
 }

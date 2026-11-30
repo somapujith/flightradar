@@ -75,11 +75,17 @@ export class FR24Provider {
     this.params = { faa: 1, satellite: 1, mlat: 1, flarm: 1, adsb: 1, gnd: 1, air: 1, vehicles: 0, estimated: 1, maxage: 900, gliders: 1, stats: 0, limit: 1500 };
     this.pacer = new Pacer("fr24", { minGap: config.fr24.minGapMs, maxGap: config.fr24.maxGapMs, startGap: config.fr24.startGapMs, maxCooldown: 180000 });
     this.detailPacer = new Pacer("fr24-details", { minGap: 700, maxGap: 15000, maxCooldown: 120000 });
-    this.status = { name: "FlightRadar24", ok: false, lastOk: 0, lastErr: "", count: 0, tiles: 0, coverage: 0, oldestTileS: 0, sweepMs: 0, gapMs: 0, requests: {} };
+    // health: ok | idle | backoff | error; degraded = no good answer for ADSB_TAKEOVER_SECONDS (ADS-B takes over)
+    this.status = { name: "FlightRadar24", ok: false, health: "idle", state: "starting", degraded: false, lastOk: 0, lastOkAgoS: null, lastErr: "", lastErrAt: 0, nextTryInS: 0, count: 0, aircraft: 0, tiles: 0, coverage: 0, oldestTileS: 0, sweepMs: 0, gapMs: 0, requests: {} };
     this.tiles = this.loadTiles() || SEED.map(t => this.mkTile(t));
     this.plannedAt = 0;
     this.lastFocus = 0;
     this.fullCount = 0;
+    this.startedAt = 0;
+    this.wantAt = 0; // last time a feed request was queued (FR24 wanted data)
+    this.errStreak = 0; // consecutive failures other than rate limits
+    this.emptyStreak = 0; // consecutive empty answers for areas known to have traffic
+    this.lastErrKind = ""; // limit | error | empty
   }
 
   mkTile(b, from) {
@@ -103,29 +109,68 @@ export class FR24Provider {
 
   static isLimit(e) { return /\b429\b|Cloudflare|\b403\b/i.test(e?.message || ""); }
 
-  /** one raw feed request (no SDK retry fan-out) */
-  async feed(b, prio) {
+  /**
+   * one raw feed request (no SDK retry fan-out). expect: aircraft we know in that box; an empty
+   * answer for a busy box is not counted as a success (stale backend / soft block).
+   */
+  async feed(b, prio, expect = 0) {
+    this.wantAt = Date.now();
     await this.pacer.take(prio);
     const params = { ...this.params, bounds: `${b.n.toFixed(3)},${b.s.toFixed(3)},${b.w.toFixed(3)},${b.e.toFixed(3)}` };
     if (this.api.isLoggedIn()) params.enc = this.api.__client.getCookie("_frPl");
     try {
       const { content } = await this.api.__client.request(Core.realTimeFlightTrackerDataUrl, { params, headers: Core.jsonHeaders, timeout: 15000 });
       this.pacer.ok();
+      this.errStreak = 0;
       if (content?.full_count) this.fullCount = content.full_count;
       const out = [];
       for (const k in content || {}) if (k[0] >= "0" && k[0] <= "9" && Array.isArray(content[k])) out.push([k, content[k]]);
+      if (out.length || expect <= 40) { this.emptyStreak = 0; this.status.lastOk = Date.now(); this.status.lastErr = ""; }
+      else if (++this.emptyStreak >= 3) this.markErr(`empty answers for busy areas (x${this.emptyStreak}): stale backend or soft block`, "empty");
       return out;
     } catch (e) {
       if (FR24Provider.isLimit(e)) {
         const cool = this.pacer.limited(0);
-        if (this.pacer.streak === 1 || this.pacer.streak % 5 === 0) console.warn(`[fr24] rate limited (x${this.pacer.streak}), pausing ${Math.round(cool / 1000)}s, spacing now ${Math.round(this.pacer.gap)} ms`);
-        e.message = "rate limited (HTTP 429)";
-      } else this.pacer.error();
+        const code = /\b403\b|Cloudflare/i.test(e.message) && !/\b429\b/.test(e.message) ? 403 : 429;
+        if (this.pacer.streak === 1 || this.pacer.streak % 5 === 0) console.warn(`[fr24] ${code === 403 ? "blocked" : "rate limited"} (HTTP ${code}, x${this.pacer.streak}), pausing ${Math.round(cool / 1000)}s, spacing now ${Math.round(this.pacer.gap)} ms`);
+        e.message = `${code === 403 ? "blocked" : "rate limited"} (HTTP ${code}), retrying in ${Math.round(cool / 1000)} s`;
+        this.markErr(e.message, "limit");
+      } else {
+        // timeouts / network / other HTTP errors: back off too once they repeat (5 s doubling to 2 min, jittered)
+        this.pacer.error();
+        this.errStreak++;
+        const ms = this.errStreak >= 2 ? this.pacer.jitter(Math.min(120000, 5000 * 2 ** (this.errStreak - 2))) : 0;
+        if (ms) this.pacer.pause(ms);
+        const what = e.name === "TimeoutError" || /timed out/i.test(e.message) ? "timeout" : String(e.message || e).slice(0, 160);
+        this.markErr(`${what}${ms ? ` (x${this.errStreak}, retrying in ${Math.round(ms / 1000)} s)` : ""}`, "error");
+        if (this.errStreak === 1 || this.errStreak % 10 === 0) console.warn(`[fr24] ${this.status.lastErr}`);
+      }
       throw e;
     }
   }
 
+  markErr(msg, kind) {
+    this.status.lastErr = msg;
+    this.status.lastErrAt = Date.now();
+    this.lastErrKind = kind;
+  }
+
+  /**
+   * FR24 wanted data but got no good answer for ADSB_TAKEOVER_SECONDS (429/403 storm, timeouts,
+   * soft block): the community ADS-B sources take over (coverAge() reports every area as stale).
+   * Not degraded while FR24 simply has nothing due (idle keep-warm).
+   */
+  degraded(now = Date.now()) {
+    const okAt = this.status.lastOk || this.startedAt;
+    return !!okAt && this.wantAt > okAt && now - okAt > config.adsb.takeoverSeconds * 1000;
+  }
+
+  /** for the community sweep: "down" while degraded, else "up" */
+  availability(now = Date.now()) { return this.degraded(now) ? "down" : "up"; }
+
   async start() {
+    this.startedAt = Date.now();
+    setInterval(() => this.updateStatus(), 5000).unref();
     if (config.fr24.user && config.fr24.password) {
       try { await this.api.login(config.fr24.user, config.fr24.password); console.log("[fr24] logged in"); }
       catch (e) { console.warn("[fr24] login failed:", e.message); }
@@ -182,7 +227,7 @@ export class FR24Provider {
 
   async fetchTile(t) {
     const t0 = Date.now();
-    const rows = await this.feed(t, 1);
+    const rows = await this.feed(t, 1, t.count);
     const n = rows.length;
     if (n === 0 && t.count > 40 && t.suspect < 2) {
       // FR24 occasionally answers an empty box from a stale backend; reset the sticky cookie
@@ -209,11 +254,8 @@ export class FR24Provider {
       const t = this.pickTile(now);
       if (!t) { await new Promise(r => setTimeout(r, 2000)); continue; }
       try {
-        await this.fetchTile(t);
-        this.status.lastOk = Date.now();
-        this.status.lastErr = "";
-      } catch (e) {
-        this.status.lastErr = e.message;
+        await this.fetchTile(t); // feed() records lastOk / lastErr
+      } catch {
         t.retryAt = Date.now() + 20000; // let other boxes go first
       }
       if (++done >= this.tiles.length) { this.status.sweepMs = Date.now() - cycleStart; cycleStart = Date.now(); done = 0; }
@@ -266,10 +308,26 @@ export class FR24Provider {
     Object.assign(s.requests = {}, this.pacer.stats());
     s.gapMs = s.requests.gapMs;
     s.ok = now - s.lastOk < 60000 && s.coverage > 0.5;
+    // ok | idle (keep-warm, nobody watching) | backoff (rate limited / blocked, pausing) | error
+    const deg = this.degraded(now), recentErr = !!s.lastErr && now - s.lastErrAt < 60000;
+    let state;
+    if (this.pacer.coolingDown && this.lastErrKind === "limit") state = "backoff";
+    else if (deg) state = this.lastErrKind === "limit" ? "backoff" : "error";
+    else if (recentErr && this.lastErrKind !== "limit") state = "error";
+    else if (!s.lastOk) state = "starting";
+    else state = pollingIdle() ? "idle" : "ok";
+    s.state = state;
+    s.health = state === "starting" ? "idle" : state;
+    s.degraded = deg;
+    s.failingForS = deg ? Math.round((now - (s.lastOk || this.startedAt)) / 1000) : 0;
+    s.lastOkAgoS = s.lastOk ? Math.round((now - s.lastOk) / 1000) : null;
+    s.nextTryInS = Math.round(this.pacer.cooldownMs / 1000);
+    s.aircraft = this.store.srcCounts(now).fr24 || 0;
   }
 
-  /** seconds since the FR24 box containing this point was refreshed (Infinity if never) */
+  /** seconds since the FR24 box containing this point was refreshed (Infinity if never, or while FR24 is degraded) */
   coverAge(lat, lon) {
+    if (this.degraded()) return Infinity;
     const t = this.tiles.find(x => inBox(x, lat, lon));
     return t && t.last ? (Date.now() - t.last) / 1000 : Infinity;
   }
@@ -283,19 +341,21 @@ export class FR24Provider {
       let interval = Math.max(config.fr24.focusSeconds * 1000, this.pacer.gap * 3);
       const rDeg = Math.min(8, Math.max(0.4, f.r / 111));
       const box = { n: Math.min(89, f.lat + rDeg), s: Math.max(-89, f.lat - rDeg), w: Math.max(-180, f.lon - rDeg / Math.max(0.2, Math.cos(f.lat * D2R))), e: Math.min(180, f.lon + rDeg / Math.max(0.2, Math.cos(f.lat * D2R))) };
-      // where community ADS-B already streams most of the traffic, FR24 focus is only for metadata
-      if (this.adsbShare(box) > 0.8) interval = Math.max(interval, 30000);
       if (Date.now() - this.lastFocus < interval || this.pacer.queued(2)) continue;
+      // where community ADS-B already streams most of the traffic, FR24 focus is only for metadata
+      const known = this.boxStats(box);
+      if (known.all > 10 && known.ad / known.all > 0.8 && Date.now() - this.lastFocus < Math.max(interval, 30000)) continue;
       this.lastFocus = Date.now();
       try {
-        const rows = await this.feed(box, 2);
+        const rows = await this.feed(box, 2, known.all);
         this.ingest(rows);
         if (rows.length < SAT) this.store.coverEvent({ src: "fr24", t: Date.now(), box: [box.n, box.s, box.w, box.e] });
       } catch { /* sweep reports errors */ }
     }
   }
 
-  adsbShare(b) {
+  /** aircraft known inside box b: {all, ad (seen by community ADS-B in the last 20 s)} */
+  boxStats(b) {
     const now = Date.now();
     let all = 0, ad = 0;
     for (const a of this.store.map.values()) {
@@ -303,7 +363,7 @@ export class FR24Provider {
       all++;
       if (now - adsbSeen(a) < 20000) ad++;
     }
-    return all > 10 ? ad / all : 0;
+    return { all, ad };
   }
 
   async detailCall(fn) {

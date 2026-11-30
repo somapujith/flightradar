@@ -21,27 +21,41 @@ export const config = {
   },
 
   // Community ADS-B networks (readsb v2 JSON: {ac:[...], now, ...}). ADSB_ENABLED is the
-  // master switch for all of them; each source can also be disabled on its own.
-  //  - adsb.fi + airplanes.live: "focus" role (where users look, alternating) + filling stale FR24 areas
-  //  - adsb.lol: daily per-IP quota -> low-rate, quota-paced extra (focus every few min + route lookups)
+  // master switch for all of them; each source can also be disabled on its own. All sources take
+  // turns (round robin) in two jobs, each source behind its own pacer / quota budget:
+  //  - focus: the area viewers look at, every ADSB_FOCUS_SECONDS
+  //  - hub sweep (250 NM circles around ~100 busy airports), one request per gap below:
+  //      FR24 stale in some areas -> fill those      (ADSB_FILL_GAP_MS)
+  //      FR24 failing for ADSB_TAKEOVER_SECONDS      -> takeover: every hub (ADSB_TAKEOVER_GAP_MS)
+  //      FR24 healthy                                 -> slow baseline (ADSB_BASELINE_GAP_SECONDS)
+  //      nobody connected                             -> keep-warm (ADSB_IDLE_*_SECONDS)
+  //  - adsb.lol takes part only as far as its daily quota budget allows (+ route lookups)
   adsb: {
     enabled: bool(process.env.ADSB_ENABLED, true),
-    focusSeconds: num(process.env.ADSB_FOCUS_SECONDS, 5), // focus refresh interval, shared (alternating) by the focus sources
-    // hotspot fill: "auto" = only where FR24 data is stale (everywhere when FR24 is off/down), "always", "off"
+    focusSeconds: num(process.env.ADSB_FOCUS_SECONDS, 5), // focus refresh interval, shared (alternating) by the sources
+    // hub sweep: "auto" = fill where FR24 is stale + takeover + baseline, "always" = treat FR24 as stale everywhere, "off" = focus only
     sweep: (process.env.ADSB_SWEEP || "auto").toLowerCase(),
-    fillGapMs: num(process.env.ADSB_FILL_GAP_MS, 4000), // min spacing of fill requests (all fill sources together)
-    fillSeconds: num(process.env.ADSB_FILL_SECONDS, 60), // min revisit interval of one stale hotspot
+    fillGapMs: num(process.env.ADSB_FILL_GAP_MS, 4000), // spacing of fill requests (all sources together) while FR24 is partly stale
+    takeoverGapMs: num(process.env.ADSB_TAKEOVER_GAP_MS, 2500), // spacing while FR24 is down (pacers still cap each source)
+    fillSeconds: num(process.env.ADSB_FILL_SECONDS, 60), // min revisit interval of one busy stale hub (quieter hubs: 2-4x)
     fr24FreshSeconds: num(process.env.ADSB_FR24_FRESH_SECONDS, 150), // FR24 tile younger than this = no fill needed
-    idleSeconds: num(process.env.ADSB_IDLE_SECONDS, 120), // pause the fill sweep this long after the last client left
+    takeoverSeconds: num(process.env.ADSB_TAKEOVER_SECONDS, 60), // FR24 without a good answer this long = ADS-B covers every hub
+    baselineGapSeconds: num(process.env.ADSB_BASELINE_GAP_SECONDS, 20), // FR24 healthy, viewers on: one hub refresh per N s (0 = off)
+    idleGapSeconds: num(process.env.ADSB_IDLE_GAP_SECONDS, 60), // nobody connected, FR24 healthy: one hub per N s (0 = off)
+    idleTakeoverGapSeconds: num(process.env.ADSB_IDLE_TAKEOVER_GAP_SECONDS, 15), // nobody connected, FR24 down: keep the store warm (0 = off)
+    idleSeconds: num(process.env.ADSB_IDLE_SECONDS, 120), // "nobody connected" = no client for this long
   },
   adsbfi: {
     enabled: bool(process.env.ADSBFI_ENABLED, true),
     baseUrl: (process.env.ADSBFI_BASE_URL || "https://opendata.adsb.fi/api").replace(/\/$/, ""),
     pointPath: process.env.ADSBFI_POINT_PATH || "/v3/lat/{lat}/lon/{lon}/dist/{nm}", // v2 path is deprecated upstream
-    minGapMs: num(process.env.ADSBFI_MIN_GAP_MS, 2000), // documented limit: 1 request/s
+    // documented: 1 request/s, max 250 NM, personal / non-commercial use, cite + link adsb.fi;
+    // 4xx answers (incl. 429) count toward a temporary IP ban -> stay at half the limit or slower
+    minGapMs: num(process.env.ADSBFI_MIN_GAP_MS, 2000),
   },
   airplaneslive: {
-    // off by default: the API currently answers HTTP 403 "please contact us" to unregistered projects
+    // off by default: the API answers HTTP 403 "please contact us" to unregistered projects (re-checked
+    // 2026-11-30). Enable only after airplanes.live approved this deployment.
     enabled: bool(process.env.AIRPLANESLIVE_ENABLED, false),
     baseUrl: (process.env.AIRPLANESLIVE_BASE_URL || "https://api.airplanes.live").replace(/\/$/, ""),
     pointPath: process.env.AIRPLANESLIVE_POINT_PATH || "/v2/point/{lat}/{lon}/{nm}",
@@ -51,9 +65,12 @@ export const config = {
     enabled: bool(process.env.ADSBLOL_ENABLED, true),
     baseUrl: (process.env.ADSBLOL_BASE_URL || process.env.ADSB_BASE_URL || "https://api.adsb.lol").replace(/\/$/, ""),
     pointPath: process.env.ADSBLOL_POINT_PATH || "/v2/point/{lat}/{lon}/{nm}",
+    // sent as `x-api-key`. Without a key the quota is 500 requests/day *per IP* - on a host with shared
+    // egress IPs (Render free plan) other tenants use it up. A free key is counted per key instead:
+    // anonymous 500/day, ad-hoc (request form) 1,000/day, feeder 7,200/day (see api.adsb.lol/docs)
     apiKey: process.env.ADSBLOL_API_KEY || process.env.ADSB_API_KEY || "",
     minGapMs: num(process.env.ADSBLOL_MIN_GAP_MS ?? process.env.ADSB_MIN_GAP_MS ?? process.env.ADSB_FALLBACK_GAP_MS, 1500),
-    focusSeconds: num(process.env.ADSBLOL_FOCUS_SECONDS, 180), // focus poll at most this often (quota pacing may be slower)
+    focusSeconds: num(process.env.ADSBLOL_FOCUS_SECONDS, 15), // min spacing of adsb.lol point queries (its quota budget is usually slower)
     quotaShare: Math.min(1, Math.max(0.1, num(process.env.ADSBLOL_QUOTA_SHARE, 0.9))), // spend at most this share of the quota
     assumedDailyQuota: num(process.env.ADSBLOL_DAILY_QUOTA, 500), // used until the first x-ratelimit-* headers arrive
   },
@@ -70,7 +87,8 @@ export const config = {
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
   ].join(",")).split(",").map(s => s.trim()).filter(Boolean),
 
-  userAgent: process.env.HTTP_USER_AGENT || "radar3d/1.0 (3D flight radar; non-commercial)",
+  // generic, descriptive, no personal details (used for every upstream except the FR24 SDK)
+  userAgent: process.env.HTTP_USER_AGENT || "AeroScope3D/1.0 (open-source 3D flight radar viewer; non-commercial)",
   staleAirSeconds: num(process.env.STALE_AIR_SECONDS, 240), // airborne: dropped after this once a source re-checked its area
   staleMaxSeconds: num(process.env.STALE_MAX_SECONDS, 480), // airborne: dropped after this no matter what
   staleGroundSeconds: num(process.env.STALE_GROUND_SECONDS, 300),

@@ -21,6 +21,14 @@ services:
         value: "30"
       - key: FR24_FOCUS_SECONDS
         value: "8"
+      # Community ADS-B (server/providers/community.js): adsb.fi (no key, 1 req/s documented; we stay
+      # at <= 0.5/s) + adsb.lol (quota) + airplanes.live (off: needs their approval). They poll where
+      # viewers look, fill hub areas where FR24 is stale, take over every hub when FR24 has failed for
+      # ADSB_TAKEOVER_SECONDS (default 60), and keep a slow baseline / keep-warm otherwise.
+      # Tunables (defaults are fine): ADSB_FOCUS_SECONDS 5, ADSB_FILL_GAP_MS 4000,
+      # ADSB_TAKEOVER_GAP_MS 2500, ADSB_BASELINE_GAP_SECONDS 20, ADSB_IDLE_GAP_SECONDS 60,
+      # ADSB_IDLE_TAKEOVER_GAP_SECONDS 15, AIRPLANESLIVE_ENABLED false. /api/health -> sources.<id>.health
+      # is ok | idle | backoff | error | disabled; sources.adsb.sweep shows the current mode.
       - key: ADSB_ENABLED
         value: "true"
       # Optional secrets — set in the dashboard (sync: false = not stored in this file)
@@ -28,6 +36,10 @@ services:
         sync: false
       - key: FR24_PASSWORD
         sync: false
+      # adsb.lol API key (sent as x-api-key; ADSBLOL_API_KEY works too). Without one adsb.lol counts
+      # 500 requests/day per IP, and Render's shared egress IPs usually use that up early in the day
+      # (health: adsblol.state "exhausted"). A free key is counted per key: anonymous 500/day,
+      # ad-hoc 1,000/day, feeder 7,200/day — see https://api.adsb.lol/docs
       - key: ADSB_API_KEY
         sync: false
       - key: OPENWEATHER_API_KEY
