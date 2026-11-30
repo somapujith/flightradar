@@ -10,6 +10,7 @@
 // It also keeps every "aero-<order>-<name>" stage in order as others add theirs (order.js).
 // Scales with core/quality.js; compiles its programs in the background (core/prewarm.js).
 // Automation / debug surface: window.__post (no UI).
+import { Cartographic } from "cesium";
 import { quality } from "../core/quality.js";
 import { installOrder } from "./order.js";
 import { Builtins } from "./builtins.js";
@@ -35,8 +36,7 @@ function install(R) {
   quality.on(t => builtins.setTier(t, quality.pref));
 
   const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
-  const C = R.Cesium;
-  const carto = new C.Cartographic();
+  const carto = new Cartographic();
   let ground = 0, groundT = 0, last = performance.now(), forced = null, bypass = false, warned = false;
   const f = { tier: 3, camH: 1e7, night: 0, sunElev: 0, space: 1, dio: 0, ill: 0, drone: null, cine: false, flight: 0, reduced: false, taa: false, bypass: false };
   const droneInfo = { id: null, entry: null, flying: false, len: 40 };
@@ -50,7 +50,7 @@ function install(R) {
       const c = cam.positionCartographic;
       if (now - groundT > 250) { // height above the ground (terrain), sampled at 4 Hz
         groundT = now;
-        C.Cartographic.clone(c, carto);
+        Cartographic.clone(c, carto);
         const g = c.height < 60000 ? scene.globe?.getHeight(carto) : undefined;
         ground = Number.isFinite(g) ? g : 0;
       }

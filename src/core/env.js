@@ -56,7 +56,7 @@ export class Environment {
     // uniforms of the sky / sun shaders
     const c4 = () => new Cesium.Cartesian4();
     this.U = { skyA: c4(), skyB: c4(), skyC: c4(), skyD: c4(), skyE: c4(), sunA: c4(), sunB: c4(), sunC: c4() };
-    try { this.shaders = installSkyShaders(Cesium, scene, this.U); }
+    try { this.shaders = installSkyShaders(scene, this.U); }
     catch (e) { console.warn("[env] sky shaders unavailable:", e.message); this.shaders = {}; }
     this.glint = new OceanGlint(scene); // sun glint on the oceans from orbit
     // models / 3D tiles: fog + atmosphere follow the real sun (dark haze at night, not daylight blue)

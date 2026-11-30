@@ -1,6 +1,7 @@
 // "You are here" marker: a dot with two pulsing rings (screen-space billboards, so they read at
 // every zoom; drawn over buildings / models but hidden behind the globe's horizon), a small label,
 // optional ground range rings (5/10/25/50 km) and the GPS accuracy circle.
+import * as C from "cesium";
 import { destPoint } from "./nearby.js";
 
 const RING_KM = [5, 10, 25, 50];
@@ -32,7 +33,6 @@ const ringImage = () => canvas(128, (g, n) => {
 
 export class LocationMarker {
   constructor(R) {
-    const C = this.C = R.Cesium;
     this.viewer = R.viewer;
     const scene = this.scene = R.viewer.scene;
     this.bbs = scene.primitives.add(new C.BillboardCollection());
@@ -68,7 +68,6 @@ export class LocationMarker {
     this.loc = loc;
     this.clearRings();
     if (!loc) { this.applyShow(); return; }
-    const C = this.C;
     C.Cartesian3.fromDegrees(loc.lon, loc.lat, 2, C.Ellipsoid.WGS84, this.pos);
     for (const b of [this.dot, ...this.pulses]) b.position = this.pos;
     this.label.position = this.pos;
@@ -116,7 +115,6 @@ export class LocationMarker {
   /** the panel's search radius ring is drawn in gold */
   setHighlight(km) { this.highlightKm = km; this.styleRings(); }
   styleRings() {
-    const C = this.C;
     this.ringLines.forEach((l, i) => {
       const hi = l._km === this.highlightKm;
       l.material.uniforms.color = C.Color.fromCssColorString(hi ? GOLD : ACCENT).withAlpha(hi ? 0.85 : 0.5);
@@ -146,7 +144,7 @@ export class LocationMarker {
       const f = (t + p._phase) % 1;
       p.scale = 0.16 + 0.5 * f;
       // Billboard.color compares by value: write a scratch colour, never mutate the getter's object
-      const c = this._pc || (this._pc = this.C.Color.fromCssColorString(ACCENT));
+      const c = this._pc || (this._pc = C.Color.fromCssColorString(ACCENT));
       c.alpha = 0.95 * (1 - f) ** 1.6;
       p.color = c;
     }

@@ -1,5 +1,6 @@
 // Easter eggs: small, self-contained and harmless. Cesium primitives are created lazily and only
 // updated (preRender) while an effect is running; DOM effects live in the collection's overlay root.
+import * as C from "cesium";
 import { fromLocal } from "../core/geo.js";
 
 const KONAMI = ["arrowup", "arrowup", "arrowdown", "arrowdown", "arrowleft", "arrowright", "arrowleft", "arrowright", "b", "a"];
@@ -103,8 +104,8 @@ export class Eggs {
 
   // ------------------------------------------------------------------ clicks: UFO, Santa, tower, brand
   installClicks() {
-    const R = this.R, C = R.Cesium, scene = R.viewer?.scene;
-    if (scene && C) {
+    const R = this.R, scene = R.viewer?.scene;
+    if (scene) {
       const h = new C.ScreenSpaceEventHandler(scene.canvas);
       h.setInputAction(click => this.onClick(click.position), C.ScreenSpaceEventType.LEFT_CLICK);
     }
@@ -134,7 +135,7 @@ export class Eggs {
   }
 
   checkTower(pos) {
-    const R = this.R, ctx = R.ctx, C = R.Cesium, scene = R.viewer.scene;
+    const R = this.R, ctx = R.ctx, scene = R.viewer.scene;
     const ap = R.state?.focusAirport;
     if (!ap) return;
     const lay = ctx.layoutStore?.get?.(ap.icao) || ctx.apMgr?.sceneFor?.(ap.icao)?.layout;
@@ -165,7 +166,7 @@ export class Eggs {
   // ------------------------------------------------------------------ Cesium billboards
   ensurePrims() {
     if (this.bbs) return;
-    const R = this.R, C = R.Cesium, scene = R.viewer.scene;
+    const R = this.R, scene = R.viewer.scene;
     this.bbs = scene.primitives.add(new C.BillboardCollection({ scene }));
     this.labels = scene.primitives.add(new C.LabelCollection({ scene }));
     this.images = { ufo: ufoImage(), santa: sleighImage() };
@@ -178,7 +179,7 @@ export class Eggs {
 
   /** Ground anchor for flybys: the focused airport if near, else the point under the screen centre. */
   anchor() {
-    const R = this.R, C = R.Cesium, scene = R.viewer.scene, cam = scene.camera;
+    const R = this.R, scene = R.viewer.scene, cam = scene.camera;
     const camC = cam.positionCartographic;
     const ap = R.state?.focusAirport;
     if (ap) {
@@ -198,7 +199,7 @@ export class Eggs {
   /** Straight pass across the anchor, perpendicular-ish to the camera view so it crosses the screen. */
   flyby({ img, width, height, dur, alt, label, egg, wobble = 0, exitUp = false }) {
     this.ensurePrims();
-    const R = this.R, C = R.Cesium, cam = R.viewer.scene.camera;
+    const R = this.R, cam = R.viewer.scene.camera;
     const A = this.anchor();
     const hdg = cam.heading + Math.PI / 2; // screen-horizontal direction
     const span = A.span;

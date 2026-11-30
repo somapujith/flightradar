@@ -8,6 +8,7 @@
 // An optional `airport:build` window event ({detail:{icao, phase:'start'|'done'}}) is honoured too.
 // Debug handle: window.__cloudgate (state, close(icao), open(), bench()).
 import "./cloudgate.css";
+import { Cartesian3, JulianDate, Matrix3, PrimitiveCollection, Simon1994PlanetaryPositions, Transforms } from "cesium";
 import { CloudRenderer } from "./clouds.js";
 import { sunElevation, dist, smoothstep } from "../core/geo.js";
 
@@ -43,7 +44,7 @@ const S = {
 
 const poll = setInterval(() => {
   const R = window.__radar;
-  if (R?.ctx?.apMgr && R.ctx.camCtl && R.ctx.layer && R.viewer && R.Cesium) { clearInterval(poll); install(R); }
+  if (R?.ctx?.apMgr && R.ctx.camCtl && R.ctx.layer && R.viewer) { clearInterval(poll); install(R); }
 }, 300);
 
 function install(R) {
@@ -111,7 +112,7 @@ const apMgr = () => S.R?.ctx?.apMgr;
 /** walk a primitive collection: false while any async primitive (worker geometry / model) is loading */
 function primsReady(c, depth = 0) {
   if (!c || depth > 4 || c.isDestroyed?.()) return true;
-  if (c instanceof S.R.Cesium.PrimitiveCollection) {
+  if (c instanceof PrimitiveCollection) {
     for (let i = 0; i < c.length; i++) if (!primsReady(c.get(i), depth + 1)) return false;
     return true;
   }
@@ -281,7 +282,7 @@ function setAircraftHidden(on) {
 // ------------------------------------------------------------------ lighting
 const LIGHT = [0, 1, 0];
 function computeLight(icao) {
-  const R = S.R, C = R.Cesium;
+  const R = S.R;
   const ap = R.ctx.airports?.get?.(icao);
   const t = R.ctx.env?.time || Date.now();
   const lat = ap?.lat ?? R.ctx.apMgr?.focusPoint?.lat ?? 0, lon = ap?.lon ?? R.ctx.apMgr?.focusPoint?.lon ?? 0;
@@ -290,10 +291,10 @@ function computeLight(icao) {
   S.night = smoothstep(3, -8, elev);
   S.sunEcef = null;
   try {
-    const jd = C.JulianDate.fromDate(new Date(t));
-    const p = C.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(jd, new C.Cartesian3());
-    const m = C.Transforms.computeIcrfToFixedMatrix(jd, new C.Matrix3()) || C.Transforms.computeTemeToPseudoFixedMatrix(jd, new C.Matrix3());
-    S.sunEcef = C.Cartesian3.normalize(C.Matrix3.multiplyByVector(m, p, p), p);
+    const jd = JulianDate.fromDate(new Date(t));
+    const p = Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(jd, new Cartesian3());
+    const m = Transforms.computeIcrfToFixedMatrix(jd, new Matrix3()) || Transforms.computeTemeToPseudoFixedMatrix(jd, new Matrix3());
+    S.sunEcef = Cartesian3.normalize(Matrix3.multiplyByVector(m, p, p), p);
   } catch { /* fall back to light from above */ }
 }
 
@@ -301,7 +302,7 @@ function computeLight(icao) {
 function screenLight() {
   const cam = S.R.viewer.scene.camera, s = S.sunEcef;
   if (!s || S.night > 0.6) { LIGHT[0] = 0.25; LIGHT[1] = 1; LIGHT[2] = 0.35; return LIGHT; }
-  const C = S.R.Cesium.Cartesian3;
+  const C = Cartesian3;
   const x = C.dot(s, cam.rightWC), y = C.dot(s, cam.upWC), z = C.dot(s, cam.directionWC);
   const l = Math.hypot(x, y) || 1;
   // blend toward "from above" when the projected direction is degenerate (sun straight ahead/behind)

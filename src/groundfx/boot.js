@@ -2,6 +2,7 @@
 // follow-me cars, ground crew). Self-installs once the radar context exists.
 // Debug handle: window.__groundfx (stats, CFG, setEnabled).
 import "./groundfx.css";
+import { ScreenSpaceEventHandler, ScreenSpaceEventType } from "cesium";
 import { GroundFX, CFG } from "./system.js";
 
 const KEY = "aeroscope.groundfx.enabled";
@@ -56,7 +57,7 @@ function install(R) {
   tip.hidden = true;
   document.body.appendChild(tip);
   let tipTimer = 0;
-  const handler = new R.Cesium.ScreenSpaceEventHandler(R.viewer.scene.canvas);
+  const handler = new ScreenSpaceEventHandler(R.viewer.scene.canvas);
   handler.setInputAction(click => {
     if (!fx.enabled) return;
     let picked;
@@ -75,7 +76,7 @@ function install(R) {
     tip.hidden = false;
     clearTimeout(tipTimer);
     tipTimer = setTimeout(() => { tip.hidden = true; }, 5000);
-  }, R.Cesium.ScreenSpaceEventType.LEFT_CLICK);
+  }, ScreenSpaceEventType.LEFT_CLICK);
   const place = () => {
     const dock = document.getElementById("addon-dock");
     if (dock) { if (btn.parentElement !== dock) { dock.appendChild(btn); btn.classList.remove("gfx-fixed"); } }

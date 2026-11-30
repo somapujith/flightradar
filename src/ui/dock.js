@@ -5,6 +5,7 @@
 // Auto modes: Diorama, Ground ops and City life switch on when the camera arrives near a loaded
 // airport and off when it leaves (hysteresis, sampled at 2 Hz). A manual toggle (More menu or
 // the add-on's own key) overrides auto until the camera arrives at a different airport.
+import { Cartesian3 } from "cesium";
 
 const KEEP = [
   { sel: "#nm-dock-btn", order: 1 },          // my location / flights near me
@@ -383,7 +384,7 @@ class Dock {
       // mid-flight; its zoom / pan limits would drag the camera back once the flight ends. Arriving
       // at the destination airport turns it back on there.
       const d = window.__diorama, b = d?.on && d.cur;
-      if (b && R.Cesium && R.Cesium.Cartesian3.distance(camera.positionWC, b.centerWC) > Math.max(30000, (b.range || b.R * 5) * 2)) {
+      if (b && Cartesian3.distance(camera.positionWC, b.centerWC) > Math.max(30000, (b.range || b.R * 5) * 2)) {
         this.set("dio", false);
         this.modes.dio.manual = undefined;
         this.leave();
@@ -445,11 +446,11 @@ class Dock {
     let hits = 0, first = 0;
     addEventListener("wheel", e => {
       const d = window.__diorama, R = window.__radar;
-      if (!d?.on || !d.cur || e.deltaY <= 0 || e.target?.tagName !== "CANVAS" || !R?.Cesium) return;
+      if (!d?.on || !d.cur || e.deltaY <= 0 || e.target?.tagName !== "CANVAS" || !R?.viewer) return;
       if (this.modes.dio.manual === true) return; // the user asked for it: leave it to them
       const b = d.cur, cam = R.viewer.camera;
       const lim = (b.range || b.R * 5) * 1.45;
-      if (R.Cesium.Cartesian3.distance(cam.positionWC, b.centerWC) < lim) { hits = 0; return; }
+      if (Cartesian3.distance(cam.positionWC, b.centerWC) < lim) { hits = 0; return; }
       const now = performance.now();
       if (now - first > 1500) { first = now; hits = 0; }
       if (++hits < 4) return;

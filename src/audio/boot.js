@@ -45,7 +45,7 @@ const log = (kind, o) => { S.log.push({ t: Date.now(), kind, ...o }); if (S.log.
 
 const poll = setInterval(() => {
   const R = window.__radar;
-  if (R?.ctx?.layer && R.viewer && R.Cesium) { clearInterval(poll); try { install(R); } catch (e) { console.error("[audio] install failed", e); } }
+  if (R?.ctx?.layer && R.viewer) { clearInterval(poll); try { install(R); } catch (e) { console.error("[audio] install failed", e); } }
 }, 300);
 
 function install(R) {

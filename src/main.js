@@ -600,4 +600,25 @@ const api = {
 };
 
 boot().catch(e => { console.error(e); setStartupLoading("We couldn’t start your radar. Please try again.", true); });
-window.__radar = { state, ctx, Cesium, viewer, api };
+// __radar.Cesium: the Cesium classes debugging / automation scripts read (scripts/perf.mjs, test
+// scripts), NOT the namespace itself - a value use of `Cesium` (passing it around, destructuring it,
+// putting it on window) makes the bundler keep every Cesium export, +0.7 MB of JS to download and parse
+// (see cesiumShake in vite.config.js). Add-ons import what they need from "cesium" directly.
+const cesiumDebug = {
+  Cartesian2: Cesium.Cartesian2, Cartesian3: Cesium.Cartesian3, Cartesian4: Cesium.Cartesian4, Cartographic: Cesium.Cartographic,
+  Math: Cesium.Math, Matrix3: Cesium.Matrix3, Matrix4: Cesium.Matrix4, Quaternion: Cesium.Quaternion, Transforms: Cesium.Transforms,
+  HeadingPitchRoll: Cesium.HeadingPitchRoll, HeadingPitchRange: Cesium.HeadingPitchRange, Ellipsoid: Cesium.Ellipsoid,
+  EllipsoidalOccluder: Cesium.EllipsoidalOccluder, BoundingSphere: Cesium.BoundingSphere, Rectangle: Cesium.Rectangle,
+  Intersect: Cesium.Intersect, JulianDate: Cesium.JulianDate, Simon1994PlanetaryPositions: Cesium.Simon1994PlanetaryPositions,
+  SceneTransforms: Cesium.SceneTransforms, Color: Cesium.Color, NearFarScalar: Cesium.NearFarScalar, Event: Cesium.Event,
+  DistanceDisplayCondition: Cesium.DistanceDisplayCondition, EasingFunction: Cesium.EasingFunction,
+  ScreenSpaceEventHandler: Cesium.ScreenSpaceEventHandler, ScreenSpaceEventType: Cesium.ScreenSpaceEventType,
+  Primitive: Cesium.Primitive, PrimitiveCollection: Cesium.PrimitiveCollection, GeometryInstance: Cesium.GeometryInstance,
+  ColorGeometryInstanceAttribute: Cesium.ColorGeometryInstanceAttribute, RectangleGeometry: Cesium.RectangleGeometry,
+  PerInstanceColorAppearance: Cesium.PerInstanceColorAppearance, MaterialAppearance: Cesium.MaterialAppearance,
+  Material: Cesium.Material, ShadowMode: Cesium.ShadowMode, BlendOption: Cesium.BlendOption, Model: Cesium.Model,
+  BillboardCollection: Cesium.BillboardCollection, LabelCollection: Cesium.LabelCollection, PolylineCollection: Cesium.PolylineCollection,
+  LabelStyle: Cesium.LabelStyle, VerticalOrigin: Cesium.VerticalOrigin, HorizontalOrigin: Cesium.HorizontalOrigin,
+  EllipsoidTerrainProvider: Cesium.EllipsoidTerrainProvider, Particle: Cesium.Particle, ContextLimits: Cesium.ContextLimits,
+};
+window.__radar = { state, ctx, Cesium: cesiumDebug, viewer, api };

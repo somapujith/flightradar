@@ -14,6 +14,7 @@
 // 3. In HDR the ground atmosphere seen from orbit skipped the exposure curve (raw additive haze +
 //    1.6x saturation): a washed-out cyan globe. It now gets exactly the LDR look (imagery back to
 //    display space, haze added, exposure curve, back to linear).
+import * as Cesium from "cesium";
 
 const FOG_LINE = "vec3 fogColor = groundAtmosphereColor.rgb;";
 const FOG_NEW = "vec3 fogColor = groundAtmosphereColor.rgb / max(1.0 - groundAtmosphereColor.a * 0.57735, 0.07);";
@@ -44,7 +45,7 @@ function edit(src, pairs) {
 }
 
 /** Patch the globe's base fragment shader + the model atmosphere stage. Returns what was applied. */
-export function patchAtmosphereShaders(Cesium, globe) {
+export function patchAtmosphereShaders(globe) {
   const out = { globe: 0, model: false };
   const set = globe?._surfaceShaderSet;
   const applyGlobe = fs => {

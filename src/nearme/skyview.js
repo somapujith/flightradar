@@ -2,6 +2,7 @@
 // nearest / selected aircraft — like stepping outside. Own camera handling (scene.camera.setView
 // every frame) with Cesium's mouse controls disabled; drag to look around, wheel to zoom, ←/→ to
 // switch aircraft, Esc to return to the previous view. Any other camera mode / fly-to ends it.
+import * as C from "cesium";
 import { compass, fmtDist, fmtAlt } from "./nearby.js";
 
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -13,12 +14,11 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 export class SkyView {
   /** host: { loc(), candidates() -> rows (nearest first), describe(id) -> row|null, onChange(active) } */
   constructor(R, host) {
-    this.R = R; this.C = R.Cesium; this.viewer = R.viewer; this.scene = R.viewer.scene; this.host = host;
+    this.R = R; this.viewer = R.viewer; this.scene = R.viewer.scene; this.host = host;
     this.active = false; this.flying = false;
     this.yaw = 0; this.pitch = 25; this.fov = 70;
     this.tracking = true; this.targetId = null;
     this.drag = null; this.lastT = 0; this.lastUi = 0;
-    const C = this.C;
     this.eye = new C.Cartesian3(); this.enu = new C.Matrix4(); this.inv = new C.Matrix4();
     this.d = new C.Cartesian3(); this.u = new C.Cartesian3(); this.v = new C.Cartesian3(); this.w = new C.Cartesian2();
     this.buildUi();
@@ -30,7 +30,7 @@ export class SkyView {
   start(targetId) {
     const L = this.host.loc();
     if (!L) return false;
-    const C = this.C, cam = this.scene.camera, ssc = this.scene.screenSpaceCameraController;
+    const cam = this.scene.camera, ssc = this.scene.screenSpaceCameraController;
     const ctx = this.R.ctx;
     if (!this.active) {
       this.saved = { p: C.Cartesian3.clone(cam.positionWC), d: C.Cartesian3.clone(cam.directionWC), u: C.Cartesian3.clone(cam.upWC) };
@@ -71,7 +71,7 @@ export class SkyView {
   /** restore: ease back to where the camera was before (Esc). false: someone else took the camera. */
   stop(restore = true) {
     if (!this.active) return;
-    const C = this.C, cam = this.scene.camera, ssc = this.scene.screenSpaceCameraController;
+    const cam = this.scene.camera, ssc = this.scene.screenSpaceCameraController;
     if (this.flying) { this.selfCancel = true; cam.cancelFlight(); this.selfCancel = false; }
     this.active = false; this.flying = false; this.drag = null; this.myFlight = null;
     this.root.hidden = true;
@@ -112,14 +112,14 @@ export class SkyView {
   lookAt(id) {
     const e = this.R.ctx.layer.entries.get(id);
     if (!e || !e.pos) return null;
-    const v = this.C.Matrix4.multiplyByPoint(this.inv, e.pos, this.v);
+    const v = C.Matrix4.multiplyByPoint(this.inv, e.pos, this.v);
     return [norm360(Math.atan2(v.x, v.y) * R2D), Math.atan2(v.z, Math.hypot(v.x, v.y)) * R2D, Math.hypot(v.x, v.y, v.z)];
   }
 
   // ---------------------------------------------------------------- per frame
   frame() {
     if (!this.active) return;
-    const scene = this.scene, cam = scene.camera, C = this.C;
+    const scene = this.scene, cam = scene.camera;
     const ssc = scene.screenSpaceCameraController;
     if (this.reclaim) { this.reclaim = false; ssc.enableInputs = false; }
     // someone else (fly-to airport, camera mode, quick chip…) took the camera: hand over
@@ -239,7 +239,7 @@ export class SkyView {
     const e = this.targetId && this.R.ctx.layer.entries.get(this.targetId);
     let shown = false;
     if (e && look) {
-      const p = this.C.SceneTransforms.worldToWindowCoordinates(this.scene, e.pos, this.w);
+      const p = C.SceneTransforms.worldToWindowCoordinates(this.scene, e.pos, this.w);
       const inFront = Math.cos((look[1] - this.pitch) * D2R) * Math.cos(angDiff(this.yaw, look[0]) * D2R) > 0.2;
       if (p && inFront && p.x > -40 && p.y > -40 && p.x < innerWidth + 40 && p.y < innerHeight + 40) {
         this.$br.style.transform = `translate(${p.x}px, ${p.y}px)`;

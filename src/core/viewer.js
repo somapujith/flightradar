@@ -27,7 +27,7 @@ export function createViewer(container) {
   const scene = viewer.scene, globe = scene.globe;
   // fog colour = the haze's own radiance, no space-view haze pass close to the ground, HDR orbit look
   // (one-time source edits before the first frame: no recompiles; see src/atmosphere/globePatch.js)
-  const patched = patchAtmosphereShaders(Cesium, globe);
+  const patched = patchAtmosphereShaders(globe);
   if (!patched.globe || !patched.model) console.warn("[viewer] atmosphere shader patch partial", patched);
   viewer.cesiumWidget.creditContainer.classList.add("credits");
   globe.enableLighting = true;

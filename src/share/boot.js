@@ -8,6 +8,7 @@
 //    browser has one (navigator.share), otherwise the link is copied to the clipboard.
 // window.__radar.share: link(kind, id) / shareFlight(id) / shareAirport(code) / sync() / state.
 import "./share.css";
+import { BoundingSphere, Cartesian3, HeadingPitchRange } from "cesium";
 import { parseLink, buildSearch, linkName, resolveFlight } from "./link.js";
 
 const D2R = Math.PI / 180;
@@ -19,7 +20,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let installed = false;
 const poll = setInterval(() => {
   const R = window.__radar;
-  if (installed || !R?.api || !R.ctx?.layer || !R.ctx.live || !R.ctx.camCtl || !R.ctx.airports || !R.viewer || !R.Cesium) return;
+  if (installed || !R?.api || !R.ctx?.layer || !R.ctx.live || !R.ctx.camCtl || !R.ctx.airports || !R.viewer) return;
   installed = true;
   clearInterval(poll);
   if (R.share) return; // HMR / double import guard
@@ -125,10 +126,9 @@ function install(R) {
 
   // ---------------------------------------------------------------- deep link
   function flyCam(c) {
-    const C = R.Cesium;
     ctx.camCtl.setMode("free");
     R.viewer.camera.flyTo({
-      destination: C.Cartesian3.fromDegrees(c.lon, c.lat, c.alt),
+      destination: Cartesian3.fromDegrees(c.lon, c.lat, c.alt),
       orientation: { heading: c.heading * D2R, pitch: c.pitch * D2R, roll: 0 }, duration: 2.4,
     });
   }
@@ -136,11 +136,11 @@ function install(R) {
    *  above ~18 km: lower, the dock's automatic airport modes (diorama) would take the camera over. */
   function overview(id, cam) {
     if (cam) { flyCam(cam); return; }
-    const C = R.Cesium, e = ctx.layer.entry(id);
+    const e = ctx.layer.entry(id);
     ctx.camCtl.setMode("free");
     if (!e || e.lat == null) return;
-    R.viewer.camera.flyToBoundingSphere(new C.BoundingSphere(C.Cartesian3.fromDegrees(e.lon, e.lat, e.h || 0), 1), {
-      offset: new C.HeadingPitchRange(0, (e.gnd ? -55 : -62) * D2R, e.gnd ? 22000 : 260000), duration: 2.4,
+    R.viewer.camera.flyToBoundingSphere(new BoundingSphere(Cartesian3.fromDegrees(e.lon, e.lat, e.h || 0), 1), {
+      offset: new HeadingPitchRange(0, (e.gnd ? -55 : -62) * D2R, e.gnd ? 22000 : 260000), duration: 2.4,
     });
   }
   function openFlight(id, view, cam) {

@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, parseAst } from "vite";
 import { viteStaticCopy } from "vite-plugin-static-copy";
 import fs from "node:fs";
 import path from "node:path";
@@ -142,6 +142,108 @@ function startupHints() {
   };
 }
 
+// Cesium tree-shaking. `import * as Cesium from "cesium"` only lets the bundler drop the Cesium
+// exports the app never reads while every use of the namespace is a static `Cesium.X`. Any value use
+// (destructuring it, a `const C = Cesium` alias that crosses a chunk boundary, passing it to a
+// function, putting it on window) keeps every export: measured +0.73 MB raw / +175 kB brotli in the
+// Cesium chunk (Cesium 1.147). This rewrites the two value patterns that are pure syntax, at build only:
+//   const { A, B: b } = Cesium     ->  const A = Cesium.A, b = Cesium.B
+//   const C = Cesium; ... C.X      ->  const C = Cesium; ... Cesium.X   (the alias is then unused)
+// and warns, with file:line, about every value use that is left (fix those in the source).
+const SCOPE_FUNCS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+const SCOPE_BLOCKS = new Set(["Program", "BlockStatement", "StaticBlock"]);
+const boundNames = (p, out = []) => {
+  if (!p) return out;
+  if (p.type === "Identifier") out.push(p.name);
+  else if (p.type === "AssignmentPattern") boundNames(p.left, out);
+  else if (p.type === "RestElement") boundNames(p.argument, out);
+  else if (p.type === "ArrayPattern") for (const e of p.elements) boundNames(e, out);
+  else if (p.type === "ObjectPattern") for (const q of p.properties) boundNames(q.type === "RestElement" ? q.argument : q.value, out);
+  return out;
+};
+function shakeCesiumNamespace(code) {
+  const ast = parseAst(code);
+  const top = new Map(); // in-scope name -> the namespace it stands for
+  for (const s of ast.body) {
+    if (s.type === "ImportDeclaration" && s.source.value === "cesium") for (const sp of s.specifiers) if (sp.type === "ImportNamespaceSpecifier") top.set(sp.local.name, sp.local.name);
+  }
+  if (!top.size) return null;
+  const edits = [], escapes = [];
+  const fork = (names, drop) => { const m = new Map(names); for (const n of drop) m.delete(n); return m; };
+  const classify = (id, parent, key, names) => {
+    const t = parent?.type, ns = names.get(id.name);
+    if (t === "ImportNamespaceSpecifier" || (t === "VariableDeclarator" && key === "id")) return;
+    if (t === "MemberExpression" && key === "property" && !parent.computed) return; // x.Cesium
+    if ((t === "Property" || t === "MethodDefinition" || t === "PropertyDefinition") && key === "key" && !parent.computed && !parent.shorthand) return;
+    if (t === "Property" && parent.shorthand && key === "key") return; // { Cesium }: checked once, as the value
+    if (t === "MemberExpression" && key === "object" && (!parent.computed || parent.property.type === "Literal")) { // Cesium.X, C.X
+      if (ns === id.name) return;
+      if (names.get(ns) === ns) { edits.push([id.start, id.end, ns]); return; } // (not where `Cesium` itself is shadowed)
+    }
+    if (t === "VariableDeclarator" && key === "init") {
+      if (parent.id.type === "Identifier" && names.get(parent.id.name) === ns) return; // the `const C = Cesium` alias itself
+      const ps = parent.id.type === "ObjectPattern" ? parent.id.properties : [];
+      if (ps.length && ps.every(p => p.type === "Property" && !p.computed && p.key.type === "Identifier" && p.value.type === "Identifier")) {
+        edits.push([parent.start, parent.end, ps.map(p => `${p.value.name} = ${ns}.${p.key.name}`).join(", ")]);
+        return;
+      }
+    }
+    const from = code.lastIndexOf("\n", id.start) + 1, to = code.indexOf("\n", id.start);
+    escapes.push({ line: code.slice(0, id.start).split("\n").length, text: code.slice(from, to < 0 ? code.length : to).trim().slice(0, 140) });
+  };
+  const walk = (node, parent, key, names) => {
+    // scopes: parameters / catch / for bindings and block-level declarations shadow the namespace and
+    // its aliases; a block's `const C = <namespace or alias>` makes C an alias for that block
+    if (SCOPE_FUNCS.has(node.type)) names = fork(names, node.params.flatMap(p => boundNames(p)).concat(node.type === "FunctionExpression" && node.id ? [node.id.name] : []));
+    else if (node.type === "CatchClause" && node.param) names = fork(names, boundNames(node.param));
+    else if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration") names = fork(names, node.init.declarations.flatMap(d => boundNames(d.id)));
+    else if ((node.type === "ForOfStatement" || node.type === "ForInStatement") && node.left.type === "VariableDeclaration") names = fork(names, node.left.declarations.flatMap(d => boundNames(d.id)));
+    else if (SCOPE_BLOCKS.has(node.type)) {
+      for (const s of node.body) {
+        const decls = s.type === "VariableDeclaration" ? s.declarations : (s.type === "FunctionDeclaration" || s.type === "ClassDeclaration") && s.id ? [{ id: s.id }] : [];
+        for (const d of decls) {
+          const alias = s.kind === "const" && d.id.type === "Identifier" && d.init?.type === "Identifier" && names.has(d.init.name);
+          if (alias) { names = new Map(names); names.set(d.id.name, names.get(d.init.name)); }
+          else if (boundNames(d.id).some(n => names.has(n))) names = fork(names, boundNames(d.id));
+        }
+      }
+    }
+    if (node.type === "Identifier") { if (names.has(node.name)) classify(node, parent, key, names); return; }
+    for (const k in node) {
+      const v = node[k];
+      if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === "string") walk(c, node, k, names); }
+      else if (v && typeof v.type === "string" && k !== "type") walk(v, node, k, names);
+    }
+  };
+  walk(ast, null, null, top);
+  let out = code; // keeps the line count (stack traces / later warnings point at the source lines)
+  for (const [s, e, text] of edits.sort((a, b) => b[0] - a[0])) out = out.slice(0, s) + text + "\n".repeat(code.slice(s, e).split("\n").length - 1) + out.slice(e);
+  return { code: out, edits: edits.length, escapes };
+}
+function cesiumShake() {
+  const found = new Map();
+  let root = process.cwd();
+  return {
+    name: "aeroscope-cesium-shake",
+    apply: "build",
+    enforce: "pre",
+    configResolved(c) { root = c.root; },
+    transform(code, id) {
+      if (id.includes("node_modules") || !/\.[cm]?js$/.test(id.split("?")[0]) || !/import\s*\*\s*as\s+[\w$]+\s+from\s*["']cesium["']/.test(code)) return null;
+      const r = shakeCesiumNamespace(code);
+      if (!r) return null;
+      const rel = path.relative(root, id).split(path.sep).join("/");
+      if (r.escapes.length) found.set(rel, r.escapes); else found.delete(rel);
+      return r.edits ? { code: r.code, map: null } : null;
+    },
+    buildEnd() {
+      if (!found.size) return;
+      const list = [...found].flatMap(([f, es]) => es.map(e => `  ${f}:${e.line}  ${e.text}`)).join("\n");
+      this.warn(`the "cesium" namespace is used as a value, so every Cesium export is bundled (+0.7 MB). Use Cesium.X / import { X } instead:\n${list}`);
+    },
+  };
+}
+
 // Service worker (public/sw.js): the build injects a manifest of every servable file in dist with a
 // content hash (path -> sha256 prefix) plus the startup-critical list, so the worker can serve
 // repeat visits from Cache Storage, verify what it stores, keep unchanged files across deploys and
@@ -199,6 +301,7 @@ function serviceWorkerManifest() {
 export default defineConfig({
   define: { CESIUM_BASE_URL: JSON.stringify(CESIUM_BASE) },
   plugins: [
+    cesiumShake(),
     viteStaticCopy({
       targets: [{
         src: ["Workers", "ThirdParty", "Assets"].map(d => `${cesium}/${d}/**/*`).concat(CESIUM_SKIP.map(p => `!${cesium}/${p}`)),

@@ -1,6 +1,7 @@
 // Spotter's Logbook engine: watches the render layer at ~1 Hz and records what the user has "spotted"
 // (aircraft drawn as 3D models, within 3 km of the camera, or selected), visited airports, camera
 // usage, and unlocks achievements / XP. Pure data + events; the drawer and toasts live in ui.js.
+import { Cartesian3 } from "cesium";
 import { AIRLINE_NAMES, TYPE_NAMES, CATEGORY_INFO } from "../data/aircraftTypes.js";
 import { load, save, emptyBook, mergeInto, exportJson } from "./store.js";
 import { ACHIEVEMENTS, EGGS, XP, levelOf, continentOf, isHeavyType, isCargo } from "./catalog.js";
@@ -279,11 +280,11 @@ export class Logbook {
     this.emit("golden", { id, meta: m });
   }
   paintGold(e) {
-    const C = this.R.Cesium, sh = e.model?._shader;
-    if (!C || !sh?.setUniform) return;
+    const sh = e.model?._shader;
+    if (!sh?.setUniform) return;
     try {
-      sh.setUniform("u_tail", new C.Cartesian3(0.86, 0.66, 0.18));
-      sh.setUniform("u_accent", new C.Cartesian3(1.0, 0.93, 0.62));
+      sh.setUniform("u_tail", new Cartesian3(0.86, 0.66, 0.18));
+      sh.setUniform("u_accent", new Cartesian3(1.0, 0.93, 0.62));
       // pooled models get their normal livery back from the layer when re-assigned to another aircraft
     } catch { /* custom shader without these uniforms */ }
   }

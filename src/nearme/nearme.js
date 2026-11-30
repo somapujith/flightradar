@@ -2,6 +2,7 @@
 // a few seconds after load — once; a refusal is remembered — or on request, manual pick on the globe,
 // airport/city search), the marker, the 1 Hz nearby scan, overhead alerts, the 5 s proximity banner,
 // camera fly-to and the sky view.
+import * as C from "cesium";
 import { loadSettings, saveSettings, locate, placeLabel } from "./location.js";
 import { LocationMarker } from "./marker.js";
 import { NearPanel, ICON } from "./panel.js";
@@ -23,7 +24,7 @@ const NEAR_OVERHEAD_M = 5000;
 
 export class NearMe {
   constructor(R) {
-    this.R = R; this.C = R.Cesium; this.viewer = R.viewer; this.ctx = R.ctx; this.api = R.api;
+    this.R = R; this.viewer = R.viewer; this.ctx = R.ctx; this.api = R.api;
     this.s = loadSettings();
     this.status = this.s.loc ? "list" : "intro";
     this.rows = [];
@@ -258,18 +259,18 @@ export class NearMe {
       down = null;
       if (moved > 5 || dt > 700) return; // that was a drag of the map
       const r = canvas.getBoundingClientRect();
-      const p = this.viewer.scene.camera.pickEllipsoid(new this.C.Cartesian2(e.clientX - r.left, e.clientY - r.top));
+      const p = this.viewer.scene.camera.pickEllipsoid(new C.Cartesian2(e.clientX - r.left, e.clientY - r.top));
       if (!p) return;
-      const c = this.C.Cartographic.fromCartesian(p);
+      const c = C.Cartographic.fromCartesian(p);
       this.setLocation({ lat: c.latitude / D2R, lon: c.longitude / D2R, acc: null, src: "manual" });
     });
     // clicking the marker opens the panel
-    const h = new this.C.ScreenSpaceEventHandler(canvas);
+    const h = new C.ScreenSpaceEventHandler(canvas);
     h.setInputAction(click => {
       if (this.picking || this.sky.active) return;
       const id = this.viewer.scene.pick(click.position)?.id;
       if (id?.type === "nearme" && !this.panel.open) this.toggle(true, { noFly: true });
-    }, this.C.ScreenSpaceEventType.LEFT_CLICK);
+    }, C.ScreenSpaceEventType.LEFT_CLICK);
   }
   searchPlaces(q) {
     const res = this.ctx.airports?.search?.(q, 30) || [];
@@ -290,7 +291,7 @@ export class NearMe {
     const L = this.s.loc;
     if (!L) return;
     if (this.sky.active) this.sky.stop(false);
-    const C = this.C, scene = this.viewer.scene, cam = scene.camera;
+    const scene = this.viewer.scene, cam = scene.camera;
     this.ctx.camCtl?.setMode("free");
     scene.screenSpaceCameraController.enableInputs = true;
     const ap = this.ctx.airports?.nearby?.(L.lat, L.lon, 45000, 3)?.[0];

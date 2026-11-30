@@ -9,6 +9,7 @@
 //
 // Both programs are built once (same Cesium defines), parameters are uniforms: the sun moving never
 // recompiles anything. Installed by wrapping the update() of the existing objects.
+import * as Cesium from "cesium";
 
 const SKY_FS = /* glsl */ `
 in vec3 v_outerPositionWC;
@@ -169,9 +170,9 @@ void main()
  * Install the sky + sun shaders. `U` holds the uniform values (Cartesian4s) that env.js updates
  * each frame: { skyA, skyB, skyC, skyD, sunA, sunB, sunC }.
  */
-export function installSkyShaders(Cesium, scene, U) {
+export function installSkyShaders(scene, U) {
   const out = { sky: false, sun: false };
-  const { ShaderSource, ShaderProgram } = Cesium;
+  const ShaderSource = Cesium.ShaderSource, ShaderProgram = Cesium.ShaderProgram;
   const AC = Cesium._shadersAtmosphereCommon, SAC = Cesium._shadersSkyAtmosphereCommon, SVS = Cesium._shadersSkyAtmosphereVS;
   const sky = scene.skyAtmosphere;
   if (sky && ShaderSource && ShaderProgram && AC && SAC && SVS && !sky.__aero) {

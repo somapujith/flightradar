@@ -1,6 +1,7 @@
 // Traffic explorer: slide-out drawer with a virtualised live flight list (sort / filter / scope)
 // and a statistics dashboard. Self-contained add-on: reads ctx.layer.entries, talks to the app
 // only through window.__radar.api (with graceful fallbacks). Toggle with B.
+import * as C from "cesium";
 import { AIRLINE_NAMES } from "../data/aircraftTypes.js";
 import { CATS, CAT_SHORT, CAT_COLOR, EMERG, KT, catIcon, catName, esc, fmtAlt, fmtN, phaseClass, rampCss, shortPhase } from "./util.js";
 import { computeStats, renderStats } from "./stats.js";
@@ -51,7 +52,6 @@ export class TrafficExplorer {
   constructor(radar) {
     this.r = radar;
     this.ctx = radar.ctx;
-    this.C = radar.Cesium;
     this.viewer = radar.viewer;
     this.s = this.load();
     this.rows = new Map(); // id -> row (reused objects)
@@ -399,7 +399,7 @@ export class TrafficExplorer {
   }
 
   collect() {
-    const layer = this.ctx.layer, C = this.C;
+    const layer = this.ctx.layer;
     if (!layer?.entries) return;
     let cv = null, occ = null;
     try {

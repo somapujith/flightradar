@@ -30,7 +30,7 @@
 //     airport views then). fn may return a Promise; the next task waits for it.
 //     Modules loading before core/viewer.js may push [name, fn, opts] to window.__prewarmQueue.
 //   h (helper passed to fn):
-//     h.viewer, h.scene, h.Cesium
+//     h.viewer, h.scene (Cesium classes: import them from "cesium")
 //     h.primitive({ appearance, attributes, geometry, shadows, allowPicking, translucent })
 //         -> a 1 cm hidden Primitive with that appearance (+ per-instance attributes such as
 //            { color: ColorGeometryInstanceAttribute.fromColor(...) } - they change the generated
@@ -303,7 +303,7 @@ export function installPrewarm(viewer) {
     void sp.numberOfVertexAttributes; // links now (a cache hit once warm)
     return sp;
   };
-  const helper = { viewer, scene, Cesium, primitive, keep, whenWarm, frames, program };
+  const helper = { viewer, scene, primitive, keep, whenWarm, frames, program };
 
   function register(name, fn, opts = {}) {
     if (typeof name === "function") { opts = fn || {}; fn = name; name = fn.name || `task${tasks.length}`; }
