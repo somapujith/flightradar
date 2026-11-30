@@ -1,7 +1,7 @@
 import "./core/apiBase.js"; // must be first: routes /api + /ws to VITE_API_URL on split deploys
 import "./core/quality.js"; // shared graphics-quality tier (window.__quality) used by every visual feature
 import * as Cesium from "cesium";
-import "cesium/Build/Cesium/Widgets/widgets.css";
+import "cesium/Build/Cesium/Widgets/CesiumWidget/CesiumWidget.css"; // a bare CesiumWidget (core/viewer.js): no Viewer widget CSS
 import "./style.css";
 import "./ui/interface.css";
 import { createViewer, setMapStyle } from "./core/viewer.js";

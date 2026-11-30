@@ -2,8 +2,8 @@
 //
 // Stock Cesium renders on every requestAnimationFrame tick (191 fps at the globe view with vsync
 // off; 120 / 144 Hz laptops and phones run the GPU flat out) and resizes per frame: the default loop
-// calls CesiumWidget.resize() (canvas.clientWidth / clientHeight) and the Viewer adds its own
-// Viewer.resize() on scene.postUpdate (container.clientWidth / clientHeight, i.e. right after the
+// calls CesiumWidget.resize() (canvas.clientWidth / clientHeight) and a Cesium Viewer (the app now
+// uses a bare CesiumWidget) adds Viewer.resize() on scene.postUpdate (container size, right after the
 // preUpdate listeners - HUD - have mutated the DOM). Each read forces a synchronous style + layout
 // whenever the DOM is dirty.
 //
@@ -29,8 +29,8 @@
 //
 // Resizing: a ResizeObserver on the canvas (+ a devicePixelRatio media query) marks the size dirty;
 // widget.resize() only does work when dirty or when Cesium forced it (resolutionScale /
-// useBrowserRecommendedResolution setters - quality.onRes changes come in that way), and the
-// Viewer's per-frame postUpdate resize is removed. A size change seen by the observer is applied and
+// useBrowserRecommendedResolution setters - quality.onRes changes come in that way), and a Viewer's
+// per-frame postUpdate resize (if any) is removed. A size change seen by the observer is applied and
 // drawn inside the observer callback (before that frame paints): no stretched or blank frame. The
 // canvas's clientWidth / clientHeight are served from the observer's last values (own getters on the
 // canvas element), so the many per-frame reads elsewhere (Cesium's SceneTransforms / camera
@@ -57,9 +57,12 @@ const ls = k => { try { return localStorage.getItem(k); } catch { return null; }
 
 export function installFrameGovernor(viewer) {
   if (ls("frameGovernor") === "off" || typeof requestAnimationFrame !== "function") return null;
-  const widget = viewer.cesiumWidget, scene = viewer.scene, canvas = scene.canvas;
-  const wproto = Object.getPrototypeOf(widget), vproto = Object.getPrototypeOf(viewer);
-  const stockRender = wproto.render, stockResize = wproto.resize, viewerResize = vproto.resize;
+  // `viewer` is the app's bare CesiumWidget (core/viewer.js); a Cesium Viewer wraps one (.cesiumWidget)
+  // and adds its own per-frame Viewer.resize on scene.postUpdate, which is handled below as well
+  const widget = viewer.cesiumWidget ?? viewer, scene = viewer.scene, canvas = scene.canvas;
+  const wproto = Object.getPrototypeOf(widget);
+  const stockRender = wproto.render, stockResize = wproto.resize;
+  const viewerResize = widget !== viewer ? Object.getPrototypeOf(viewer).resize : null;
   if (typeof stockRender !== "function" || typeof stockResize !== "function") return null;
 
   const capPref = ls("fpsCap");

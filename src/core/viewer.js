@@ -32,10 +32,12 @@ export const MAP_STYLES = {
 export function createViewer(container) {
   const token = import.meta.env.VITE_CESIUM_ION_TOKEN;
   if (token) Cesium.Ion.defaultAccessToken = token;
-  const viewer = new Cesium.Viewer(container, {
+  // A bare CesiumWidget, not a Viewer: the app shows none of the Viewer's widgets (animation, timeline,
+  // geocoder, pickers, info box, ...) and only uses what the widget has itself (scene, camera, clock,
+  // imageryLayers, render loop, credits). Saves ~0.25 MB of JS + 22 kB of CSS, and the Viewer's
+  // per-tick clock view-model / per-frame layout work.
+  const viewer = new Cesium.CesiumWidget(container, {
     baseLayer: new Cesium.ImageryLayer(MAP_STYLES.satellite()),
-    baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
-    animation: false, timeline: false, fullscreenButton: false, infoBox: false, selectionIndicator: false,
     // MSAA from the start at the tier's sample count (src/post/builtins.js keeps it tiered: 1 / 2 / 4 / 4)
     // - a phone at the low tier never allocates 4x multisample buffers it would drop a moment later
     scene3DOnly: true, shadows: true, msaaSamples: [1, 2, 4, 4][quality.tier] ?? 4, requestRenderMode: false,
@@ -46,7 +48,8 @@ export function createViewer(container) {
   // (one-time source edits before the first frame: no recompiles; see src/atmosphere/globePatch.js)
   const patched = patchAtmosphereShaders(globe);
   if (!patched.globe || !patched.model) console.warn("[viewer] atmosphere shader patch partial", patched);
-  viewer.cesiumWidget.creditContainer.classList.add("credits");
+  // credits: the widget's own .cesium-widget-credits element is styled by src/style.css (a bare
+  // widget's creditContainer is the whole widget element: no class on it)
   globe.enableLighting = true;
   globe.dynamicAtmosphereLighting = true;
   globe.dynamicAtmosphereLightingFromSun = true;
