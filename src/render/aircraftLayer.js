@@ -1,11 +1,47 @@
 // Renders every aircraft: altitude-coloured icons worldwide, full 3D models with working
 // lights (nav, strobes, beacons, landing/taxi/logo) for the nearest traffic, labels,
 // plus the selected aircraft's flown trail and planned route.
+//
+// Close up, models move like the real thing (aircraftRig.js builds the parts, aircraftFx.js the
+// state): landing gear, Fowler flaps, ground spoilers, spinning fans / propellers, nose-wheel
+// steering, rotation / climb attitude / flare, landing + taxi light beams with a light pool on the
+// ground, strobe / beacon / nav light wash on the skin, cabin windows dimmed for take-off / landing.
+//
+// ---- shared per-aircraft visual state: entry.fx (for other add-ons, e.g. aircraft particle FX)
+// Read it from layer.entry(id).fx (or iterate layer.modelled). It exists for aircraft that hold a 3D
+// model (the nearest ~70 within 70 km); it is updated every frame before rendering and the object is
+// reused (copy what you keep). Fields:
+//   phase        "parked" | "taxi" | "takeoff" | "climb" | "cruise" | "descent" | "approach" | "landing"
+//                ("takeoff" = take-off roll on the runway, "landing" = final below ~1,000 ft and the roll-out)
+//   onGround     bool          agl     height above ground (m)    pushback  bool (moving backwards; lights only)
+//   gear         0 (up) .. 1 (down), animated (8 s up / 10 s down)    gearT  target (0 / 1)
+//   flaps        0 .. 1 (take-off ~0.35, full 1)    spoilers  0 .. 1 (ground spoilers)    reverser  0 .. 1
+//   n1           engine spool 0 .. 1 (0 = shut down)    running  bool    fanAngle / propAngle (rad)
+//   pitchDeg     nose up +, as drawn (rotation, climb, flare)    bankDeg  right wing down +
+//   liftM        extra height applied to keep the main wheels on the runway while rotating (m)
+//   surfaceM     height of the paved surface the aircraft stands on above field level (m): the airport
+//                layer stacks apron 0.1 / taxiway 0.4 / runway 1.0 m; 0 airborne or with no airport scene
+//   steerDeg     nose-wheel steering angle
+//   liftoffT / touchdownT   Date.now() ms of the last lift-off / touchdown (0 = not seen)
+//   cabin        cabin lighting level 0 .. 1 (before night scaling)
+//   lights       { nav, beacon, strobe, landing, taxi, logo (bool: switched on),
+//                  landingI, taxiI (0..1 fade), strobeL, strobeR, strobeTail (1 while flashing),
+//                  beaconTop, beaconBot (0..1 pulse), flashT (ms of the last strobe flash start) }
+//   modelMatrix  Cesium.Matrix4 model -> world (position, heading, pitch, bank; WITHOUT scale)
+//   scale        model scale (1 near the camera; > 1 when a distant model is inflated to icon size)
+//   enginesMC    [{ front, rear, r, prop? }]  inlet / exhaust centres and radius (m)
+//   exhaustMC    [[...]] exhaust centres      wheelsMC  [[...]] tyre contact points (m)
+//   wingtipsMC   [[...]] left / right wingtip (nav / strobe light) positions
+// All *MC points are in the Cesium model frame [forward, left, up] in metres (like the manifest
+// lights). World position: layer.fxWorld(entry, pointMC, out) = modelMatrix * (pointMC * scale).
 import * as Cesium from "cesium";
-import { D2R, clamp, hashStr } from "../core/geo.js";
+import { D2R, clamp, hashStr, toLocal } from "../core/geo.js";
 import { CATEGORY_INFO } from "../data/aircraftTypes.js";
 import { aircraftIcon, glowTexture, flareTexture, ringTexture, leaderTexture } from "./textures.js";
 import { createLiveryShader, applyLivery, shaderHandle, releaseLivery, liveryPrep, liveryFrame, setLiveryFleet, setLiveryDetail } from "./livery.js";
+import { updateFx, FxModels } from "./aircraftFx.js";
+import { toCesium } from "./aircraftRig.js";
+import { quality } from "../core/quality.js";
 
 const { Cartesian3, Color, Matrix4, HeadingPitchRoll, Transforms, NearFarScalar, Ellipsoid } = Cesium;
 const MODEL_RANGE = 70000;
@@ -26,6 +62,16 @@ const FAR2 = 4e11; // (632 km)^2: beyond this aircraft are re-sampled every 3rd 
 const VFAR2 = 4e12; // (2000 km)^2: ...and beyond this every 8th
 const ROT_TOL = 0.5 * D2R; // icon heading change worth writing (rad)
 const byD2 = (a, b) => a.d2 - b.d2;
+// moving parts (gear, flaps, spoilers, fans) are drawn when the aircraft is at least this many px
+// long on screen and shown near true size; light beams / pools / prop discs from FX_PX. Caps per
+// quality tier (low .. ultra), nearest first.
+const RIG_PX = 34, FX_PX = 14;
+const RIG_CAP = [4, 12, 26, 40], FX_CAP = [3, 6, 12, 20];
+const FIXED_GEAR = /light|heli/;
+const CLOUD_FLASH_RANGE2 = 30000 ** 2;
+// aerodrome surfaces are drawn stacked just above field level (airportScene.js: apron 0.1 m,
+// taxiway 0.4 m, runway 1.0 m, markings 1.2 m): ground traffic stands on them where a scene exists
+const SURF_RWY = 1.05, SURF_TWY = 0.4, SURF_APRON = 0.1;
 
 const ALT_STOPS = [
   [0, [1.0, 0.3, 0.16]], [1500, [1.0, 0.52, 0.08]], [5000, [1.0, 0.8, 0.1]], [10000, [0.64, 0.96, 0.16]],
@@ -159,6 +205,11 @@ export class AircraftLayer {
     this._rim = new Cartesian3();
     this._bm = new Matrix4();
     this._bs = new Cartesian3();
+    this.rigs = {}; // model type -> { info, fxGltf, mainZ, wheelbase, groundOffset, enginesMC, ... }
+    this.fxModels = new FxModels(this.scene);
+    this._u4 = new Cesium.Cartesian4();
+    this._cw = new Cartesian3();
+    this.fxStats = { rigs: 0, fx: 0, ms: 0 };
     this.loadWebManifest();
     setLiveryFleet(this.fleet, (type, category) => this.modelKeyFor({ category, meta: { type } }));
   }
@@ -221,15 +272,20 @@ export class AircraftLayer {
     let shader = null;
     // web models are re-packed with a livery UV set (liveryGeom.js) so baked livery textures fit them;
     // procedural ones already carry it (TEXCOORD_2)
-    let gltf = null, uvSet = meta.web ? 1 : 2;
+    let gltf = null, uvSet = meta.web ? 1 : 2, rigged = false;
     if (meta.web) {
-      try { const prep = await liveryPrep(type, meta); gltf = prep.glb; uvSet = prep.uvSet; } catch (e) { console.warn("livery prep", type, e); }
+      try {
+        const prep = await liveryPrep(type, meta);
+        uvSet = prep.uvSet;
+        gltf = prep.rig?.glb || prep.glb;
+        if (prep.rig) { rigged = true; this.rigs[type] ||= rigInfo(prep.rig, meta); }
+      } catch (e) { console.warn("livery prep", type, e); }
     }
     try { shader = createLiveryShader(this.scene, type, meta, uvSet); } catch (e) { console.warn("livery shader", e); }
     try {
       const m = await Cesium.Model.fromGltfAsync({
         // typed-array glTFs need a unique basePath: Cesium keys its buffer cache by it
-        ...(gltf ? { gltf, basePath: `${location.origin}/models/livery/${encodeURIComponent(type)}/` } : { url: meta.glb || `/models/${type}.glb` }), show: false, minimumPixelSize: 0,
+        ...(gltf ? { gltf, basePath: `${location.origin}/models/${rigged ? "livery-rig" : "livery"}/${encodeURIComponent(type)}/` } : { url: meta.glb || `/models/${type}.glb` }), show: false, minimumPixelSize: 0,
         ...(shader ? { customShader: shader } : {}),
         shadows: Cesium.ShadowMode.ENABLED, incrementallyLoadTextures: false,
         ...staticLighting(),
@@ -249,6 +305,11 @@ export class AircraftLayer {
         m._ready = true;
         m.activeAnimations.addAll({ loop: Cesium.ModelAnimationLoop.REPEAT });
         m._gear = m.getNode("gear");
+        m._rig = rigged ? this.rigs[type] : null;
+        m._rigNode = rigged ? m.getNode("aero_rig") : null;
+        if (m._rigNode) m._rigNode.show = false;
+        m._rigOn = false;
+        m._groundOffset = meta.groundOffset;
         this.creating[type]--;
         (this.free[type] ||= []).push(m);
       });
@@ -287,7 +348,7 @@ export class AircraftLayer {
 <button type="button" aria-expanded="false">3D models: credits</button>
 <div class="panel" role="dialog" aria-label="3D model credits"><h4>3D aircraft models <button type="button" aria-label="Close">✕</button></h4>
 <ul>${rows}</ul>${props ? `<h5>Airport vehicles</h5><ul>${props}</ul>` : ""}
-<p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation (plus an added livery UV set). Procedural fallbacks © AeroScope. Airline names and logos are trademarks of their owners; logos are loaded at runtime from FlightRadar24 and not distributed with the app.</p>
+<p style="margin:6px 0 0;opacity:.6">Models unchanged apart from scaling/re-orientation, plus an added livery UV set and procedural moving parts (landing gear where missing, flaps, spoilers, engine fans). Procedural fallbacks © AeroScope. Airline names and logos are trademarks of their owners; logos are loaded at runtime from FlightRadar24 and not distributed with the app.</p>
 <p style="margin:4px 0 0"><a href="https://github.com/somapujith/flightradar/blob/main/ATTRIBUTION.md" target="_blank" rel="noopener">Full attribution (ATTRIBUTION.md)</a></p></div>`;
     const [btn, panel] = [root.querySelector(":scope>button"), root.querySelector(".panel")];
     const toggle = open => { root.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
@@ -299,6 +360,7 @@ export class AircraftLayer {
   releaseModel(e) {
     if (!e.model) return;
     e.model.show = false;
+    this.fxModels.release(e);
     if (e.model._cs) releaseLivery(e.model._cs);
     e.model.silhouetteSize = 0;
     e.model.color = Color.WHITE;
@@ -345,7 +407,7 @@ export class AircraftLayer {
         }
         ac.sample(now, st);
         e.altFt = st.altFt; e.gnd = st.gnd; e.hdg = st.hdg; e.gs = st.gs; e.vs = st.vs; e.phase_ = st.phase;
-        e.lat = st.lat; e.lon = st.lon; e.h = st.h; e.pitch = st.pitch; e.roll = st.roll; e.lights = st.lights; e.gear = st.gear;
+        e.lat = st.lat; e.lon = st.lon; e.h = st.h; e.pitch = st.pitch; e.roll = st.roll; e.lights = st.lights; e.gear = st.gear; e.agl = st.agl;
         Cartesian3.fromDegrees(st.lon, st.lat, st.h, Ellipsoid.WGS84, e.pos);
         const d2 = (e.d2 = Cartesian3.distanceSquared(camPos, e.pos));
         const bb = e.bb;
@@ -406,6 +468,9 @@ export class AircraftLayer {
     const nt = this.night;
     this._rim.x = 0.11 * (1 - nt) + 0.05 * nt; this._rim.y = 0.15 * (1 - nt) + 0.032 * nt; this._rim.z = 0.21 * (1 - nt) + 0.018 * nt;
     let lightIdx = 0, models = 0;
+    this._rigN = 0; this._fxN = 0; this._cloudFlash = 0;
+    this._beamK = beamVisibility(nt);
+    const fxT0 = performance.now();
     for (const e of want) {
       if (!e.model) {
         const m = this.acquireModel(this.modelKeyFor(e.ac));
@@ -421,6 +486,9 @@ export class AircraftLayer {
       models++;
       lightIdx = this.placeModel(e, now, lightIdx);
     }
+    this.fxModels.sweep();
+    this.fxStats.rigs = this._rigN; this.fxStats.fx = this._fxN;
+    this.fxStats.ms = this.fxStats.ms * 0.95 + (performance.now() - fxT0) * 0.05;
     for (let i = lightIdx; i < this.lightPool.length; i++) this.lightPool[i].show = false;
     this.updateBlobs(want, sel, now);
     this.updateLabels(labelCands, now);
@@ -458,7 +526,7 @@ export class AircraftLayer {
   applyHidden() {
     for (const c of [this.icons, this.lightsBB, this.labels, this.routeLines]) c.show = false;
     if (this.trailPrim) this.trailPrim.show = false;
-    for (const e of this.modelled) if (e.model) e.model.show = false;
+    for (const e of this.modelled) { if (e.model) e.model.show = false; if (e.fxModel) e.fxModel.show = false; }
     for (const b of this.blobs) b.show = false;
     if (this.selBlob) this.selBlob.show = false;
   }
@@ -506,21 +574,29 @@ export class AircraftLayer {
     const meta = this.fleet[m._type];
     const info = CATEGORY_INFO[e.ac.category] || CATEGORY_INFO.narrow;
     const d = Math.sqrt(e.d2);
+    const night = this.night;
+    // visual state (phase, gear, flaps, attitude, lights...): see the e.fx contract at the top
+    const rig = m._rig;
+    const f = updateFx(e, now, info.model || "narrow", rig, m._type.slice(4), night);
     // Real size up close; beyond that the model is inflated so it never gets smaller on screen than
     // the icon it replaces (parked/taxiing traffic may shrink a bit further so aprons don't merge).
     const size = Math.max(meta.length, meta.span);
     const minPx = ICON_PX * info.scale * (e.gnd ? 0.6 : 1);
     const s = Math.max(1, (minPx * this.mpp * d) / size);
     this._hpr.heading = (e.hdg - 90) * D2R;
-    this._hpr.pitch = e.pitch * D2R;
-    this._hpr.roll = e.roll * D2R;
-    Cartesian3.fromDegrees(e.lon, e.lat, e.h + meta.groundOffset * s, Ellipsoid.WGS84, this._p);
+    this._hpr.pitch = f.pitchDeg * D2R;
+    this._hpr.roll = f.bankDeg * D2R;
+    const surf = this.surfaceLift(e, now, f);
+    Cartesian3.fromDegrees(e.lon, e.lat, e.h + surf + (meta.groundOffset + f.liftM) * s, Ellipsoid.WGS84, this._p);
     Transforms.headingPitchRollToFixedFrame(this._p, this._hpr, Ellipsoid.WGS84, undefined, this._m);
     // Model.modelMatrix is a plain field compared/cloned during update: copy into the model's own
     // matrix instead of handing every model the same scratch instance.
     Matrix4.clone(this._m, m.modelMatrix);
+    Matrix4.clone(this._m, f.modelMatrix);
     m.scale = s;
     e.s = s;
+    f.scale = s;
+    if (rig && f.enginesMC !== rig.enginesMC) { f.enginesMC = rig.enginesMC; f.wheelsMC = rig.wheelsMC; f.wingtipsMC = rig.wingtipsMC; f.exhaustMC = rig.exhaustMC; }
     m.show = e.ac.id !== this.hideId;
     // Selection outline only while the model is shown near true size and reasonably large on
     // screen: on inflated/far/tiny models (e.g. 4° tower zoom at long range) Cesium's silhouette
@@ -530,34 +606,65 @@ export class AircraftLayer {
       m.color = e.dim ? FOCUS_MODEL_COLOR : Color.WHITE;
       m._focusDim = e.dim;
     }
-    const onScreenPx = size * s / Math.max(1e-6, this.mpp * d);
+    const mPerPx = Math.max(1e-6, this.mpp * d);
+    const onScreenPx = size * s / mPerPx;
     e.silOn = isSel && s < 1.5 && d < 6000 && onScreenPx > 28;
     if (e.silOn) m.silhouetteColor = SEL_COLOR;
     m.silhouetteSize = e.silOn ? 2.2 : 0;
     // inflated (distant) models don't need to cast shadows; hysteresis avoids toggling
     if (s > 1.6 && m.shadows !== Cesium.ShadowMode.DISABLED) m.shadows = Cesium.ShadowMode.DISABLED;
     else if (s < 1.25 && m.shadows !== Cesium.ShadowMode.ENABLED) m.shadows = Cesium.ShadowMode.ENABLED;
+    const L = f.lights;
+    const nightK = 0.25 + 0.75 * night;
     if (m._cs) {
       const near = (isSel || d < (m._bakeOn ? BAKE_OFF : BAKE_ON)) && s < 1.6;
       if (near !== m._bakeOn) { m._bakeOn = near; setLiveryDetail(m._cs, near); }
-      m._cs.setUniform("u_night", this.night);
-      m._cs.setUniform("u_logo", e.lights?.logo ? this.night : 0);
-      m._cs.setUniform("u_rim", this._rim);
+      const cs = m._cs, u = this._u4;
+      cs.setUniform("u_night", night);
+      cs.setUniform("u_logo", L.logo ? night : 0);
+      cs.setUniform("u_rim", this._rim);
+      cs.setUniform("u_cabin", night * 0.85 * f.cabin);
+      u.x = f.gear; u.y = f.flaps; u.z = f.spoilers; u.w = 0.66; cs.setUniform("u_rig", u);
+      u.x = f.steerDeg * D2R; u.y = f.fanAngle; u.z = f.propAngle; u.w = f.fanBlur; cs.setUniform("u_rig2", u);
+      u.x = f.propBlur > 0.97 ? 1 : 0; u.y = 0.87; u.z = f.reverser; u.w = 0; cs.setUniform("u_rig3", u);
+      // strobes / beacons wash the skin (strong at night, faint by day)
+      u.x = L.strobeL * 2.2 * nightK; u.y = L.strobeR * 2.2 * nightK; u.z = L.strobeTail * 1.6 * nightK; u.w = (L.beaconTop + L.beaconBot) * 0.9 * nightK;
+      cs.setUniform("u_flash", u);
+      cs.setUniform("u_navI", 0.35 * night);
     }
-    if (m._gear && e.lastGear !== e.gear) { m._gear.show = !!e.gear; e.lastGear = e.gear; }
+    // moving parts: only near true size and big enough on screen (nearest first, capped per tier)
+    if (m._rigNode) {
+      const want = !this.fxOff && s < 1.35 && onScreenPx > (m._rigOn ? RIG_PX * 0.8 : RIG_PX) && this._rigN < RIG_CAP[quality.tier];
+      if (want) this._rigN++;
+      if (want !== m._rigOn) { m._rigOn = want; m._rigNode.show = want; }
+    } else if (m._gear && !m._rig && !FIXED_GEAR.test(m._type) && e.lastGear !== e.gear) { m._gear.show = !!e.gear; e.lastGear = e.gear; }
+    // light beams, light pool, propeller discs
+    const fxWanted = !this.fxOff && rig?.fxGltf && m.show && s < 1.5 && onScreenPx > FX_PX && this._fxN < FX_CAP[quality.tier]
+      && (((L.landingI > 0 || L.taxiI > 0) && this._beamK > 0.04) || (f.propBlur > 0.02 && onScreenPx > 40));
+    if (fxWanted) {
+      if (!e.fxModel) e.fxModel = this.fxModels.acquire(m._type, rig);
+      if (e.fxModel) { this._fxN++; this.fxModels.place(e, m, 1, this._beamK, night); }
+    } else if (e.fxModel) this.fxModels.release(e);
+    // strobes light up nearby clouds (rising edge of each flash, airborne traffic near the camera)
+    if (L.flashT === now && !e.gnd && e.d2 < CLOUD_FLASH_RANGE2 && this._cloudFlash < 3) {
+      const cl = typeof window !== "undefined" && window.__clouds;
+      if (cl?.flash) {
+        this._cloudFlash++;
+        try { cl.flash(this._p, STROBE_RGB, 0.6 + 0.6 * night, Math.max(250, size * 6)); } catch { /* weather add-on not ready */ }
+      }
+    }
     // cross-fade: the icon fades out over the freshly shown model
-    const f = clamp((now - (e.modelT ?? 0)) / FADE_MS, 0, 1);
-    if (f >= 1 || !m.show) e.bb.show = false;
+    const fade = clamp((now - (e.modelT ?? 0)) / FADE_MS, 0, 1);
+    if (fade >= 1 || !m.show) e.bb.show = false;
     else if (e.displayColor) {
       e.bb.show = true;
       Color.clone(e.displayColor, scratchIcon);
-      scratchIcon.alpha *= 1 - f;
+      scratchIcon.alpha *= 1 - fade;
       e.bb.color = scratchIcon;
     }
-    if (d > LIGHT_RANGE || !e.lights || !m.show) return li;
-    // ---------------- aircraft lights (anchors are model-frame metres, scaled with the model)
-    const L = meta.lights, M = this._m, night = this.night;
-    const t = now / 1000 + e.seed * 7;
+    if (d > LIGHT_RANGE || !m.show) return li;
+    // ---------------- aircraft light sprites (anchors are model-frame metres, scaled with the model)
+    const LA = meta.lights, M = this._m;
     const fwd = Matrix4.getColumn(M, 0, scratch4);
     Cartesian3.subtract(this.scene.camera.positionWC, this._p, this._v);
     Cartesian3.normalize(this._v, this._v);
@@ -565,10 +672,9 @@ export class AircraftLayer {
     const base = 0.35 + 0.65 * night;
     // sprite sizes are in screen pixels, tied to the aircraft's on-screen size so lights never
     // swamp a small/distant aircraft (cores are ~20% of the sprite)
-    const mPerPx = Math.max(1e-6, this.mpp * d);
-    const planePx = (size * s) / mPerPx;
+    const planePx = onScreenPx;
     const put = (anchor, color, alpha, px, img) => {
-      if (alpha <= 0.01) return;
+      if (alpha <= 0.01 || !anchor) return;
       let bb = this.lightPool[li];
       if (!bb) {
         bb = this.lightsBB.add({ image: this.glow, disableDepthTestDistance: 0, eyeOffset: new Cartesian3(0, 0, -1.2) });
@@ -589,39 +695,71 @@ export class AircraftLayer {
       bb.show = true;
     };
     const glow = this.glow, flare = this.flare;
-    const lt = e.lights;
-    if (lt.nav) {
+    if (L.nav) {
       const px = clamp(planePx * 0.3, 7, 30) * (0.75 + 0.25 * night);
-      put(L.navL, RED, base, px, glow);
-      put(L.navR, GREEN, base, px, glow);
-      put(L.tail, WHITE, base * 0.9, px * 0.85, glow);
+      put(LA.navL, RED, base, px, glow);
+      put(LA.navR, GREEN, base, px, glow);
+      put(LA.tail, WHITE, base * 0.9, px * 0.85, glow);
     }
-    if (lt.beacon) {
-      const ph = (t % 1.05) / 1.05;
-      const on = ph < 0.1 ? 1 - ph / 0.1 : 0;
-      const ph2 = ((t + 0.5) % 1.05) / 1.05;
-      const on2 = ph2 < 0.1 ? 1 - ph2 / 0.1 : 0;
+    if (L.beacon) {
       const px = clamp(planePx * 0.5, 12, 48);
-      put(L.beaconTop, BEACON, on * (0.5 + 0.5 * night), px * (0.6 + on), flare);
-      put(L.beaconBot, BEACON, on2 * (0.5 + 0.5 * night), px * (0.6 + on2), flare);
+      put(LA.beaconTop, BEACON, L.beaconTop * (0.5 + 0.5 * night), px * (0.6 + L.beaconTop), flare);
+      put(LA.beaconBot, BEACON, L.beaconBot * (0.5 + 0.5 * night), px * (0.6 + L.beaconBot), flare);
     }
-    if (lt.strobe) {
-      const ph = t % 1.25;
-      const on = (ph < 0.05 || (ph > 0.12 && ph < 0.17)) ? 1 : 0;
-      if (on) {
-        const px = clamp(planePx * 0.9, 18, 90);
-        put(L.navL, STROBE, 1, px, flare); put(L.navR, STROBE, 1, px, flare); put(L.tail, STROBE, 0.9, px * 0.7, flare);
-      }
+    if (L.strobeL || L.strobeTail) {
+      const px = clamp(planePx * 0.9, 18, 90) * (0.8 + 0.4 * night);
+      if (L.strobeL) { put(LA.navL, STROBE, 1, px, flare); put(LA.navR, STROBE, 1, px, flare); }
+      if (L.strobeTail) put(LA.tail, STROBE, 0.9, px * 0.7, flare);
     }
-    if (lt.landing) {
+    if (L.landingI > 0) {
       const px = clamp(planePx * (0.3 + 1.3 * facing * facing), 10, 120) * (0.7 + night * 0.5);
-      const a = (0.55 + 0.45 * night) * (0.4 + facing);
-      put(L.landL, LANDING, a, px, flare);
-      put(L.landR, LANDING, a, px, flare);
+      const a = (0.55 + 0.45 * night) * (0.4 + facing) * L.landingI;
+      put(LA.landL, LANDING, a, px, flare);
+      put(LA.landR, LANDING, a, px, flare);
     }
-    if (lt.taxi) put(L.taxi, LANDING, (0.4 + 0.6 * night) * (0.3 + facing), clamp(planePx * (0.25 + 0.5 * facing), 8, 60), flare);
-    if (lt.logo && night > 0.3) put(L.logo, WHITE, night * 0.18, clamp(planePx * 0.35, 0, 36), glow);
+    if (L.taxiI > 0) put(rig?.taxiMC || LA.taxi, LANDING, (0.4 + 0.6 * night) * (0.3 + facing) * L.taxiI, clamp(planePx * (0.25 + 0.5 * facing), 8, 60), flare);
+    if (L.logo && night > 0.3) put(LA.logo, WHITE, night * 0.18, clamp(planePx * 0.35, 0, 36), glow);
     return li;
+  }
+
+  /** Height (m) of the paved surface under ground traffic above field level (smoothed), 0 airborne /
+   *  where no airport scene is built. Runway rectangles from the airport database, re-checked ~2 Hz. */
+  surfaceLift(e, now, f) {
+    let target = 0;
+    if (e.gnd || f.agl < 3) {
+      if (now - (e.surfT || 0) > 500) {
+        e.surfT = now;
+        let h = 0;
+        const ctx = typeof window !== "undefined" ? window.__radar?.ctx : null;
+        const ap = ctx?.airports?.nearestAp?.(e.lat, e.lon, 8000, 1);
+        if (ap && ctx.apMgr?.sceneFor?.(ap.icao)) {
+          // off the runways: parked / pushing back = apron (stands), moving = taxiway
+          h = (f._gsS || 0) > 2.5 ? SURF_TWY : SURF_APRON;
+          const [x, y] = toLocal(ap.lat, ap.lon, e.lat, e.lon);
+          for (const rw of ap.runways) {
+            const dx = x - rw.a[0], dy = y - rw.a[1];
+            const al = dx * rw.u[0] + dy * rw.u[1], ac = dx * rw.v[0] + dy * rw.v[1];
+            if (al > -40 && al < rw.lenLocal + 40 && Math.abs(ac) < rw.widthM / 2 + 3) { h = SURF_RWY; break; }
+          }
+        }
+        e.surfH = h;
+      }
+      target = (e.surfH || 0) * (e.gnd ? 1 : 1 - f.agl / 3);
+    }
+    const dt = clamp((now - (e.surfN || now)) / 1000, 0, 0.25);
+    e.surfN = now;
+    e.surfS = e.surfS == null ? target : e.surfS + (target - e.surfS) * Math.min(1, dt * 3);
+    f.surfaceM = e.surfS;
+    return e.surfS;
+  }
+
+  /** world position (out) of a model-frame point [fwd, left, up] (metres) on an aircraft's model */
+  fxWorld(e, pMC, out = new Cartesian3()) {
+    const f = e?.fx;
+    if (!f) return undefined;
+    const s = f.scale || 1;
+    scratchLocal.x = pMC[0] * s; scratchLocal.y = pMC[1] * s; scratchLocal.z = pMC[2] * s;
+    return Matrix4.multiplyByPoint(f.modelMatrix, scratchLocal, out);
   }
 
   updateLabels(cands, now) {
@@ -752,7 +890,7 @@ export class AircraftLayer {
   placeBlob(b, e, k) {
     const meta = this.fleet[e.model._type];
     this._hpr.heading = (e.hdg - 90) * D2R; this._hpr.pitch = 0; this._hpr.roll = 0;
-    Cartesian3.fromDegrees(e.lon, e.lat, e.h + 0.15, Ellipsoid.WGS84, this._p);
+    Cartesian3.fromDegrees(e.lon, e.lat, e.h + (e.surfS || 0) + 0.15, Ellipsoid.WGS84, this._p);
     Transforms.headingPitchRollToFixedFrame(this._p, this._hpr, Ellipsoid.WGS84, undefined, this._bm);
     const s = e.s || 1;
     this._bs.x = meta.length * 1.06 * s * k; this._bs.y = meta.span * 1.02 * s * k; this._bs.z = 1;
@@ -814,6 +952,7 @@ export class AircraftLayer {
   }
 }
 
+const STROBE_RGB = [0.92, 0.96, 1];
 const RED = [1, 0.1, 0.06], GREEN = [0.12, 1, 0.35], WHITE = [1, 1, 1], STROBE = [0.92, 0.96, 1], BEACON = [1, 0.08, 0.04], LANDING = [1, 0.96, 0.86];
 const SEL_COLOR = Color.fromCssColorString("#5ee7ff");
 const SEL_TEXT = Color.fromCssColorString("#e6fbff");
@@ -839,3 +978,36 @@ const scratchIcon = new Color();
 const scratchEye = new Cartesian3();
 const scratchLabelEye = new Cartesian3();
 const scratchUp = new Cartesian3();
+
+/** how much the landing / taxi light cones show: faint shafts on a clear night, strong in haze / fog /
+ *  low visibility (also by day) */
+function beamVisibility(night) {
+  let k = 0.4 * night ** 1.3;
+  const ws = typeof window !== "undefined" ? window.__weatherState : null;
+  if (!ws) return k;
+  const local = Number.isFinite(ws.local) ? clamp(ws.local, 0, 1) : 1, lit = (0.3 + 0.7 * night) * local;
+  const vis = ws.visibilityM ?? ws.visibility;
+  if (Number.isFinite(vis)) k = Math.max(k, lit * (1 - clamp(vis / 8000, 0, 1)));
+  if (Number.isFinite(ws.fog)) k = Math.max(k, lit * clamp(ws.fog, 0, 1));
+  if (Number.isFinite(ws.inCloud)) k = Math.max(k, (0.3 + 0.6 * night) * clamp(ws.inCloud, 0, 1));
+  return k;
+}
+
+/** per model type: rig info + shared-state anchors in the Cesium model frame [fwd, left, up] */
+function rigInfo(rig, meta) {
+  const I = rig.info;
+  const mains = I.legs.filter(l => l.kind === "main"), nose = I.legs.find(l => l.kind === "nose");
+  const mainZ = mains.length ? mains.reduce((a, l) => a + l.z, 0) / mains.length : null;
+  const L = meta.lights || {};
+  const taxiLamp = (I.lamps || []).find(l => l.kind === 2);
+  return {
+    info: I, fxGltf: rig.fxGltf, mainZ, groundOffset: meta.groundOffset,
+    wheelbase: nose && mainZ != null ? Math.max(3, nose.z - mainZ) : meta.length * 0.4,
+    enginesMC: I.engines.map(en => ({ front: toCesium(en.front), rear: toCesium(en.rear), r: en.r }))
+      .concat((I.props || []).map(p => ({ front: toCesium(p.c), rear: toCesium([p.c[0], p.c[1], p.c[2] - meta.length * 0.12]), r: p.R, prop: true }))),
+    exhaustMC: I.engines.map(en => toCesium(en.rear)),
+    wheelsMC: I.legs.flatMap(l => [l.contact, l.contact2].filter(Boolean).map(toCesium)),
+    wingtipsMC: [L.navL, L.navR].filter(Boolean),
+    taxiMC: taxiLamp ? toCesium(taxiLamp.pos) : null,
+  };
+}

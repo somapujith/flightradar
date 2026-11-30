@@ -4,7 +4,8 @@
  "convention": "glTF +Y up, nose +Z, left wing +X, metres (same as models/fleet.json). Aircraft origin: bbox centre horizontally, fuselage centreline vertically. Prop origin: footprint centre on the ground. lights/cabin are in the Cesium model frame [forward, left, up] like fleet.json.",
  "notes": [
   "paintable=false: these models carry their own materials/textures (no part-id paint). radius = half bbox diagonal; radiusFromOrigin = farthest vertex from the origin. See ATTRIBUTION.md for licences (CC-BY requires the credit to stay visible somewhere in the app, e.g. an About/credits panel).",
-  "Bell 206 (heli.glb) removed: licence could not be verified at the original source; heli_cc0 (CC0) is the primary helicopter."
+  "Bell 206 (heli.glb) removed: licence could not be verified at the original source; heli_cc0 (CC0) is the primary helicopter.",
+  "groundOffset of the gearless airliner meshes (narrow, narrow_b737, regional, wide, wide_b787, wide_b789, heavy) includes the procedural landing gear added at runtime (src/render/aircraftRig.js): mesh lowest point (groundOffsetModel) + ~1.2% of the length engine ground clearance."
  ],
  "categories": {
   "narrow": "narrow",
@@ -239,7 +240,7 @@
    "category": "narrow",
    "primary": true,
    "paintable": false,
-   "groundOffset": 3.3,
+   "groundOffset": 3.75,
    "length": 37.57,
    "span": 35.37,
    "height": 11.29,
@@ -330,14 +331,15 @@
    "source": "amvlab/aircraft-models (GitHub)",
    "url": "https://github.com/amvlab/aircraft-models/blob/main/models/A320_nologo.glb",
    "importScale": 1,
-   "sourceForwardAxis": "+X"
+   "sourceForwardAxis": "+X",
+   "groundOffsetModel": 3.3
   },
   "narrow_b737": {
    "file": "models/web/narrow_b737.glb",
    "category": "narrow",
    "primary": false,
    "paintable": false,
-   "groundOffset": 2.86,
+   "groundOffset": 3.31,
    "length": 39.5,
    "span": 37.27,
    "height": 12.39,
@@ -434,14 +436,15 @@
    "source": "amvlab/aircraft-models (GitHub)",
    "url": "https://github.com/amvlab/aircraft-models/blob/main/models/B737_nologo.glb",
    "importScale": 1.04,
-   "sourceForwardAxis": "+X"
+   "sourceForwardAxis": "+X",
+   "groundOffsetModel": 2.86
   },
   "wide": {
    "file": "models/web/wide.glb",
    "category": "wide",
    "primary": true,
    "paintable": false,
-   "groundOffset": 5.32,
+   "groundOffset": 6.12,
    "length": 66.8,
    "span": 66.86,
    "height": 17.03,
@@ -542,14 +545,15 @@
    "source": "amvlab/aircraft-models (GitHub)",
    "url": "https://github.com/amvlab/aircraft-models/blob/main/models/A350_nologo.glb",
    "importScale": 0.99,
-   "sourceForwardAxis": "+X"
+   "sourceForwardAxis": "+X",
+   "groundOffsetModel": 5.32
   },
   "wide_b787": {
    "file": "models/web/wide_b787.glb",
    "category": "wide",
    "primary": false,
    "paintable": false,
-   "groundOffset": 4.68,
+   "groundOffset": 5.36,
    "length": 56.7,
    "span": 58.13,
    "height": 16.36,
@@ -638,14 +642,15 @@
    "source": "amvlab/aircraft-models (GitHub)",
    "url": "https://github.com/amvlab/aircraft-models/blob/main/models/B787_nologo.glb",
    "importScale": 1,
-   "sourceForwardAxis": "+X"
+   "sourceForwardAxis": "+X",
+   "groundOffsetModel": 4.68
   },
   "wide_b789": {
    "file": "models/web/wide_b789.glb",
    "category": "wide",
    "primary": false,
    "paintable": false,
-   "groundOffset": 4.45,
+   "groundOffset": 5.21,
    "length": 62.8,
    "span": 59.87,
    "height": 15.63,
@@ -738,14 +743,15 @@
    "url": "https://sketchfab.com/3d-models/boeing-787-9-b6711e2e698e4e469675c1154a50b7a3",
    "mirror": "https://github.com/bilawalsidhu/gods-eye-view/tree/880a672b5e16ad3e41d318801d3a5203f9201923/public/models",
    "importScale": 1,
-   "sourceForwardAxis": "-X"
+   "sourceForwardAxis": "-X",
+   "groundOffsetModel": 4.45
   },
   "heavy": {
    "file": "models/web/heavy.glb",
    "category": "heavy",
    "primary": true,
    "paintable": false,
-   "groundOffset": 5.32,
+   "groundOffset": 6.19,
    "length": 72.72,
    "span": 79.14,
    "height": 21.92,
@@ -830,7 +836,12 @@
    "source": "amvlab/aircraft-models (GitHub)",
    "url": "https://github.com/amvlab/aircraft-models/blob/main/models/A380_nologo.glb",
    "importScale": 0.41,
-   "sourceForwardAxis": "+X"
+   "sourceForwardAxis": "+X",
+   "groundOffsetModel": 5.32,
+   "cabinDecks": [
+    -0.35,
+    2.55
+   ]
   },
   "heavy_b744": {
    "file": "models/web/heavy_b744.glb",
@@ -938,7 +949,7 @@
    "category": "regional",
    "primary": true,
    "paintable": false,
-   "groundOffset": 2.29,
+   "groundOffset": 2.66,
    "length": 31.7,
    "span": 29.91,
    "height": 9.94,
@@ -1041,7 +1052,8 @@
    "source": "amvlab/aircraft-models (GitHub)",
    "url": "https://github.com/amvlab/aircraft-models/blob/main/models/B737_nologo.glb",
    "importScale": 0.84,
-   "sourceForwardAxis": "+X"
+   "sourceForwardAxis": "+X",
+   "groundOffsetModel": 2.29
   },
   "bizjet": {
    "file": "models/web/bizjet.glb",

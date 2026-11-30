@@ -22,6 +22,7 @@ import { WEB_MASKS, estimateMask } from "./liveryModels.js";
 import { prepareModel } from "./liveryGeom.js";
 import { bakeLivery } from "./liveryBake.js";
 import { airlineAssets, TITLE_ASPECT } from "./liveryAssets.js";
+import { buildRig, RIG_SPEC, fromCesium } from "./aircraftRig.js";
 
 const { Cartesian2, Cartesian3, Cartesian4 } = Cesium;
 
@@ -153,9 +154,9 @@ void lv_paint(inout czm_modelMaterial material, vec3 col) {
   material.roughness = 0.3;
 }`;
 
-function shaderText(procedural, uvAttr) {
+function liveryText(procedural, uvAttr) {
   const head = `
-void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+void lv_main(FragmentInput fsInput, inout czm_modelMaterial material) {
   vec3 p = fsInput.attributes.positionMC;
   float ax = abs(p.x);
   // shared title sample (outside any branch so mip selection stays valid)
@@ -207,7 +208,7 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
         material.diffuse = vec3(0.025, 0.03, 0.045);
         material.specular = vec3(0.4);
         material.roughness = 0.1;
-        material.emissive = vec3(1.0, 0.8, 0.52) * u_night * 0.85;
+        material.emissive = vec3(1.0, 0.8, 0.52) * u_cabin;
       }
     }
   }
@@ -222,13 +223,19 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
       lv_paint(material, c);
       if (lip > 0.5) { material.specular = vec3(0.5); material.roughness = 0.25; }
       if (ax < u_fin2.z && p.y > u_fin.x) material.emissive += c * u_logo * 0.35;
+      // dark window texels of the baked livery inside the cabin band: glossy + lit cabin at night
+      float wbk = step(u_win.x, p.z) * step(p.z, u_win.y) * step(abs(p.y - u_win.z), u_win.w * 1.8) * step(ax, u_fus.y * 1.12);
+      if (wbk > 0.5 && dot(BK, vec3(0.2126, 0.7152, 0.0722)) < 0.06) {
+        material.roughness = 0.12; material.specular = vec3(0.3);
+        material.emissive += vec3(1.0, 0.8, 0.52) * u_cabin * (1.0 - u_winP.w);
+      }
     } else {
       // original material kept (glass, gear, ...): cabin windows get gloss + a warm glow at night
       float wb = step(u_win.x, p.z) * step(p.z, u_win.y) * step(abs(p.y - u_win.z), u_win.w * 1.8) * step(ax, u_fus.y * 1.12);
       if (wb > 0.5) {
         material.roughness = min(material.roughness, 0.15);
         material.specular = max(material.specular, vec3(0.25));
-        material.emissive += vec3(1.0, 0.8, 0.52) * u_night * 0.85;
+        material.emissive += vec3(1.0, 0.8, 0.52) * u_cabin * (1.0 - u_winP.w);
       }
     }
     return;
@@ -260,15 +267,156 @@ void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
       float inBand = winBand;
       material.roughness = min(material.roughness, 0.15);
       material.specular = max(material.specular, vec3(0.25));
-      material.emissive += vec3(1.0, 0.8, 0.52) * u_night * 0.85 * inBand;
+      material.emissive += vec3(1.0, 0.8, 0.52) * u_cabin * inBand * (1.0 - u_winP.w);
     }
   } else if (ax > u_wing.x && !keep) lv_paint(material, u_tip);
 }`;
 }
 
+
+// ------------------------------------------------------------------ rig (moving parts) + light wash
+// Vertex stage: articulated parts (aircraftRig.js) carry channel / pivot / axis in TEXCOORD_3..6;
+// the airframe has none (Cesium defaults them to 0) and passes through untouched.
+//   u_rig  = (gear 0..1, flaps 0..1, spoilers 0..1, max flap angle rad)
+//   u_rig2 = (nose-wheel steering rad, fan angle rad, propeller angle rad, fan motion blur 0..1)
+//   u_rig3 = (propeller blades hidden 0/1, max spoiler angle rad, thrust reversers 0..1, -)
+const RIG_VS = `
+vec3 rg_rot(vec3 v, vec3 ax, float a) { float c = cos(a), s = sin(a); return v * c + cross(ax, v) * s + ax * dot(ax, v) * (1.0 - c); }
+void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
+  v_rn = vsInput.attributes.normalMC;
+  vec2 a = vsInput.attributes.texCoord_3;
+  if (a.x < 0.5) return;
+  vec2 b = vsInput.attributes.texCoord_4, c = vsInput.attributes.texCoord_5, d = vsInput.attributes.texCoord_6;
+  vec3 piv = vec3(b, c.x), ax = vec3(c.y, d);
+  float ch = floor(a.x + 0.01);
+  vec3 p = vsOutput.positionMC - piv, n = v_rn, slide = vec3(0.0);
+  float ang = 0.0, hide = 0.0;
+  if (ch < 3.5) {
+    if (ch > 2.5) { p = rg_rot(p, vec3(0.0, 1.0, 0.0), u_rig2.x); n = rg_rot(n, vec3(0.0, 1.0, 0.0), u_rig2.x); }
+    ang = (1.0 - u_rig.x) * 1.5708; hide = step(u_rig.x, 0.004);
+  } else if (ch < 4.5) {
+    float f = u_rig.y;
+    ang = u_rig.w * pow(f, 1.3);
+    vec3 cd = normalize(vec3(-ax.z, 0.0, ax.x)); cd *= cd.z < 0.0 ? -1.0 : 1.0;
+    slide = cd * (1.0 - pow(min(1.0, f * 2.0), 0.7)) * a.y;
+    hide = step(f, 0.008);
+  } else if (ch < 5.5) { ang = u_rig3.y * u_rig.z; hide = step(u_rig.z, 0.008); }
+  else if (ch > 8.5) { p.z *= u_rig3.z; hide = step(u_rig3.z, 0.01); } // reverser cascades open aft
+  else if (ch > 7.5) { ang = u_rig2.z; hide = u_rig3.x * step(0.3 * a.y, length(p.xy)); } // blades go, spinner stays
+  p = rg_rot(p, ax, ang) + piv + slide;
+  vsOutput.positionMC = hide > 0.5 ? piv : p;
+  v_rn = rg_rot(n, ax, ang);
+}`;
+
+const RIG_FS = `
+void rg_shade(FragmentInput fsInput, inout czm_modelMaterial material, float ch, float mc, vec3 N, vec2 rg) {
+  material.normalEC = N;
+  material.emissive = u_rim * 0.5;
+  material.alpha = 1.0;
+  vec3 col = vec3(0.5); float spec = 0.08, rough = 0.5;
+  if (ch > 5.5 && ch < 7.5) {
+    // fan face / spinner: blades drawn in polar coordinates about the engine axis, spun by u_rig2.y
+    vec3 piv = vec3(fsInput.attributes.texCoord_4, fsInput.attributes.texCoord_5.x);
+    vec2 q = fsInput.attributes.positionMC.xy - piv.xy;
+    float r = length(q) / max(rg.y, 0.01), an = atan(q.y, q.x), blur = u_rig2.w, spin = u_rig2.y;
+    if (ch < 6.5) {
+      float ph = fract((an + spin) * u_blades / 6.2831853 + r * 0.55);
+      float blade = smoothstep(0.02, 0.12, ph) * (1.0 - smoothstep(0.55, 0.68, ph));
+      blade = mix(blade, 0.6, blur);
+      col = mix(vec3(0.012, 0.013, 0.016), vec3(0.36, 0.37, 0.39), blade) * mix(0.5, 1.0, smoothstep(0.3, 0.85, r));
+      col *= 1.0 - 0.7 * smoothstep(0.92, 1.0, r);
+      spec = mix(0.04, 0.6, blade); rough = mix(0.6, 0.26, blade);
+    } else {
+      float s = fract((an + spin) / 6.2831853 + r * 1.1);
+      float sp = smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.13, 0.18, s));
+      col = mix(vec3(0.028, 0.03, 0.034), vec3(0.86), mix(sp, 0.15, blur)); spec = 0.25; rough = 0.3;
+    }
+  } else if (ch > 8.5) {
+    // reverser cascade: dark slotted vanes
+    float zz = fsInput.attributes.positionMC.z;
+    float vane = step(0.55, fract(zz / 0.09));
+    col = mix(vec3(0.008), vec3(0.06, 0.062, 0.066), vane); spec = 0.08; rough = 0.6;
+  } else if (mc < 0.5) { col = vec3(0.52, 0.53, 0.55); spec = 0.2; rough = 0.45; }
+  else if (mc < 1.5) { col = vec3(0.026); spec = 0.03; rough = 0.88; }
+  else if (mc < 2.5) { col = vec3(0.48, 0.49, 0.51); spec = 0.5; rough = 0.33; }
+  else if (mc < 3.5) { col = u_belly; spec = 0.06; rough = 0.35; }
+  else if (mc < 4.5) { col = vec3(0.02); }
+  else if (mc < 5.5) { col = vec3(0.6, 0.62, 0.64); spec = 0.85; rough = 0.16; }
+  else { col = vec3(0.58, 0.6, 0.63); spec = 0.07; rough = 0.42; }
+  material.diffuse = col; material.specular = vec3(spec); material.roughness = rough;
+}
+// lit cabin windows (textured web models, night): a clean procedural window row on the fuselage sides
+// (u_winP = pitch, deck 1 y, deck 2 y (< -100: none), enabled); far away it averages into a lit band
+float lv_winrow(vec3 p, vec3 nMC) {
+  // no early return: fwidth() below needs uniform control flow
+  float inside = step(u_win.x, p.z) * step(p.z, u_win.y) * step(abs(p.x), u_fus.y * 1.15);
+  float side = smoothstep(0.3, 0.6, abs(nMC.x)) * inside;
+  float pitch = u_winP.x;
+  float wz = abs(fract((p.z - u_win.x) / pitch) - 0.5) * pitch;
+  float far = smoothstep(0.12, 0.35, fwidth(p.z) / pitch);
+  float m = 0.0;
+  for (int k = 0; k < 2; k++) {
+    float yc = k == 0 ? u_winP.y : u_winP.z;
+    if (yc < -100.0) continue;
+    float dy = abs(p.y - yc);
+    float d = length(max(vec2(wz - pitch * 0.13, dy - 0.13), 0.0)) - 0.06;
+    float aa = max(fwidth(d), 1e-4);
+    float near = 1.0 - smoothstep(-aa, aa, d);
+    float band = (1.0 - smoothstep(0.18, 0.24, dy)) * 0.42;
+    m = max(m, mix(near, band, far));
+  }
+  return m * side;
+}
+// strobes, beacons and nav lights wash the nearby skin (u_flash = left / right / tail strobe, beacon)
+float lt_fall(float d, float r) { float q = d / r; return (1.0 - smoothstep(r * 1.2, r * 3.0, d)) / (1.0 + 4.0 * q * q); }
+void lv_lights(FragmentInput fsInput, inout czm_modelMaterial material) {
+  if (u_flash.x + u_flash.y + u_flash.z + u_flash.w + u_navI < 0.002) return;
+  vec3 p = fsInput.attributes.positionMC;
+  vec3 albedo = material.diffuse + 0.05;
+  vec3 R = vec3(-u_aL.x, u_aL.y, u_aL.z);
+  float dL = distance(p, u_aL), dR = distance(p, R), r = u_lr;
+  vec3 e = vec3(0.92, 0.95, 1.0) * (u_flash.x * lt_fall(dL, r) + u_flash.y * lt_fall(dR, r) + u_flash.z * lt_fall(distance(p, u_aT), r * 0.8));
+  e += vec3(1.0, 0.05, 0.02) * u_flash.w * (lt_fall(distance(p, u_aB), r * 1.2) + lt_fall(distance(p, u_aB2), r * 1.2));
+  e += (vec3(1.0, 0.06, 0.03) * lt_fall(dL, r * 0.45) + vec3(0.12, 1.0, 0.35) * lt_fall(dR, r * 0.45)) * u_navI;
+  material.emissive += e * albedo;
+}
+void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+  vec2 rg = fsInput.attributes.texCoord_3;
+  if (rg.x > 0.5) {
+    float mc = floor(fract(rg.x) * 10.0 + 0.5);
+    vec3 N = normalize(czm_normal * v_rn);
+    if (!gl_FrontFacing) N = -N;
+    if (mc < 8.5) { rg_shade(fsInput, material, floor(rg.x + 0.01), mc, N, rg); lv_lights(fsInput, material); return; }
+    lv_main(fsInput, material);
+    material.normalEC = N; // tagged original gear / propellers: their own material, moved normals
+  } else {
+    lv_main(fsInput, material);
+    if (u_winP.w > 0.5 && u_cabin > 0.002) {
+      vec3 pw = fsInput.attributes.positionMC;
+      // no windows under the airline title
+      float inTitle = step(u_tbox.y, u_tbox.x) * step(u_tbox.y, pw.z) * step(pw.z, u_tbox.x) * step(u_tbox.z - 0.05, pw.y) * step(pw.y, u_tbox.w + 0.05);
+      float wm = lv_winrow(pw, normalize(v_rn)) * (1.0 - inTitle);
+      if (wm > 0.001) {
+        material.diffuse = mix(material.diffuse, vec3(0.02, 0.025, 0.03), wm);
+        material.emissive += vec3(1.0, 0.78, 0.5) * u_cabin * 1.25 * wm;
+      }
+    }
+  }
+  lv_lights(fsInput, material);
+}`;
+
+function shaderText(procedural, uvAttr) { return `${liveryText(procedural, uvAttr)}\n${RIG_FS}`; }
+
 const V3 = (x = 0, y = 0, z = 0) => ({ type: Cesium.UniformType.VEC3, value: new Cartesian3(x, y, z) });
 const V4 = (a = 0, b = 0, c = 0, d = 0) => ({ type: Cesium.UniformType.VEC4, value: new Cartesian4(a, b, c, d) });
 const F = v => ({ type: Cesium.UniformType.FLOAT, value: v });
+const glt = v => (v ? fromCesium(v) : [0, -1000, 0]); // light anchor: Cesium frame -> glTF frame
+/** procedural night window row for textured web models: [pitch, deck 1 y, deck 2 y, enabled] */
+function windowRow(meta, mk, cab) {
+  if (!meta.web || mk.mode !== 1 || mk.ga || !(cab[4] < 50)) return [0.53, -1000, -1000, 0];
+  const decks = meta.cabinDecks || [cab[2]];
+  return [meta.windowPitch || (meta.length > 50 ? 0.6 : 0.53), decks[0], decks[1] ?? -1000, 1];
+}
 
 /** Paint-mask geometry for a fleet entry (procedural: fleet.json "paint", web: liveryModels.js). */
 export function maskFor(type, meta) {
@@ -299,14 +447,22 @@ export function createLiveryShader(scene, type, meta, uvSet = meta.web ? 1 : 2) 
       u_eng0: V4(e0[0], e0[1], e0[2], e0[3]), u_eng1: V4(e1[0], e1[1], e1[2], e1[3]),
       u_engL: { type: Cesium.UniformType.VEC2, value: new Cartesian2(e0[4], e1[4]) },
       u_wing: { type: Cesium.UniformType.VEC2, value: new Cartesian2(meta.span / 2 - tipLen, 0) },
+      // window band (cabinBand: optional wider band for the glow, e.g. both decks of the A380)
       u_win: V4(cab[0], cab[1], cab[2], cab[3]), u_winX: F(cab[4]),
+      u_winP: V4(...windowRow(meta, mk, cab)),
       u_night: F(0), u_logo: F(0), u_rim: V3(),
       u_titles: { type: Cesium.UniformType.SAMPLER_2D, value: new Cesium.TextureUniform({ typedArray: new Uint8Array(4), width: 1, height: 1 }) },
       u_livery: { type: Cesium.UniformType.SAMPLER_2D, value: new Cesium.TextureUniform({ typedArray: new Uint8Array(4), width: 1, height: 1 }) },
       u_regs: { type: Cesium.UniformType.SAMPLER_2D, value: new Cesium.TextureUniform({ typedArray: new Uint8Array(4), width: 1, height: 1 }) },
       u_baked: F(0), u_rbox: V4(0, 1, 0, 0), u_ruv: V4(0, 0, 0, 0),
+      // moving parts + lights (aircraftLayer.js drives these per aircraft)
+      u_rig: V4(1, 0, 0, 0.66), u_rig2: V4(), u_rig3: V4(0, 0.87, 0, 0), u_blades: F(RIG_SPEC[type.replace(/^web:/, "")]?.blades || 22),
+      u_cabin: F(0), u_flash: V4(), u_navI: F(0), u_lr: F(Math.min(4, Math.max(1.2, meta.span * 0.06))),
+      u_aL: V3(...glt(meta.lights?.navL)), u_aT: V3(...glt(meta.lights?.tail)), u_aB: V3(...glt(meta.lights?.beaconTop)), u_aB2: V3(...glt(meta.lights?.beaconBot)),
     },
+    varyings: { v_rn: Cesium.VaryingType.VEC3 },
     lightingModel: Cesium.LightingModel.PBR,
+    vertexShaderText: RIG_VS,
     fragmentShaderText: shaderText(procedural, `texCoord_${uvSet}`),
   });
   shader.uniformMap.u_titles = () => titleTexture(scene) || shader._defaultTexture;
@@ -395,6 +551,11 @@ export function liveryPrep(type, meta) {
       const mask = maskFor(type, meta);
       const prep = prepareModel(buf, mask, { procedural: !meta.web, uvName: meta.web ? null : "TEXCOORD_2", size: bakeSize(meta), aspect: mask.aspect, rewrite: !!meta.web });
       Object.assign(prep, { mask, meta, type, url, noBake: !meta.web && prep.uvSet !== 2 });
+      // articulated parts (gear, flaps, spoilers, fans, propellers) + light FX geometry; the plain
+      // prep.glb stays as it is for the flight-card viewer
+      if (meta.web && prep.glb) {
+        try { prep.rig = buildRig(prep.glb, type.slice(4), meta, mask); } catch (e) { console.warn("aircraft rig", type, e); }
+      }
       if (!prep.aspect) prep.aspect = mask.aspect || 1;
       return prep;
     })();
