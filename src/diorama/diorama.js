@@ -146,8 +146,10 @@ export class Diorama {
     try { mgr.setPalette(on ? AIRPORT_PALETTE : null); } catch (e) { console.warn("[diorama] palette", e); }
   }
 
-  /** the weather add-on's 3D cloud decks would sit between the tabletop camera and the model:
-   *  the diorama draws its own deck (its coverage follows the live weather), so hide theirs meanwhile */
+  /** the weather add-on's real-scale 3D clouds (volumetric stage / billboard decks) would sit between
+   *  the tabletop camera and the model: hide them meanwhile. The diorama draws its own cloud ring and
+   *  a miniature version of the live weather over the table instead (weather.js, driven by
+   *  window.__weatherState) */
   weatherClouds(restore) {
     const sys = window.__weather?.sys;
     if (!sys?.clouds?.setEnabled) return;
@@ -355,6 +357,8 @@ export class Diorama {
       if (cam.frustum.fov === want && this.fovEase < 0) this.fovEase = 0;
     }
     if (this.air) this.applyAir();
+    // post stages: swap in the miniature-weather variant once its shaders link, rebuild after a failure
+    if (this.post) { try { this.post.tick(); } catch (e) { if (!this._tickWarned) { this._tickWarned = true; console.warn("[diorama] post tick", e); } } }
     if (!this.post || this.prewarming) return;
     // strength / hole animation
     const away = this.cur && this.on ? this.awayFactor(this.cur) : 1;
@@ -385,6 +389,9 @@ export class Diorama {
     S.cloudH = clamp(b.R * 0.3, 700, 1600);
     if (now - (this.lastCover || 0) > 5000) { this.lastCover = now; S.cover = this.weatherCover(); }
     this.post.updateFrame(b.centerWC, b.enu);
+    // miniature weather over the table (weather.js): clouds, shafts, mist, lightning
+    if (this.post.variant === "wx") try { this.post.wx.update({ b, env, dusk: S.dusk, now, dt, radar: this.radar, strength: this.strength }); }
+    catch (e) { if (!this._wxWarned) { this._wxWarned = true; console.warn("[diorama] weather", e); } }
     if (b.buildings) b.buildings.update(S.c, S.u, S.night);
     // night overlay layer
     const nl = b.layers[1];

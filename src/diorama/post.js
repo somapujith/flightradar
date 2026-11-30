@@ -3,7 +3,15 @@
 // parallax as the camera orbits), animated water (waves, sun glints, shoreline foam) driven by a
 // water mask, rim mist, warm colour grading, then tilt-shift blur + vignette.
 // Cost control: the clouds render at half resolution; inside the hole they early-out.
+// The miniature weather (cotton clouds over the table, rain / snow shafts, mist, lightning - see
+// weather.js) is drawn by the same two passes: its clusters are marched in the half-res cloud pass
+// and depth-sorted with the ring layers; its shadows / mist / wet-snowy table go in the main pass.
+// Robustness: the stages start as the plain diorama ("base", weather stubbed out); the weather
+// variant is compiled off the render path first and swapped in only once it links. Every stage
+// update / draw is wrapped in try/catch, so no shader or runtime error can reach Cesium's render
+// loop: a failure drops back to "base" at the next frame (and to no diorama post if even that fails).
 import * as Cesium from "cesium";
+import { DioramaWeather, WX_COMMON, WX_CLOUD, WX_GROUND, WX_STUB_COMMON, WX_STUB_CLOUD, WX_STUB_GROUND } from "./weather.js";
 
 const COMMON = `
 float dio_hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -68,8 +76,8 @@ vec3 viewRay(vec2 uv, out float sceneT, out bool sky) {
 }
 `;
 
-// half-resolution pass: the layered cloud deck, premultiplied rgb + coverage alpha
-const CLOUD_FS = HEAD + `
+// half-resolution pass: the layered cloud deck + the miniature weather, premultiplied rgb + coverage alpha
+const CLOUD_FS = (wxCommon, wxCloud) => HEAD + wxCommon + wxCloud + `
 vec4 cloudLayer(vec2 Q, float idx, vec3 sunL, float layerA) {
   float R = u_R;
   float r = length(Q);
@@ -88,6 +96,7 @@ vec4 cloudLayer(vec2 Q, float idx, vec3 sunL, float layerA) {
   float lit = clamp(0.66 + (n2 - nS) * 2.2 + 0.22 * (n1 - 0.5) + 0.15 * idx, 0.0, 1.15);
   vec3 day = mix(vec3(0.66, 0.70, 0.78), vec3(1.0, 0.985, 0.955), lit);
   day = mix(day, day * vec3(1.10, 0.86, 0.74), u_dusk * (0.35 + 0.5 * lit));
+  day = mix(day, day * vec3(0.70, 0.72, 0.78), u_wxW.w * 0.75); // storm / overcast gloom
   vec3 col = day;
   if (u_night > 0.01) {
     vec3 nightC = mix(vec3(0.045, 0.06, 0.10), vec3(0.15, 0.18, 0.26), lit);
@@ -96,6 +105,8 @@ vec4 cloudLayer(vec2 Q, float idx, vec3 sunL, float layerA) {
     nightC += vec3(0.62, 0.36, 0.16) * glow * 0.42 * (1.15 - lit * 0.6);
     col = mix(day, nightC, u_night);
   }
+  // lightning in the miniature storm lights the near deck
+  if (u_wxF.w > 0.01) col += vec3(0.7, 0.75, 0.92) * u_wxF.w * 0.07 * exp(-length(Q - u_wxF.xy) / (R * 0.7));
   return vec4(col * a, a);
 }
 
@@ -109,6 +120,18 @@ void main() {
   vec3 sunL = normalize(dirLocal(czm_sunDirectionEC));
   vec3 acc = vec3(0.0);
   float T = 1.0;
+  // miniature weather over the table: cotton clouds, rain / snow shafts, bolt - sorted by depth and
+  // merged with the ring layers below (front to back)
+  float keep = wx_keep(camL, dirL);
+  float et0, et1, et2;
+  vec4 ex0 = wx_clouds(camL, dirL, sceneT, keep, et0);
+  vec4 ex1 = wx_precip(camL, dirL, sceneT, keep, et1);
+  vec4 ex2 = wx_bolt(camL, dirL, sceneT, et2);
+  if (wx_debugPrecip()) { out_FragColor = vec4(vec3(ex1.a), 1.0); return; }
+  if (et1 < et0) { vec4 c = ex0; ex0 = ex1; ex1 = c; float q = et0; et0 = et1; et1 = q; }
+  if (et2 < et1) { vec4 c = ex1; ex1 = ex2; ex2 = c; float q = et1; et1 = et2; et2 = q; }
+  if (et1 < et0) { vec4 c = ex0; ex0 = ex1; ex1 = c; float q = et0; et0 = et1; et1 = q; }
+  int nx = 0;
   float H = u_cloudH;
   bool above = camL.z > H;
   for (int k = 0; k < 3; k++) {
@@ -117,6 +140,9 @@ void main() {
     if (abs(dirL.z) < 1e-5) continue;
     float t = (h - camL.z) / dirL.z;
     if (t <= 0.0 || t >= sceneT) continue;
+    if (nx == 0 && et0 < t) { acc += T * ex0.rgb; T *= 1.0 - ex0.a; nx = 1; }
+    if (nx == 1 && et1 < t) { acc += T * ex1.rgb; T *= 1.0 - ex1.a; nx = 2; }
+    if (nx == 2 && et2 < t) { acc += T * ex2.rgb; T *= 1.0 - ex2.a; nx = 3; }
     vec2 Q = (camL + dirL * t).xy;
     float layerA = idx < 0.5 ? 0.9 : idx < 1.5 ? 0.96 : 1.0;
     vec4 c = cloudLayer(Q, idx, sunL, layerA);
@@ -130,6 +156,9 @@ void main() {
     acc += T * c.rgb;
     T *= 1.0 - c.a;
   }
+  if (nx == 0) { acc += T * ex0.rgb; T *= 1.0 - ex0.a; nx = 1; }
+  if (nx == 1) { acc += T * ex1.rgb; T *= 1.0 - ex1.a; nx = 2; }
+  if (nx == 2) { acc += T * ex2.rgb; T *= 1.0 - ex2.a; }
   // horizon / sky pixels are fully clouded
   if (sky) {
     float tg = dirL.z < -1e-5 ? -camL.z / dirL.z : 1e9;
@@ -140,8 +169,8 @@ void main() {
 }
 `;
 
-// full-resolution pass: water, rim mist, cloud composite, colour grade
-const MAIN_FS = HEAD + `
+// full-resolution pass: water, miniature weather on the table, rim mist, cloud composite, colour grade
+const MAIN_FS = (wxCommon, wxGround) => HEAD + wxCommon + wxGround + `
 uniform sampler2D u_mask;
 uniform sampler2D u_clouds;
 float waveH(vec2 p, float t, float s) {
@@ -196,6 +225,8 @@ void main() {
         col = mix(col, wc, w);
       }
     }
+    // ------------------------------------------------------------ miniature weather on the table
+    col = wx_ground(col, gL, normalize(gL - camL), alt);
     // ------------------------------------------------------------ mist at the rim of the hole
     float mist = smoothstep(u_R * 0.7, u_R * 1.05, rG) * 0.3 * (alt < 400.0 ? 1.0 : 0.3);
     col = mix(col, mix(vec3(0.94, 0.95, 0.96), vec3(0.08, 0.10, 0.16), u_night), mist);
@@ -250,27 +281,186 @@ export class DioramaPost {
       R: 4000, time: 0, strength: 0, night: 0, dusk: 0, cloudH: 1200, cover: 0.5, maskHalf: 8000, tilt: 3.2,
       c: new Cesium.Cartesian3(), e: new Cesium.Cartesian3(1, 0, 0), n: new Cesium.Cartesian3(0, 1, 0), u: new Cesium.Cartesian3(0, 0, 1),
     };
-    const S = this.state;
     this.maskCanvas = blankMask();
     this.maskTex = null; // Cesium.Texture created lazily from maskCanvas (a function uniform: never undefined)
     this.maskDirty = true;
+    this.wx = new DioramaWeather(viewer); // miniature weather (weather.js)
+    this.stages = viewer.scene.postProcessStages;
+    this.measure = false; this.gpuMs = 0; this.gpuLog = []; this.openQ = null;
+    this.on = false;
+    this.broken = null; // {variant, where, msg}: a stage threw; heal() rebuilds at the next frame
+    this.failures = [];
+    // Never let the miniature weather break the diorama (or Cesium's render loop): the plain
+    // diorama look ("base", weather stubbed out) goes in first; the weather variant's programs are
+    // compiled off the render path (validateWx) and only swapped in once they link. Any later
+    // exception in a stage is caught (guard) and drops back to "base".
+    this.build("base");
+    this.wxState = this.wx.webgl2 ? "pending" : "off";
+    this.setEnabled(false);
+  }
+
+  /** creates and adds the stages: "wx" (with the miniature weather) or "base" (the plain diorama) */
+  build(variant) {
+    const S = this.state, wx = variant === "wx";
     const U = () => ({
       u_maskHalf: () => S.maskHalf, u_R: () => S.R, u_time: () => S.time, u_strength: () => S.strength,
       u_night: () => S.night, u_dusk: () => S.dusk, u_cloudH: () => S.cloudH, u_cover: () => S.cover,
       u_c: () => S.c, u_e: () => S.e, u_n: () => S.n, u_u: () => S.u,
+      ...this.wx.uniforms(wx),
     });
-    this.clouds = new Cesium.PostProcessStage({ name: "diorama_clouds", fragmentShader: CLOUD_FS, uniforms: U(), textureScale: 0.5 });
-    this.mainStage = new Cesium.PostProcessStage({ name: "diorama_main", fragmentShader: MAIN_FS, uniforms: { ...U(), u_mask: () => this.texture(), u_clouds: "diorama_clouds" } });
+    const fs = this.sources(variant);
+    this.clouds = new Cesium.PostProcessStage({ name: "diorama_clouds", fragmentShader: fs.clouds, uniforms: U(), textureScale: 0.5 });
+    this.mainStage = new Cesium.PostProcessStage({ name: "diorama_main", fragmentShader: fs.main, uniforms: { ...U(), u_mask: () => this.texture(), u_clouds: "diorama_clouds" } });
     this.main = new Cesium.PostProcessStageComposite({ name: "diorama_comp", stages: [this.clouds, this.mainStage], inputPreviousStageTexture: false });
     this.tilt = new Cesium.PostProcessStage({
       name: "diorama_tilt",
       fragmentShader: TILT_FS,
       uniforms: { u_amount: () => S.tilt, u_strength: () => S.strength },
     });
-    this.stages = viewer.scene.postProcessStages;
+    this.guard(this.clouds, "begin");
+    this.guard(this.mainStage, "end");
+    this.guard(this.tilt, null);
     this.stages.add(this.main);
     this.stages.add(this.tilt);
-    this.setEnabled(false);
+    this.variant = variant;
+    this.setEnabled(this.on);
+  }
+
+  sources(variant) {
+    const wx = variant === "wx";
+    return {
+      clouds: CLOUD_FS(wx ? WX_COMMON : WX_STUB_COMMON, wx ? WX_CLOUD : WX_STUB_CLOUD),
+      main: MAIN_FS(wx ? WX_COMMON : WX_STUB_COMMON, wx ? WX_GROUND : WX_STUB_GROUND),
+    };
+  }
+
+  removeStages() {
+    for (const s of [this.main, this.tilt]) {
+      try { if (s && this.stages.contains?.(s)) this.stages.remove(s); } catch (e) { console.warn("[diorama] post remove", e); }
+    }
+  }
+
+  /** every stage update / draw runs inside try/catch: an exception (shader compile / link error,
+   *  lost texture...) marks the post broken instead of reaching Cesium's render loop */
+  guard(stage, timer) {
+    const self = this;
+    stage.update = function (...a) {
+      if (self.broken) { this._ready = false; return; }
+      try { Cesium.PostProcessStage.prototype.update.apply(this, a); }
+      catch (e) { self.fail(e, `${this.name} update`); this._ready = false; }
+    };
+    stage.execute = function (context, ...a) {
+      if (self.broken) return;
+      try {
+        if (timer) self.timer(context, timer === "begin");
+        Cesium.PostProcessStage.prototype.execute.call(this, context, ...a);
+        if (timer === "end") self.timer(context, false);
+      } catch (e) { self.fail(e, `${this.name} draw`); }
+    };
+  }
+
+  fail(e, where) {
+    if (this.broken) return;
+    this.broken = { variant: this.variant, where, msg: String(e?.message || e).slice(0, 400) };
+    this.failures.push({ ...this.broken, t: Date.now() });
+    console.warn(`[diorama] post stage failed (${where}): ${this.variant === "wx" ? "back to the diorama look without the miniature weather" : "diorama post-processing off"}`, e);
+  }
+
+  /** per frame from Diorama.frame (preRender - outside the render loop's stage execution):
+   *  validates / swaps in the weather variant, rebuilds after a failure */
+  tick() {
+    if (this.broken) {
+      const was = this.broken.variant;
+      this.removeStages();
+      this.broken = null;
+      if (was === "wx") { this.wxState = "failed"; this.safeBuild("base"); }
+      else this.kill();
+      return;
+    }
+    if (this.wxState === "pending" || this.wxState === "compiling") {
+      const st = this.validateWx();
+      if (st === "ok") {
+        this.wxState = "on";
+        this.removeStages();
+        this.safeBuild("wx");
+      } else if (st === "failed") this.wxState = "failed";
+    }
+  }
+
+  safeBuild(variant) {
+    try { this.build(variant); }
+    catch (e) {
+      console.warn(`[diorama] post build (${variant}) failed`, e);
+      this.removeStages();
+      if (variant === "wx") { this.wxState = "failed"; this.safeBuild("base"); } else this.kill();
+    }
+  }
+
+  /** last resort: no diorama post at all (the painted table still works) */
+  kill() {
+    this.dead = true;
+    this.main = { enabled: false, destroy() {} };
+    this.tilt = { enabled: false, destroy() {} };
+  }
+
+  /** compiles + links the weather variant's two programs with raw GL (KHR_parallel_shader_compile:
+   *  in the background) from the exact text Cesium will generate -> "ok" | "failed" | "compiling".
+   *  A failure is logged as a warning only (Cesium never sees the program). Chrome's program cache
+   *  then makes Cesium's own link of the same text cheap. */
+  validateWx() {
+    const scene = this.viewer.scene, context = scene.context, gl = context?._gl;
+    const v = this.val || (this.val = { jobs: null, t0: performance.now() });
+    try {
+      if (!v.jobs) {
+        if (!gl || !Cesium.ShaderSource || typeof context.createViewportQuadCommand !== "function") return "ok"; // can't pre-check: rely on the guard
+        this.khr = gl.getExtension("KHR_parallel_shader_compile") || null;
+        const logDepth = !!(scene.frameState?.useLogDepth ?? scene.logarithmicDepthBuffer);
+        const fs = this.sources("wx");
+        v.jobs = [fs.clouds, fs.main].map(src => {
+          const cmd = context.createViewportQuadCommand(new Cesium.ShaderSource({ defines: [logDepth ? "LOG_DEPTH" : ""], sources: [src] }), { uniformMap: {} });
+          const sp = cmd.shaderProgram;
+          const vt = sp?._vertexShaderText, ft = sp?._fragmentShaderText, locs = sp?._attributeLocations;
+          try { sp?.destroy(); } catch { /* cached */ }
+          if (typeof vt !== "string" || typeof ft !== "string") return { skip: true };
+          const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, vt); gl.compileShader(vs);
+          const f = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(f, ft); gl.compileShader(f);
+          const prog = gl.createProgram();
+          gl.attachShader(prog, vs); gl.attachShader(prog, f);
+          if (locs) for (const a in locs) if (Object.prototype.hasOwnProperty.call(locs, a)) gl.bindAttribLocation(prog, locs[a], a);
+          gl.linkProgram(prog);
+          return { prog, vs, fs: f };
+        });
+        this.wxState = "compiling";
+      }
+      let pending = false, failed = null;
+      for (const j of v.jobs) {
+        if (j.skip || j.done) continue;
+        if (this.khr && !gl.getProgramParameter(j.prog, this.khr.COMPLETION_STATUS_KHR) && performance.now() - v.t0 < 20000) { pending = true; continue; }
+        j.ok = !!gl.getProgramParameter(j.prog, gl.LINK_STATUS);
+        if (!j.ok) failed = gl.getShaderInfoLog(j.fs) || gl.getProgramInfoLog(j.prog) || "link failed";
+        gl.deleteShader(j.vs); gl.deleteShader(j.fs); gl.deleteProgram(j.prog);
+        j.done = true;
+      }
+      if (failed) {
+        console.warn("[diorama] miniature weather shaders did not compile - keeping the plain diorama look", String(failed).slice(0, 800));
+        this.failures.push({ variant: "wx", where: "compile", msg: String(failed).slice(0, 400), t: Date.now() });
+        return "failed";
+      }
+      if (pending) return "compiling";
+      this.wxCompileMs = Math.round(performance.now() - v.t0);
+      return "ok";
+    } catch (e) {
+      console.warn("[diorama] miniature weather shader check failed - keeping the plain diorama look", e);
+      return "failed";
+    }
+  }
+
+  timer(context, begin) {
+    try {
+      const gl = context._gl;
+      if (this.openQ) { gl.endQuery(this.tq.TIME_ELAPSED_EXT); this.openQ = null; }
+      if (begin && this.measure) this.openQ = this.timerBegin(context);
+    } catch { this.measure = false; this.openQ = null; }
   }
 
   setMask(canvas, half) {
@@ -295,11 +485,38 @@ export class DioramaPost {
   }
 
   setEnabled(v) {
-    this.main.enabled = v;
-    this.tilt.enabled = v && this.state.tilt > 0.01;
+    this.on = !!v;
+    if (this.dead) return;
+    this.main.enabled = this.on;
+    this.tilt.enabled = this.on && this.state.tilt > 0.01;
   }
 
   get enabled() { return this.main.enabled; }
+
+  /** debug GPU timer around the clouds + main composite (EXT_disjoint_timer_query_webgl2):
+   *  set post.measure = true, read post.gpuMs (smoothed) / post.gpuLog */
+  timerBegin(context) {
+    const gl = context._gl;
+    if (this.tq === undefined) this.tq = gl.getExtension?.("EXT_disjoint_timer_query_webgl2") || null;
+    if (!this.tq || typeof gl.createQuery !== "function") return null;
+    const pend = (this.pendingQ ||= []);
+    for (let i = pend.length - 1; i >= 0; i--) {
+      const q = pend[i];
+      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) continue;
+      if (!gl.getParameter(this.tq.GPU_DISJOINT_EXT)) {
+        const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+        this.gpuLog.push(+ms.toFixed(3));
+        if (this.gpuLog.length > 120) this.gpuLog.shift();
+        if (ms < 200) this.gpuMs = this.gpuMs ? this.gpuMs * 0.9 + ms * 0.1 : ms;
+      }
+      gl.deleteQuery(q); pend.splice(i, 1);
+    }
+    if (pend.length > 4) return null;
+    const q = gl.createQuery();
+    gl.beginQuery(this.tq.TIME_ELAPSED_EXT, q);
+    pend.push(q);
+    return q;
+  }
 
   /** world frame of the diorama centre expressed in eye coordinates (computed in double precision) */
   updateFrame(centerWC, enu) {
@@ -313,10 +530,14 @@ export class DioramaPost {
     col(0, S.e); col(1, S.n); col(2, S.u);
   }
 
+  info() {
+    return { variant: this.variant, wx: this.wxState, compileMs: this.wxCompileMs, dead: !!this.dead, broken: this.broken, failures: this.failures.slice(-5), gpuMs: +this.gpuMs.toFixed(3) };
+  }
+
   destroy() {
     this.maskTex?.destroy();
-    this.stages.remove(this.main);
-    this.stages.remove(this.tilt);
+    this.wx?.destroy();
+    this.removeStages();
   }
 }
 
